@@ -25,6 +25,7 @@ export default defineConfig({
         // MapLibre examples
         maplibre: resolve(__dirname, 'examples/maplibre/index.html'),
         'maplibre-cog': resolve(__dirname, 'examples/maplibre/cog_layer.html'),
+        'maplibre-cog-wasm': resolve(__dirname, 'examples/maplibre/cog_wasm_layer.html'),
         'maplibre-arc': resolve(__dirname, 'examples/maplibre/arc_layer.html'),
         'maplibre-pointcloud': resolve(__dirname, 'examples/maplibre/pointcloud_layer.html'),
         'maplibre-lidar': resolve(__dirname, 'examples/maplibre/lidar_layer.html'),

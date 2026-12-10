@@ -62,6 +62,11 @@ import type { Feature, FeatureCollection } from 'geojson';
 import { GeoEditorPlugin } from './plugins/GeoEditorPlugin';
 import { LayerControlPlugin } from './plugins/LayerControlPlugin';
 import { COGLayerAdapter, ZarrLayerAdapter, DeckLayerAdapter, MarkerLayerAdapter } from './adapters';
+import {
+  CogWasmLayerManager,
+  type AddCogWasmLayerOptions,
+  type UpdateCogWasmLayerOptions,
+} from './cogTilerWasm';
 import { LidarControl, LidarLayerAdapter } from 'maplibre-gl-lidar';
 import type { LidarControlOptions, LidarLayerOptions, LidarColorScheme } from '../types/lidar';
 import { GeoPhotoControl } from 'maplibre-gl-geophoto';
@@ -134,6 +139,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
   // Zarr layers
   protected zarrLayers: globalThis.Map<string, ZarrLayer> = new globalThis.Map();
+
+  // Client-side WASM COG layers (cog-tiler-wasm)
+  private cogWasmManager: CogWasmLayerManager | null = null;
 
   // Layer control adapters
   private cogAdapter: COGLayerAdapter | null = null;
@@ -431,6 +439,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('addCOGLayer', this.handleAddCOGLayer.bind(this));
     this.registerMethod('removeCOGLayer', this.handleRemoveCOGLayer.bind(this));
 
+    // Client-side WASM COG layers (cog-tiler-wasm)
+    this.registerMethod('addCogWasmLayer', this.handleAddCogWasmLayer.bind(this));
+    this.registerMethod('updateCogWasmLayer', this.handleUpdateCogWasmLayer.bind(this));
+    this.registerMethod('removeCogWasmLayer', this.handleRemoveCogWasmLayer.bind(this));
+    this.registerMethod('queryCogWasmPoint', this.handleQueryCogWasmPoint.bind(this));
+
     // Zarr layers (@carbonplan/zarr-layer)
     this.registerMethod('addZarrLayer', this.handleAddZarrLayer.bind(this));
     this.registerMethod('removeZarrLayer', this.handleRemoveZarrLayer.bind(this));
@@ -703,6 +717,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId] = args as [string];
+
+    if (this.cogWasmManager?.hasLayer(layerId)) {
+      this.cogWasmManager.removeLayer(layerId);
+      this.stateManager.removeLayer(layerId);
+      return;
+    }
 
     if (!this.map.getLayer(layerId)) {
       return;
@@ -1957,6 +1977,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private handleRemoveCOGLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
 
+    if (this.cogWasmManager?.hasLayer(id)) {
+      this.cogWasmManager.removeLayer(id);
+      this.stateManager.removeLayer(id);
+      return;
+    }
+
     // Notify adapter before removal
     if (this.cogAdapter) {
       this.cogAdapter.notifyLayerRemoved(id);
@@ -1964,6 +1990,118 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     this.deckLayers.delete(id);
     this.updateDeckOverlay();
+  }
+
+  // -------------------------------------------------------------------------
+  // Client-side WASM COG layer handlers (cog-tiler-wasm)
+  // -------------------------------------------------------------------------
+
+  private ensureCogWasmManager(): CogWasmLayerManager {
+    if (!this.cogWasmManager) {
+      this.cogWasmManager = new CogWasmLayerManager(this.map!);
+    }
+    return this.cogWasmManager;
+  }
+
+  protected handleAddCogWasmLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+
+    const id = (kwargs.id as string) || `cog-wasm-${Date.now()}`;
+    const opts: AddCogWasmLayerOptions = {
+      id,
+      source: kwargs.source as string | Uint8Array | ArrayBuffer,
+      isBase64: kwargs.isBase64 as boolean | undefined,
+      bidx: kwargs.bidx as number[] | undefined,
+      colormap: kwargs.colormap as string | undefined,
+      vmin: kwargs.vmin as number | undefined,
+      vmax: kwargs.vmax as number | undefined,
+      rescale: kwargs.rescale as [number, number][] | [number, number] | undefined,
+      nodata: kwargs.nodata as number | undefined,
+      stretch: kwargs.stretch as 'linear' | 'sqrt' | 'log' | undefined,
+      gamma: kwargs.gamma as number | undefined,
+      reversed: kwargs.reversed as boolean | undefined,
+      opacity: kwargs.opacity as number | undefined,
+      visible: kwargs.visible as boolean | undefined,
+      fitBounds: kwargs.fitBounds as boolean | undefined,
+      beforeId: kwargs.beforeId as string | undefined,
+      tileSize: kwargs.tileSize as number | undefined,
+      attribution: kwargs.attribution as string | undefined,
+      cogTilerUrl: kwargs.cogTilerUrl as string | undefined,
+    };
+
+    const manager = this.ensureCogWasmManager();
+    manager
+      .addLayer(opts)
+      .then((result) => {
+        this.stateManager.addLayer(id, {
+          id,
+          type: 'raster',
+          source: `${id}-cog-wasm-source`,
+          paint: { 'raster-opacity': opts.opacity ?? 1 },
+          layout: { visibility: opts.visible !== false ? 'visible' : 'none' },
+        });
+        this.scheduleLayerControlOrderSync();
+        this.sendEvent('cog_wasm_layer_loaded', result);
+      })
+      .catch((error) => {
+        console.error(`Failed to add WASM COG layer '${id}':`, error);
+        this.sendEvent('cog_wasm_layer_error', {
+          id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+
+  private handleUpdateCogWasmLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.cogWasmManager) return;
+    const id = (kwargs.id as string) || (args[0] as string);
+    if (!id) return;
+
+    const opts: UpdateCogWasmLayerOptions = {
+      id,
+      bidx: kwargs.bidx as number[] | undefined,
+      colormap: kwargs.colormap as string | undefined,
+      vmin: kwargs.vmin as number | undefined,
+      vmax: kwargs.vmax as number | undefined,
+      rescale: kwargs.rescale as [number, number][] | [number, number] | undefined,
+      nodata: kwargs.nodata as number | undefined,
+      stretch: kwargs.stretch as 'linear' | 'sqrt' | 'log' | undefined,
+      gamma: kwargs.gamma as number | undefined,
+      reversed: kwargs.reversed as boolean | undefined,
+      opacity: kwargs.opacity as number | undefined,
+    };
+    this.cogWasmManager.updateLayer(opts);
+  }
+
+  private handleRemoveCogWasmLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = (args[0] as string) || (kwargs.id as string);
+    if (!id || !this.cogWasmManager) return;
+    this.cogWasmManager.removeLayer(id);
+    this.stateManager.removeLayer(id);
+  }
+
+  private handleQueryCogWasmPoint(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.cogWasmManager) return;
+    const id = (kwargs.id as string) || (args[0] as string);
+    const lng = (kwargs.lng as number) ?? (args[1] as number);
+    const lat = (kwargs.lat as number) ?? (args[2] as number);
+    const bidx = kwargs.bidx as number[] | undefined;
+    if (!id || typeof lng !== 'number' || typeof lat !== 'number') return;
+
+    this.cogWasmManager
+      .queryPoint(id, lng, lat, bidx)
+      .then((result) => {
+        if (result) {
+          this.sendEvent('cog_wasm_point', result);
+        }
+      })
+      .catch((error) => {
+        console.error(`Failed to query WASM COG layer '${id}':`, error);
+        this.sendEvent('cog_wasm_point_error', {
+          id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
   }
 
   // -------------------------------------------------------------------------
@@ -6629,6 +6767,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       }
     });
     this.animations.clear();
+
+    // Remove WASM COG layers
+    if (this.cogWasmManager) {
+      this.cogWasmManager.destroy();
+      this.cogWasmManager = null;
+    }
 
     // Remove zarr layers
     this.zarrLayers.forEach((layer, id) => {

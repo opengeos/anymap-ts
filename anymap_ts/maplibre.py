@@ -847,7 +847,7 @@ class MapLibreMap(MapWidget):
 
     def add_raster(
         self,
-        source: str,
+        source: Union[str, Path, bytes, bytearray, memoryview],
         name: Optional[str] = None,
         attribution: str = "",
         indexes: Optional[List[int]] = None,
@@ -856,31 +856,108 @@ class MapLibreMap(MapWidget):
         vmax: Optional[float] = None,
         nodata: Optional[float] = None,
         fit_bounds: bool = True,
+        backend: str = "auto",
+        opacity: float = 1.0,
+        stretch: Optional[str] = None,
+        gamma: Optional[float] = None,
+        reversed: bool = False,
+        rescale: Optional[Union[List[float], List[List[float]]]] = None,
+        before_id: Optional[str] = None,
+        cog_tiler_url: Optional[str] = None,
         **kwargs,
     ) -> None:
-        """Add a raster layer from a local file using localtileserver.
+        """Add a raster layer from a local file, COG bytes, or URL.
+
+        Uses ``localtileserver`` when available on desktop, and falls back to
+        client-side WebAssembly tiling via ``cog-tiler-wasm`` when
+        ``localtileserver`` is unavailable (for example in Pyodide/JupyterLite),
+        when ``backend="wasm"`` is specified, or when raw GeoTIFF/COG bytes are
+        provided.
 
         Args:
-            source: Path to local raster file
-            name: Layer name
-            attribution: Attribution text
-            indexes: Band indexes to use
-            colormap: Colormap name
-            vmin: Minimum value for colormap
-            vmax: Maximum value for colormap
-            nodata: NoData value
-            fit_bounds: Whether to fit map to raster bounds
-            **kwargs: Additional options
+            source: Path to local raster file, remote COG URL, or raw GeoTIFF/COG bytes.
+            name: Layer name.
+            attribution: Attribution text.
+            indexes: 1-based band indexes to use.
+            colormap: Colormap name (single-band).
+            vmin: Minimum value for rescaling.
+            vmax: Maximum value for rescaling.
+            nodata: NoData value override.
+            fit_bounds: Whether to fit map to raster bounds.
+            backend: Rendering backend: ``'auto'`` (default), ``'localtileserver'``,
+                or ``'wasm'`` / ``'cog-tiler-wasm'``.
+            opacity: Layer opacity (0-1).
+            stretch: Optional transfer curve for WASM backend (``'linear'``,
+                ``'sqrt'``, or ``'log'``).
+            gamma: Optional gamma correction for WASM backend.
+            reversed: Whether to reverse the colormap (WASM backend).
+            rescale: Optional rescale range ``[min, max]`` or per-band
+                ``[[min, max], ...]`` (WASM backend).
+            before_id: Optional layer ID to insert before.
+            cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
+            **kwargs: Additional options.
         """
+        normalized_backend = str(backend).strip().lower()
+        is_bytes = isinstance(source, (bytes, bytearray, memoryview))
+
+        if is_bytes or normalized_backend in ("wasm", "cog-tiler-wasm"):
+            self.add_cog_wasm_layer(
+                source=source,
+                name=name,
+                bidx=indexes,
+                colormap=colormap,
+                vmin=vmin,
+                vmax=vmax,
+                rescale=rescale,
+                nodata=nodata,
+                stretch=stretch,
+                gamma=gamma,
+                reversed=reversed,
+                opacity=opacity,
+                fit_bounds=fit_bounds,
+                before_id=before_id,
+                attribution=attribution,
+                cog_tiler_url=cog_tiler_url,
+                **kwargs,
+            )
+            return
+
+        if normalized_backend not in ("auto", "localtileserver"):
+            raise ValueError(
+                f"Invalid raster backend {backend!r}. "
+                "Expected 'auto', 'localtileserver', 'wasm', or 'cog-tiler-wasm'."
+            )
+
         try:
             from localtileserver import TileClient
         except ImportError:
-            raise ImportError(
-                "localtileserver is required for local raster support. "
-                "Install with: pip install anymap-ts[raster]"
+            if normalized_backend == "localtileserver":
+                raise ImportError(
+                    "localtileserver is required for local raster support. "
+                    "Install with: pip install anymap-ts[raster]"
+                )
+            self.add_cog_wasm_layer(
+                source=source,
+                name=name,
+                bidx=indexes,
+                colormap=colormap,
+                vmin=vmin,
+                vmax=vmax,
+                rescale=rescale,
+                nodata=nodata,
+                stretch=stretch,
+                gamma=gamma,
+                reversed=reversed,
+                opacity=opacity,
+                fit_bounds=fit_bounds,
+                before_id=before_id,
+                attribution=attribution,
+                cog_tiler_url=cog_tiler_url,
+                **kwargs,
             )
+            return
 
-        client = TileClient(source)
+        client = TileClient(str(source))
 
         # Build parameters dict and pass all at once
         tile_params = {}
@@ -896,7 +973,12 @@ class MapLibreMap(MapWidget):
 
         tile_url = client.get_tile_url(**tile_params)
 
-        layer_name = name or Path(source).stem
+        layer_name = name or Path(str(source)).stem
+
+        if opacity != 1.0 and "opacity" not in kwargs:
+            kwargs["opacity"] = opacity
+        if before_id is not None and "before_id" not in kwargs:
+            kwargs["before_id"] = before_id
 
         self.add_tile_layer(
             tile_url,
@@ -1084,7 +1166,7 @@ class MapLibreMap(MapWidget):
 
     def add_cog_layer(
         self,
-        url: str,
+        url: Union[str, Path, bytes, bytearray, memoryview],
         name: Optional[str] = None,
         opacity: float = 1.0,
         visible: bool = True,
@@ -1093,41 +1175,93 @@ class MapLibreMap(MapWidget):
         max_error: float = 0.125,
         fit_bounds: bool = True,
         before_id: Optional[str] = None,
+        backend: str = "deckgl",
+        bidx: Optional[List[int]] = None,
+        colormap: Optional[str] = None,
+        vmin: Optional[float] = None,
+        vmax: Optional[float] = None,
+        rescale: Optional[Union[List[float], List[List[float]]]] = None,
+        nodata: Optional[float] = None,
+        stretch: Optional[str] = None,
+        gamma: Optional[float] = None,
+        reversed: bool = False,
+        cog_tiler_url: Optional[str] = None,
         **kwargs,
     ) -> None:
-        """Add a Cloud Optimized GeoTIFF (COG) layer using @developmentseed/deck.gl-geotiff.
+        """Add a Cloud Optimized GeoTIFF (COG) layer.
 
-        This method renders COG files directly in the browser using GPU-accelerated
-        deck.gl-geotiff rendering with automatic reprojection support.
+        Supports two client-side rendering backends:
+
+        - ``backend="deckgl"`` (default for URLs): GPU-accelerated rendering via
+          ``@developmentseed/deck.gl-geotiff``.
+        - ``backend="wasm"`` (or ``"cog-tiler-wasm"``, also selected automatically
+          when passing raw bytes or a local file path): CPU/WASM dynamic XYZ
+          tiling via ``cog-tiler-wasm`` with colormaps, band selection, stretch,
+          gamma, and 3D globe support.
 
         Args:
-            url: URL to the Cloud Optimized GeoTIFF file.
+            url: URL, local path, or raw COG bytes.
             name: Layer ID. If None, auto-generated.
             opacity: Layer opacity (0-1).
             visible: Whether layer is visible.
-            debug: Show reprojection mesh for debugging.
-            debug_opacity: Opacity of debug mesh (0-1).
-            max_error: Maximum reprojection error in pixels. Lower values
-                create denser mesh for better accuracy.
+            debug: Show reprojection mesh for debugging (deckgl backend).
+            debug_opacity: Opacity of debug mesh (0-1, deckgl backend).
+            max_error: Maximum reprojection error in pixels (deckgl backend).
             fit_bounds: Whether to fit map to COG bounds after loading.
             before_id: ID of layer to insert before.
-            **kwargs: Additional COGLayer props.
-
-        Example:
-            >>> from anymap_ts import Map
-            >>> m = Map()
-            >>> m.add_cog_layer(
-            ...     "https://example.com/landcover.tif",
-            ...     name="landcover",
-            ...     opacity=0.8
-            ... )
+            backend: ``'deckgl'`` (default) or ``'wasm'`` / ``'cog-tiler-wasm'``.
+            bidx: 1-based band indices for WASM backend.
+            colormap: Colormap name for single-band WASM rendering.
+            vmin: Minimum value for rescaling (WASM backend).
+            vmax: Maximum value for rescaling (WASM backend).
+            rescale: Rescale range ``[min, max]`` or per-band ``[[min, max], ...]``.
+            nodata: Override NoData value (WASM backend).
+            stretch: Transfer curve ``'linear'``, ``'sqrt'``, or ``'log'``.
+            gamma: Power-law gamma correction (WASM backend).
+            reversed: Reverse colormap direction (WASM backend).
+            cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
+            **kwargs: Additional backend-specific props.
         """
+        normalized_backend = str(backend).strip().lower()
+        is_bytes = isinstance(url, (bytes, bytearray, memoryview))
+        is_local_file = isinstance(url, Path) or (
+            isinstance(url, str)
+            and not url.startswith(("http://", "https://", "data:", "blob:"))
+            and Path(url).exists()
+        )
+
+        if (
+            is_bytes
+            or is_local_file
+            or normalized_backend in ("wasm", "cog-tiler-wasm")
+        ):
+            self.add_cog_wasm_layer(
+                source=url,
+                name=name,
+                bidx=bidx,
+                colormap=colormap,
+                vmin=vmin,
+                vmax=vmax,
+                rescale=rescale,
+                nodata=nodata,
+                stretch=stretch,
+                gamma=gamma,
+                reversed=reversed,
+                opacity=opacity,
+                visible=visible,
+                fit_bounds=fit_bounds,
+                before_id=before_id,
+                cog_tiler_url=cog_tiler_url,
+                **kwargs,
+            )
+            return
+
         layer_id = name or f"cog-{len(self._layers)}"
 
         self.call_js_method(
             "addCOGLayer",
             id=layer_id,
-            geotiff=url,
+            geotiff=str(url),
             opacity=opacity,
             visible=visible,
             debug=debug,
@@ -1143,10 +1277,231 @@ class MapLibreMap(MapWidget):
             layer_id: {
                 "id": layer_id,
                 "type": "cog",
-                "url": url,
+                "url": str(url),
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+
+    def add_cog_wasm_layer(
+        self,
+        source: Union[str, Path, bytes, bytearray, memoryview],
+        name: Optional[str] = None,
+        bidx: Optional[List[int]] = None,
+        colormap: Optional[str] = None,
+        vmin: Optional[float] = None,
+        vmax: Optional[float] = None,
+        rescale: Optional[Union[List[float], List[List[float]]]] = None,
+        nodata: Optional[float] = None,
+        stretch: Optional[str] = None,
+        gamma: Optional[float] = None,
+        reversed: bool = False,
+        opacity: float = 1.0,
+        visible: bool = True,
+        fit_bounds: bool = True,
+        before_id: Optional[str] = None,
+        tile_size: int = 256,
+        attribution: str = "",
+        cog_tiler_url: Optional[str] = None,
+        **kwargs,
+    ) -> None:
+        """Add a client-side WASM-tiled COG layer using ``cog-tiler-wasm``.
+
+        Works completely serverless in desktop Jupyter, JupyterLite/Pyodide,
+        and standalone HTML exports. Accepts a remote CORS-enabled COG URL,
+        a local GeoTIFF/COG file path, or raw in-memory GeoTIFF/COG bytes
+        (such as ``terrio.Raster.to_bytes(driver="COG", compress="DEFLATE")``).
+
+        Args:
+            source: Remote COG URL, local file path, or raw GeoTIFF/COG bytes.
+            name: Layer ID. If None, derived from filename or auto-generated.
+            bidx: 1-based band indices (1 band for colormap, 3 bands for RGB).
+            colormap: Single-band colormap name (e.g., ``'viridis'``, ``'turbo'``,
+                ``'magma'``, ``'plasma'``, ``'inferno'``, ``'cividis'``,
+                ``'terrain'``, ``'blues'``, ``'greens'``, ``'reds'``,
+                ``'rdylgn'``, ``'spectral'``, ``'gray'``).
+            vmin: Low end of the rescale range.
+            vmax: High end of the rescale range.
+            rescale: ``[min, max]`` or per-band ``[[min, max], ...]``.
+            nodata: Override NoData value for transparency.
+            stretch: Transfer curve: ``'linear'``, ``'sqrt'``, or ``'log'``.
+            gamma: Power-law gamma correction (1.0 = off).
+            reversed: Sample the single-band colormap back-to-front.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            fit_bounds: Whether to fit map view to the COG bounds on load.
+            before_id: Optional MapLibre layer ID to insert before.
+            tile_size: Tile size in pixels (default 256).
+            attribution: Attribution text for the raster source.
+            cog_tiler_url: Optional custom ESM URL for ``cog-tiler-wasm``.
+            **kwargs: Additional options forwarded to JS.
+        """
+        import base64
+
+        is_base64 = False
+        source_payload: str
+        default_name: Optional[str] = None
+
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            raw_bytes = bytes(source)
+            source_payload = base64.b64encode(raw_bytes).decode("ascii")
+            is_base64 = True
+        elif isinstance(source, Path) or (
+            isinstance(source, str)
+            and not source.startswith(("http://", "https://", "data:", "blob:"))
+            and Path(source).exists()
+        ):
+            source_path = Path(source)
+            default_name = source_path.stem
+            source_payload = base64.b64encode(source_path.read_bytes()).decode("ascii")
+            is_base64 = True
+        else:
+            source_payload = str(source)
+
+        layer_id = name or default_name or f"cog-wasm-{len(self._layers)}"
+
+        call_kwargs: Dict[str, Any] = {
+            "id": layer_id,
+            "source": source_payload,
+            "isBase64": is_base64,
+            "opacity": opacity,
+            "visible": visible,
+            "fitBounds": fit_bounds,
+            "tileSize": tile_size,
+            "attribution": attribution,
+            "reversed": reversed,
+            **kwargs,
+        }
+        if bidx is not None:
+            call_kwargs["bidx"] = list(bidx)
+        if colormap is not None:
+            call_kwargs["colormap"] = colormap
+        if vmin is not None:
+            call_kwargs["vmin"] = float(vmin)
+        if vmax is not None:
+            call_kwargs["vmax"] = float(vmax)
+        if rescale is not None:
+            call_kwargs["rescale"] = rescale
+        if nodata is not None:
+            call_kwargs["nodata"] = float(nodata)
+        if stretch is not None:
+            call_kwargs["stretch"] = stretch
+        if gamma is not None:
+            call_kwargs["gamma"] = float(gamma)
+        if before_id is not None:
+            call_kwargs["beforeId"] = before_id
+        if cog_tiler_url is not None:
+            call_kwargs["cogTilerUrl"] = cog_tiler_url
+
+        self.call_js_method("addCogWasmLayer", **call_kwargs)
+
+        layer_meta: Dict[str, Any] = {
+            "id": layer_id,
+            "type": "raster",
+            "backend": "cog-tiler-wasm",
+        }
+        if not is_base64:
+            layer_meta["url"] = source_payload
+
+        self._layers = {
+            **self._layers,
+            layer_id: layer_meta,
+        }
+        self._add_to_layer_dict(layer_id, "Raster")
+
+    def update_cog_wasm_layer(
+        self,
+        layer_id: str,
+        bidx: Optional[List[int]] = None,
+        colormap: Optional[str] = None,
+        vmin: Optional[float] = None,
+        vmax: Optional[float] = None,
+        rescale: Optional[Union[List[float], List[List[float]]]] = None,
+        nodata: Optional[float] = None,
+        stretch: Optional[str] = None,
+        gamma: Optional[float] = None,
+        reversed: Optional[bool] = None,
+        opacity: Optional[float] = None,
+    ) -> None:
+        """Update render parameters on an existing WASM COG layer in place.
+
+        Re-renders tiles client-side without re-uploading COG bytes.
+
+        Args:
+            layer_id: ID of the WASM COG layer to update.
+            bidx: Updated 1-based band indices.
+            colormap: Updated colormap name.
+            vmin: Updated minimum rescale value.
+            vmax: Updated maximum rescale value.
+            rescale: Updated rescale range ``[min, max]`` or per-band list.
+            nodata: Updated NoData value.
+            stretch: Updated transfer curve (``'linear'``, ``'sqrt'``, ``'log'``).
+            gamma: Updated gamma correction value.
+            reversed: Whether to reverse the colormap.
+            opacity: Updated layer opacity in ``[0, 1]``.
+        """
+        call_kwargs: Dict[str, Any] = {"id": layer_id}
+        if bidx is not None:
+            call_kwargs["bidx"] = list(bidx)
+        if colormap is not None:
+            call_kwargs["colormap"] = colormap
+        if vmin is not None:
+            call_kwargs["vmin"] = float(vmin)
+        if vmax is not None:
+            call_kwargs["vmax"] = float(vmax)
+        if rescale is not None:
+            call_kwargs["rescale"] = rescale
+        if nodata is not None:
+            call_kwargs["nodata"] = float(nodata)
+        if stretch is not None:
+            call_kwargs["stretch"] = stretch
+        if gamma is not None:
+            call_kwargs["gamma"] = float(gamma)
+        if reversed is not None:
+            call_kwargs["reversed"] = reversed
+        if opacity is not None:
+            call_kwargs["opacity"] = float(opacity)
+
+        self.call_js_method("updateCogWasmLayer", **call_kwargs)
+
+    def remove_cog_wasm_layer(self, layer_id: str) -> None:
+        """Remove a client-side WASM COG layer.
+
+        Args:
+            layer_id: ID of the WASM COG layer to remove.
+        """
+        if layer_id in self._layers:
+            layers = dict(self._layers)
+            del layers[layer_id]
+            self._layers = layers
+        self._remove_from_layer_dict(layer_id)
+        self.call_js_method("removeCogWasmLayer", layer_id)
+
+    def query_cog_wasm_point(
+        self,
+        layer_id: str,
+        lng: float,
+        lat: float,
+        bidx: Optional[List[int]] = None,
+    ) -> None:
+        """Query band value(s) at a WGS84 coordinate on a WASM COG layer.
+
+        The result is delivered asynchronously via the ``'cog_wasm_point'``
+        map event (listen with ``m.on_map_event('cog_wasm_point', handler)``).
+
+        Args:
+            layer_id: ID of the WASM COG layer to query.
+            lng: Longitude in WGS84 degrees.
+            lat: Latitude in WGS84 degrees.
+            bidx: Optional 1-based band indices to sample.
+        """
+        call_kwargs: Dict[str, Any] = {
+            "id": layer_id,
+            "lng": float(lng),
+            "lat": float(lat),
+        }
+        if bidx is not None:
+            call_kwargs["bidx"] = list(bidx)
+        self.call_js_method("queryCogWasmPoint", **call_kwargs)
 
     def remove_cog_layer(self, layer_id: str) -> None:
         """Remove a COG layer.
