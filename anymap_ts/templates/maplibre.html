@@ -1449,10 +1449,122 @@
 
                 case 'removeCOGLayer': {
                     const removeCogId = args[0];
+                    if (window.__anymapCogWasmRegistry && window.__anymapCogWasmRegistry.has(removeCogId)) {
+                        const entry = window.__anymapCogWasmRegistry.get(removeCogId);
+                        if (map.getLayer(removeCogId)) map.removeLayer(removeCogId);
+                        if (entry && map.getSource(entry.sourceId)) map.removeSource(entry.sourceId);
+                        window.__anymapCogWasmRegistry.delete(removeCogId);
+                        break;
+                    }
                     deckLayers.delete(removeCogId);
                     cogLayerNames.delete(removeCogId);
                     updateDeckOverlay();
                     cogChangeCallbacks.forEach(cb => cb('remove', removeCogId));
+                    break;
+                }
+
+                case 'addCogWasmLayer': {
+                    const wasmId = kwargs.id || 'cog-wasm-' + Date.now();
+                    const moduleUrl = kwargs.cogTilerUrl || 'https://esm.sh/cog-tiler-wasm@0.6.1';
+                    if (!window.__anymapCogWasmRegistry) {
+                        window.__anymapCogWasmRegistry = new Map();
+                    }
+                    if (!window.__anymapCogWasmProtocolRegistered) {
+                        maplibregl.addProtocol('cog-wasm', async (params) => {
+                            const prefix = 'cog-wasm://';
+                            if (!params.url.startsWith(prefix)) return { data: new Uint8Array() };
+                            const parts = params.url.slice(prefix.length).split('/');
+                            if (parts.length !== 5) return { data: new Uint8Array() };
+                            const layerKey = decodeURIComponent(parts[0]);
+                            const z = Number(parts[2]), x = Number(parts[3]), y = Number(parts[4]);
+                            const entry = window.__anymapCogWasmRegistry.get(layerKey);
+                            if (!entry) return { data: new Uint8Array() };
+                            try {
+                                return { data: await entry.source.renderTilePNG(z, x, y, entry.render) };
+                            } catch (err) {
+                                console.error('cog-wasm tile error:', err);
+                                return { data: new Uint8Array() };
+                            }
+                        });
+                        window.__anymapCogWasmProtocolRegistered = true;
+                    }
+                    const cogWasmMod = await import(moduleUrl);
+                    await cogWasmMod.init();
+                    let cogInput = kwargs.source;
+                    if (kwargs.isBase64 && typeof cogInput === 'string') {
+                        const bin = atob(cogInput);
+                        const bytes = new Uint8Array(bin.length);
+                        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                        cogInput = bytes;
+                    }
+                    const cogSrc = await cogWasmMod.openCog(cogInput);
+                    const render = {};
+                    if (kwargs.bidx != null) render.bidx = kwargs.bidx;
+                    if (kwargs.colormap != null) render.colormap = kwargs.colormap;
+                    if (kwargs.rescale != null) render.rescale = kwargs.rescale;
+                    if (kwargs.vmin != null) render.min = kwargs.vmin;
+                    if (kwargs.vmax != null) render.max = kwargs.vmax;
+                    if (kwargs.nodata != null) render.nodata = kwargs.nodata;
+                    if (kwargs.stretch != null) render.stretch = kwargs.stretch;
+                    if (kwargs.gamma != null) render.gamma = kwargs.gamma;
+                    if (kwargs.reversed != null) render.reversed = kwargs.reversed;
+                    const sourceId = wasmId + '-cog-wasm-source';
+                    window.__anymapCogWasmRegistry.set(wasmId, { source: cogSrc, render, revision: 0, sourceId });
+                    if (map.getLayer(wasmId)) map.removeLayer(wasmId);
+                    if (map.getSource(sourceId)) map.removeSource(sourceId);
+                    const b = cogSrc.boundsLonLat;
+                    const validB = Array.isArray(b) && b.length === 4 && b.every(Number.isFinite);
+                    map.addSource(sourceId, {
+                        type: 'raster',
+                        tiles: ['cog-wasm://' + encodeURIComponent(wasmId) + '/0/{z}/{x}/{y}'],
+                        tileSize: kwargs.tileSize || 256,
+                        attribution: kwargs.attribution || '',
+                        ...(validB ? { bounds: b } : {}),
+                    });
+                    map.addLayer({
+                        id: wasmId,
+                        type: 'raster',
+                        source: sourceId,
+                        paint: { 'raster-opacity': kwargs.opacity !== undefined ? kwargs.opacity : 1 },
+                        layout: { visibility: kwargs.visible !== false ? 'visible' : 'none' },
+                    }, kwargs.beforeId);
+                    if (kwargs.fitBounds !== false && validB) {
+                        map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 40, duration: 1000 });
+                    }
+                    break;
+                }
+
+                case 'updateCogWasmLayer': {
+                    const updId = kwargs.id || args[0];
+                    const entry = window.__anymapCogWasmRegistry && window.__anymapCogWasmRegistry.get(updId);
+                    if (entry) {
+                        if (kwargs.bidx != null) entry.render.bidx = kwargs.bidx;
+                        if (kwargs.colormap != null) entry.render.colormap = kwargs.colormap;
+                        if (kwargs.rescale != null) entry.render.rescale = kwargs.rescale;
+                        if (kwargs.vmin != null) entry.render.min = kwargs.vmin;
+                        if (kwargs.vmax != null) entry.render.max = kwargs.vmax;
+                        if (kwargs.nodata != null) entry.render.nodata = kwargs.nodata;
+                        if (kwargs.stretch != null) entry.render.stretch = kwargs.stretch;
+                        if (kwargs.gamma != null) entry.render.gamma = kwargs.gamma;
+                        if (kwargs.reversed != null) entry.render.reversed = kwargs.reversed;
+                        entry.revision += 1;
+                        const src = map.getSource(entry.sourceId);
+                        if (src && typeof src.setTiles === 'function') {
+                            src.setTiles(['cog-wasm://' + encodeURIComponent(updId) + '/' + entry.revision + '/{z}/{x}/{y}']);
+                        }
+                        if (typeof kwargs.opacity === 'number' && map.getLayer(updId)) {
+                            map.setPaintProperty(updId, 'raster-opacity', kwargs.opacity);
+                        }
+                    }
+                    break;
+                }
+
+                case 'removeCogWasmLayer': {
+                    const remId = args[0] || kwargs.id;
+                    const entry = window.__anymapCogWasmRegistry && window.__anymapCogWasmRegistry.get(remId);
+                    if (map.getLayer(remId)) map.removeLayer(remId);
+                    if (entry && map.getSource(entry.sourceId)) map.removeSource(entry.sourceId);
+                    if (window.__anymapCogWasmRegistry) window.__anymapCogWasmRegistry.delete(remId);
                     break;
                 }
 
