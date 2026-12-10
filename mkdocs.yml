@@ -94,6 +94,7 @@ nav:
                 - Potree: typescript/examples/potree.md
                 - KeplerGL: typescript/examples/keplergl.md
                 - COG Layer: typescript/examples/cog_layer.md
+                - COG WASM Layer: typescript/examples/cog_wasm_layer.md
                 - Zarr Layer: typescript/examples/zarr_layer.md
     - Cesium:
           - cesium/cesium.ipynb
@@ -143,6 +144,7 @@ nav:
           - maplibre/choropleth.ipynb
           - maplibre/clustering.ipynb
           - maplibre/cog_layer.ipynb
+          - maplibre/cog_wasm_layer.ipynb
           - maplibre/colorbar.ipynb
           - maplibre/control_grid.ipynb
           - maplibre/data_export.ipynb

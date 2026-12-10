@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>COG WASM Layer - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <link rel="stylesheet" href="./cog-styles.css">
+  <style>
+    .controls {
+      width: 300px;
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+    }
+    .control-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .control-row label {
+      font-size: 12px;
+      font-weight: 500;
+      color: #444;
+      min-width: 66px;
+    }
+    .control-row input[type="text"],
+    .control-row input[type="number"],
+    .control-row select {
+      flex: 1;
+      padding: 5px 7px;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      font-size: 12px;
+      min-width: 0;
+    }
+    .control-row input[type="file"] {
+      flex: 1;
+      font-size: 11px;
+    }
+    .point-readout {
+      margin-top: 8px;
+      padding: 8px;
+      border-radius: 4px;
+      background: #f6f8fa;
+      border: 1px solid #e1e4e8;
+      font-size: 12px;
+      color: #333;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>Client-Side WASM COG Layer (cog-tiler-wasm)</h1>
+    <a href="../">&larr; Back to Examples</a>
+  </div>
+  <div id="map"></div>
+
+  <div class="controls">
+    <h3>WASM COG Controls</h3>
+    <div class="control-row">
+      <label for="cog-url">COG URL</label>
+      <input
+        id="cog-url"
+        type="text"
+        value="https://data.source.coop/giswqs/opengeos/dem.tif"
+      />
+    </div>
+    <div class="control-row">
+      <label for="cog-file">Local COG</label>
+      <input id="cog-file" type="file" accept=".tif,.tiff,image/tiff" />
+    </div>
+    <button id="btn-load">Load COG</button>
+
+    <div class="control-row" style="margin-top: 10px;">
+      <label for="colormap">Colormap</label>
+      <select id="colormap">
+        <option value="terrain" selected>terrain</option>
+        <option value="viridis">viridis</option>
+        <option value="turbo">turbo</option>
+        <option value="magma">magma</option>
+        <option value="plasma">plasma</option>
+        <option value="inferno">inferno</option>
+        <option value="cividis">cividis</option>
+        <option value="spectral">spectral</option>
+        <option value="rdylgn">rdylgn</option>
+        <option value="blues">blues</option>
+        <option value="greens">greens</option>
+        <option value="reds">reds</option>
+        <option value="gray">gray</option>
+      </select>
+    </div>
+    <div class="control-row">
+      <label for="vmin">Min / Max</label>
+      <input id="vmin" type="number" value="0" step="50" />
+      <input id="vmax" type="number" value="1600" step="50" />
+    </div>
+    <div class="control-row">
+      <label for="stretch">Stretch</label>
+      <select id="stretch">
+        <option value="linear" selected>linear</option>
+        <option value="sqrt">sqrt</option>
+        <option value="log">log</option>
+      </select>
+      <input id="gamma" type="number" value="1" min="0.1" max="5" step="0.1" title="Gamma" />
+    </div>
+    <div class="control-row">
+      <label for="reversed">Reverse</label>
+      <input id="reversed" type="checkbox" />
+    </div>
+    <div class="control-group">
+      <label>Opacity: <span id="opacityValue">90%</span></label>
+      <input type="range" id="opacity" min="0" max="100" value="90" />
+    </div>
+    <button id="btn-apply">Update Style In Place</button>
+    <button id="btn-fit">Fit to COG Bounds</button>
+    <button id="btn-toggle">Toggle Layer Visibility</button>
+    <div class="status-message" id="status" style="display: none;"></div>
+    <div class="point-readout" id="point-readout">Click on the raster to sample pixel values.</div>
+  </div>
+
+  <script type="module" src="./cog-wasm-main.ts"></script>
+</body>
+</html>
