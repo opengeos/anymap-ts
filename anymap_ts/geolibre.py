@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any
 
 import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
-from .utils import get_bounds, to_geojson
+from .utils import fetch_geojson, get_bounds, to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -54,37 +55,41 @@ class GeoLibreMap(MapWidget):
     crs = traitlets.Unicode("").tag(sync=True)
     plugins = traitlets.List(traitlets.Unicode(), []).tag(sync=True)
     extra_params = traitlets.Dict({}).tag(sync=True)
+    _initial_view = traitlets.Dict({}).tag(sync=True)
     _command_results = traitlets.Dict({}).tag(sync=True)
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
-        zoom: float = 2.0,
+        center: tuple[float, float] | None = None,
+        zoom: float | None = None,
         width: str = "100%",
         height: str = "600px",
-        bearing: float = 0.0,
-        pitch: float = 0.0,
+        bearing: float | None = None,
+        pitch: float | None = None,
         app_url: str = DEFAULT_GEOLIBRE_APP_URL,
         layout: str = "",
         maponly: bool = False,
         theme: str = "",
         renderer: str = "maplibre",
-        project: Optional[Union[str, Path, Dict[str, Any]]] = None,
-        data: Optional[Union[str, Sequence[str]]] = None,
+        project: str | Path | dict[str, Any] | None = None,
+        data: str | Sequence[str] | None = None,
         crs: str = "",
-        plugins: Optional[Sequence[str]] = None,
-        extra_params: Optional[Dict[str, Union[str, int, float, bool]]] = None,
-        **kwargs,
-    ):
+        plugins: Sequence[str] | None = None,
+        extra_params: dict[str, str | int | float | bool] | None = None,
+        **kwargs: Any,
+    ) -> None:
         """Initialize a GeoLibre map widget.
 
         Args:
-            center: Map center as ``(longitude, latitude)``.
-            zoom: Initial zoom level.
+            center: Optional map center as ``(longitude, latitude)``. When
+                omitted with ``project`` or ``data``, GeoLibre's automatic
+                framing is preserved; otherwise defaults to ``(0.0, 0.0)``.
+            zoom: Optional initial zoom level. Defaults to ``2.0`` when no
+                startup ``project`` or ``data`` is provided.
             width: Widget width as a CSS string.
             height: Widget height as a CSS string.
-            bearing: Initial camera bearing in degrees.
-            pitch: Initial camera pitch in degrees.
+            bearing: Optional initial camera bearing in degrees.
+            pitch: Optional initial camera pitch in degrees.
             app_url: URL of the GeoLibre web application (defaults to
                 ``https://web.geolibre.app/``). Can point to a self-hosted
                 deployment or a local GeoLibre server.
@@ -124,24 +129,36 @@ class GeoLibreMap(MapWidget):
             )
 
         project_url = ""
-        project_data: Dict[str, Any] = {}
+        project_data: dict[str, Any] = {}
         if project is not None:
             project_url, project_data = self._resolve_project_input(project)
 
-        initial_data: List[str] = []
+        initial_data: list[str] = []
         if data is not None:
             if isinstance(data, str):
                 initial_data = [data]
             else:
                 initial_data = [str(item) for item in data]
 
+        explicit_view: dict[str, Any] = {}
+        if center is not None:
+            explicit_view["center"] = list(center)
+        if zoom is not None:
+            explicit_view["zoom"] = float(zoom)
+        if bearing is not None:
+            explicit_view["bearing"] = float(bearing)
+        if pitch is not None:
+            explicit_view["pitch"] = float(pitch)
+
+        self._layer_counter = 0
+
         super().__init__(
-            center=list(center),
-            zoom=zoom,
+            center=list(center) if center is not None else [0.0, 0.0],
+            zoom=float(zoom) if zoom is not None else 2.0,
             width=width,
             height=height,
-            bearing=bearing,
-            pitch=pitch,
+            bearing=float(bearing) if bearing is not None else 0.0,
+            pitch=float(pitch) if pitch is not None else 0.0,
             app_url=app_url,
             layout=layout,
             maponly=maponly,
@@ -153,19 +170,27 @@ class GeoLibreMap(MapWidget):
             crs=crs,
             plugins=list(plugins) if plugins else [],
             extra_params=dict(extra_params) if extra_params else {},
+            _initial_view=explicit_view,
             **kwargs,
         )
 
     @staticmethod
     def _resolve_project_input(
-        project: Union[str, Path, Dict[str, Any]],
-    ) -> Tuple[str, Dict[str, Any]]:
+        project: str | Path | dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
         """Resolve a project URL, local file path, or dict into ``(url, dict)``."""
         if isinstance(project, dict):
+            if not project:
+                raise ValueError("GeoLibre project dict must not be empty")
             return ("", project)
         if isinstance(project, Path):
             with open(project, encoding="utf-8") as f:
-                return ("", json.load(f))
+                loaded = json.load(f)
+            if not isinstance(loaded, dict) or not loaded:
+                raise ValueError(
+                    f"GeoLibre project file must contain a non-empty JSON object: {project}"
+                )
+            return ("", loaded)
         if isinstance(project, str):
             stripped = project.strip()
             if stripped.startswith(("http://", "https://")):
@@ -173,7 +198,12 @@ class GeoLibreMap(MapWidget):
             path = Path(stripped)
             if path.is_file():
                 with open(path, encoding="utf-8") as f:
-                    return ("", json.load(f))
+                    loaded = json.load(f)
+                if not isinstance(loaded, dict) or not loaded:
+                    raise ValueError(
+                        f"GeoLibre project file must contain a non-empty JSON object: {project}"
+                    )
+                return ("", loaded)
             raise FileNotFoundError(
                 f"GeoLibre project path does not exist and is not an http(s) URL: {project!r}"
             )
@@ -181,16 +211,24 @@ class GeoLibreMap(MapWidget):
             "project must be a dict, a local .geolibre.json path, or an http(s) URL"
         )
 
+    def _next_layer_name(self, prefix: str) -> str:
+        """Generate a unique layer name that never collides with active layers."""
+        while True:
+            candidate = f"{prefix}-{self._layer_counter}"
+            self._layer_counter += 1
+            if candidate not in self._layers:
+                return candidate
+
     # -------------------------------------------------------------------------
     # View / Camera Methods
     # -------------------------------------------------------------------------
 
     def set_view(
         self,
-        center: Optional[Tuple[float, float]] = None,
-        zoom: Optional[float] = None,
-        bearing: Optional[float] = None,
-        pitch: Optional[float] = None,
+        center: tuple[float, float] | None = None,
+        zoom: float | None = None,
+        bearing: float | None = None,
+        pitch: float | None = None,
     ) -> None:
         """Set the map camera view directly.
 
@@ -200,12 +238,10 @@ class GeoLibreMap(MapWidget):
             bearing: Optional bearing in degrees.
             pitch: Optional pitch in degrees.
         """
-        params: Dict[str, Any] = {}
+        params: dict[str, Any] = {}
         if center is not None:
-            self.center = list(center)
             params["center"] = list(center)
         if zoom is not None:
-            self.zoom = zoom
             params["zoom"] = zoom
         if bearing is not None:
             self.bearing = bearing
@@ -220,10 +256,10 @@ class GeoLibreMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        zoom: Optional[float] = None,
-        bearing: Optional[float] = None,
-        pitch: Optional[float] = None,
-        duration: Optional[int] = None,
+        zoom: float | None = None,
+        bearing: float | None = None,
+        pitch: float | None = None,
+        duration: int | None = None,
     ) -> None:
         """Animate the camera to a new target location.
 
@@ -235,7 +271,7 @@ class GeoLibreMap(MapWidget):
             pitch: Optional target pitch in degrees.
             duration: Optional animation duration in milliseconds.
         """
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         if zoom is not None:
             kwargs["zoom"] = zoom
         if bearing is not None:
@@ -269,27 +305,31 @@ class GeoLibreMap(MapWidget):
     def add_geojson(
         self,
         data: Any,
-        name: Optional[str] = None,
-        style: Optional[Dict[str, Any]] = None,
+        name: str | None = None,
+        style: dict[str, Any] | None = None,
         fit_bounds: bool = True,
     ) -> None:
-        """Add a GeoJSON layer (dict, file path, GeoDataFrame, etc.).
+        """Add a GeoJSON layer (dict, file path, HTTP(S) URL, GeoDataFrame, etc.).
 
         Args:
-            data: GeoJSON dict, file path, GeoDataFrame, or ``__geo_interface__`` object.
+            data: GeoJSON dict, file path, HTTP(S) URL, GeoDataFrame, or
+                ``__geo_interface__`` object.
             name: Layer name.
             style: Optional GeoLibre layer style patch dict.
             fit_bounds: Whether to fit the map to the layer's bounds.
         """
         geojson = to_geojson(data)
-        layer_name = name or f"geojson-{len(self._layers)}"
+        if (
+            isinstance(geojson, dict)
+            and geojson.get("type") == "url"
+            and isinstance(geojson.get("url"), str)
+        ):
+            geojson = fetch_geojson(geojson["url"])
+
+        layer_name = name or self._next_layer_name("geojson")
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        self._layers = {
-            **self._layers,
-            layer_name: {"id": layer_name, "type": "geojson", "visible": True},
-        }
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "name": layer_name,
             "data": geojson,
             "fitBounds": fit_bounds,
@@ -299,12 +339,16 @@ class GeoLibreMap(MapWidget):
         if bounds is not None:
             kwargs["bounds"] = bounds
         self.call_js_method("addGeoJSON", **kwargs)
+        self._layers = {
+            **self._layers,
+            layer_name: {"id": layer_name, "type": "geojson", "visible": True},
+        }
 
     def add_vector(
         self,
         data: Any,
-        name: Optional[str] = None,
-        style: Optional[Dict[str, Any]] = None,
+        name: str | None = None,
+        style: dict[str, Any] | None = None,
         fit_bounds: bool = True,
     ) -> None:
         """Add vector data (alias for :meth:`add_geojson`)."""
@@ -313,12 +357,12 @@ class GeoLibreMap(MapWidget):
     def add_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
         opacity: float = 1.0,
-        min_zoom: Optional[int] = None,
-        max_zoom: Optional[int] = None,
-        tile_size: Optional[int] = None,
+        min_zoom: int | None = None,
+        max_zoom: int | None = None,
+        tile_size: int | None = None,
     ) -> None:
         """Add an XYZ raster tile layer.
 
@@ -331,12 +375,8 @@ class GeoLibreMap(MapWidget):
             max_zoom: Optional maximum zoom level.
             tile_size: Optional tile size in pixels.
         """
-        layer_name = name or f"tiles-{len(self._layers)}"
-        self._layers = {
-            **self._layers,
-            layer_name: {"id": layer_name, "type": "raster", "visible": True},
-        }
-        kwargs: Dict[str, Any] = {
+        layer_name = name or self._next_layer_name("tiles")
+        kwargs: dict[str, Any] = {
             "name": layer_name,
             "url": url,
             "opacity": opacity,
@@ -350,20 +390,25 @@ class GeoLibreMap(MapWidget):
         if tile_size is not None:
             kwargs["tileSize"] = tile_size
         self.call_js_method("addTileLayer", **kwargs)
+        self._layers = {
+            **self._layers,
+            layer_name: {"id": layer_name, "type": "raster", "visible": True},
+        }
 
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
-        name: Optional[str] = None,
-        attribution: Optional[str] = None,
+        name: str | None = None,
+        attribution: str | None = None,
         opacity: float = 1.0,
     ) -> None:
         """Set a basemap style URL or add an XYZ basemap layer.
 
-        If ``basemap`` looks like a style JSON URL (ending in ``.json`` or
-        containing ``style``), GeoLibre's active basemap style is updated via
-        ``setBasemap``. Otherwise it resolves ``basemap`` via
-        :func:`anymap_ts.basemaps.get_basemap_url` and adds it as a tile layer.
+        If ``basemap`` is an HTTP(S) or root-relative style JSON URL without
+        ``{z}``, GeoLibre's active basemap style is updated via ``setBasemap``.
+        Otherwise ``basemap`` is resolved via
+        :func:`anymap_ts.basemaps.get_basemap_url` or used directly if it is
+        an XYZ URL template containing ``{z}``.
 
         Args:
             basemap: Basemap provider name (for example ``"OpenStreetMap"`` or
@@ -381,8 +426,13 @@ class GeoLibreMap(MapWidget):
         try:
             url, default_attribution = get_basemap_url(stripped)
         except (ValueError, KeyError):
-            url = stripped
-            default_attribution = ""
+            if "{z}" not in stripped:
+                raise ValueError(
+                    f"Unknown basemap {stripped!r}. Use a provider name such as "
+                    "'OpenStreetMap', a MapLibre style URL, or an XYZ URL template "
+                    "containing '{z}'."
+                ) from None
+            url, default_attribution = stripped, ""
 
         self.add_tile_layer(
             url=url,
@@ -394,10 +444,10 @@ class GeoLibreMap(MapWidget):
     def add_cog_layer(
         self,
         url: str,
-        name: Optional[str] = None,
-        colormap: Optional[str] = None,
-        rescale: Optional[Tuple[float, float]] = None,
-        nodata: Optional[float] = None,
+        name: str | None = None,
+        colormap: str | None = None,
+        rescale: tuple[float, float] | None = None,
+        nodata: float | None = None,
         opacity: float = 1.0,
         fit_bounds: bool = True,
     ) -> None:
@@ -412,8 +462,8 @@ class GeoLibreMap(MapWidget):
             opacity: Layer opacity between 0 and 1.
             fit_bounds: Whether to zoom to the COG extent on load.
         """
-        layer_name = name or f"cog-{len(self._layers)}"
-        options: Dict[str, Any] = {"opacity": opacity, "zoomTo": fit_bounds}
+        layer_name = name or self._next_layer_name("cog")
+        options: dict[str, Any] = {"opacity": opacity, "zoomTo": fit_bounds}
         if colormap is not None:
             options["colormap"] = colormap
         if rescale is not None:
@@ -422,11 +472,11 @@ class GeoLibreMap(MapWidget):
         if nodata is not None:
             options["nodata"] = nodata
 
+        self.call_js_method("addCOGLayer", name=layer_name, url=url, options=options)
         self._layers = {
             **self._layers,
             layer_name: {"id": layer_name, "type": "cog", "visible": True},
         }
-        self.call_js_method("addCOGLayer", name=layer_name, url=url, options=options)
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer by name or ID."""
@@ -444,19 +494,19 @@ class GeoLibreMap(MapWidget):
         """Set a layer's opacity (0 to 1) by name or ID."""
         self.call_js_method("setOpacity", layer_id, opacity)
 
-    def set_layer_style(self, layer_id: str, style: Dict[str, Any]) -> None:
+    def set_layer_style(self, layer_id: str, style: dict[str, Any]) -> None:
         """Apply a GeoLibre style patch dict to a layer."""
         self.call_js_method("setLayerStyle", layer_id, style)
 
     def set_filter(
         self,
         layer_id: str,
-        expression: Optional[Union[List[Any], str]],
+        expression: list[Any] | str | None,
     ) -> None:
         """Apply or clear (``None``) a MapLibre filter expression on a layer."""
         self.call_js_method("setFilter", layer_id, expression)
 
-    def set_labels(self, layer_id: str, labels: Dict[str, Any]) -> None:
+    def set_labels(self, layer_id: str, labels: dict[str, Any]) -> None:
         """Update label styling for a vector layer."""
         self.call_js_method("setLabels", layer_id, labels)
 
@@ -464,14 +514,17 @@ class GeoLibreMap(MapWidget):
     # GeoLibre-Specific Methods
     # -------------------------------------------------------------------------
 
-    def load_project(self, project: Union[str, Path, Dict[str, Any]]) -> None:
-        """Load a ``.geolibre.json`` project from a URL, local file, or dict."""
+    def load_project(self, project: str | Path | dict[str, Any]) -> None:
+        """Load a ``.geolibre.json`` project from a URL, local file, or dict.
+
+        Does not overwrite the constructor's startup ``project_url`` /
+        ``project_data`` traits so replayed ``to_html()`` exports reproduce
+        earlier calls in order before applying this load.
+        """
         url, data = self._resolve_project_input(project)
         if data:
-            self.project_data = data
             self.call_js_method("loadProject", project=data)
         else:
-            self.project_url = url
             self.call_js_method("loadProject", url=url)
 
     def set_renderer(self, renderer: str) -> None:
@@ -492,10 +545,10 @@ class GeoLibreMap(MapWidget):
         self,
         control: str,
         visible: bool = True,
-        options: Optional[Dict[str, Any]] = None,
+        options: dict[str, Any] | None = None,
     ) -> None:
         """Show or hide a GeoLibre UI panel or map control."""
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         if options is not None:
             kwargs["options"] = options
         self.call_js_method("setControlVisible", control, visible, **kwargs)
@@ -503,13 +556,17 @@ class GeoLibreMap(MapWidget):
     def call_command(
         self,
         method: str,
-        params: Optional[Dict[str, Any]] = None,
-        call_key: Optional[str] = None,
+        params: dict[str, Any] | None = None,
+        call_key: str | None = None,
+        timeout: float | None = None,
     ) -> None:
         """Invoke any GeoLibre scripting API command over the postMessage bridge.
 
-        Results are stored in ``self._command_results[call_key or method]`` and
-        emitted as ``command_result`` events.
+        Runs detached from the serial UI call queue so long-running operations
+        such as ``runAlgorithm`` or ``runWhiteboxTool`` do not block subsequent
+        map calls. Results are stored in
+        ``self._command_results[call_key or method]`` and emitted as
+        ``command_result`` events.
 
         Args:
             method: GeoLibre scripting API method name (for example
@@ -517,13 +574,18 @@ class GeoLibreMap(MapWidget):
                 or ``"runWhiteboxTool"``).
             params: Optional parameters dict for the command.
             call_key: Optional key under which to store the command result.
+            timeout: Optional timeout in seconds (defaults to 30 seconds; pass
+                a larger value such as ``300`` for long-running processing tools
+                or ``0`` to disable the timeout).
         """
-        self.call_js_method(
-            "callCommand",
-            command=method,
-            params=params or {},
-            callKey=call_key or method,
-        )
+        kwargs: dict[str, Any] = {
+            "command": method,
+            "params": params or {},
+            "callKey": call_key or method,
+        }
+        if timeout is not None:
+            kwargs["timeoutMs"] = int(timeout * 1000)
+        self.call_js_method("callCommand", **kwargs)
 
     # -------------------------------------------------------------------------
     # HTML Export
@@ -549,6 +611,7 @@ class GeoLibreMap(MapWidget):
             "crs": self.crs,
             "plugins": self.plugins,
             "extra_params": self.extra_params,
+            "_initial_view": self._initial_view,
             "layers": self._layers,
             "js_calls": self._js_calls,
         }

@@ -73,7 +73,7 @@ describe('GeoLibreRenderer', () => {
     );
   }
 
-  beforeEach(async () => {
+  function configureModel(overrides: Record<string, unknown> = {}) {
     model = createMockModel({
       center: [-122.4, 37.8],
       zoom: 10,
@@ -82,20 +82,31 @@ describe('GeoLibreRenderer', () => {
       bearing: 15,
       pitch: 30,
     });
-    model.set('app_url', DEFAULT_GEOLIBRE_APP_URL);
-    model.set('layout', 'viewer');
-    model.set('maponly', false);
-    model.set('theme', '');
-    model.set('renderer', 'maplibre');
-    model.set('project_url', '');
-    model.set('project_data', {});
-    model.set('initial_data', []);
-    model.set('crs', '');
-    model.set('plugins', []);
-    model.set('extra_params', {});
-    model.set('_command_results', {});
-    el = document.createElement('div');
-    document.body.appendChild(el);
+    const defaults: Record<string, unknown> = {
+      app_url: DEFAULT_GEOLIBRE_APP_URL,
+      layout: 'viewer',
+      maponly: false,
+      theme: '',
+      renderer: 'maplibre',
+      project_url: '',
+      project_data: {},
+      initial_data: [],
+      crs: '',
+      plugins: [],
+      extra_params: {},
+      _initial_view: {},
+      _command_results: {},
+    };
+    for (const [k, v] of Object.entries({ ...defaults, ...overrides })) {
+      model.set(k, v);
+    }
+  }
+
+  async function mountRenderer(overrides: Record<string, unknown> = {}) {
+    if (renderer) {
+      renderer.destroy();
+    }
+    configureModel(overrides);
     renderer = new GeoLibreRenderer(model, el);
     await renderer.initialize();
 
@@ -106,11 +117,18 @@ describe('GeoLibreRenderer', () => {
       value: fakeContentWindow,
       configurable: true,
     });
+  }
+
+  beforeEach(async () => {
+    el = document.createElement('div');
+    document.body.appendChild(el);
+    await mountRenderer();
   });
 
   afterEach(() => {
     renderer.destroy();
     el.remove();
+    vi.restoreAllMocks();
   });
 
   it('mounts an iframe with embed=1 and ignores messages from foreign origins', () => {
@@ -120,11 +138,9 @@ describe('GeoLibreRenderer', () => {
     expect(iframe.src).toContain('layout=viewer');
     expect(renderer.getIsMapReady()).toBe(false);
 
-    // Foreign origin ready message must be ignored
     dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' }, 'https://evil.example');
     expect(renderer.getIsMapReady()).toBe(false);
 
-    // Trusted origin ready message completes handshake and sets initial view
     dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
     expect(renderer.getIsMapReady()).toBe(true);
     expect(postMessageSpy).toHaveBeenCalledWith(
@@ -137,11 +153,66 @@ describe('GeoLibreRenderer', () => {
     );
   });
 
-  it('maps user layer names to GeoLibre layer IDs across add/opacity/remove', async () => {
-    // Auto-reply to geolibre:command messages
+  it('completes handshake on URL startup data and applies explicit view after layer-change', async () => {
+    await mountRenderer({
+      initial_data: ['https://example.org/places.geojson'],
+      _initial_view: { center: [-122.4, 37.8], zoom: 12 },
+    });
+
+    dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
+    // Sends non-mutating getView immediately to complete embedHost handshake
+    expect(postMessageSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'geolibre:command', method: 'getView' }),
+      'https://web.geolibre.app',
+    );
+
+    postMessageSpy.mockClear();
+    dispatchFromIframe({
+      type: 'geolibre:event',
+      event: 'layer-change',
+      payload: { layerIds: ['places'] },
+    });
+    expect(postMessageSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'setView',
+        params: { center: [-122.4, 37.8], zoom: 12 },
+      }),
+      'https://web.geolibre.app',
+    );
+  });
+
+  it('sends single-axis flyTo on center/zoom trait changes', () => {
+    dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
+    postMessageSpy.mockClear();
+
+    model.set('center', [-73.98, 40.75]);
+    model.trigger('change:center');
+    expect(postMessageSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'flyTo',
+        params: { center: [-73.98, 40.75] },
+      }),
+      'https://web.geolibre.app',
+    );
+
+    model.set('zoom', 14);
+    model.trigger('change:zoom');
+    expect(postMessageSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'flyTo',
+        params: { zoom: 14 },
+      }),
+      'https://web.geolibre.app',
+    );
+  });
+
+  it('maps user layer names to GeoLibre layer IDs across add/opacity/remove and translates tile zoom keys', async () => {
     postMessageSpy.mockImplementation((msg: Record<string, unknown>) => {
       if (msg.type === 'geolibre:command') {
-        const value = msg.method === 'addGeoJsonLayer' ? 'internal-layer-42' : null;
+        const value = msg.method === 'addGeoJsonLayer' ? 'internal-layer-42' : 'tile-7';
         queueMicrotask(() => {
           dispatchFromIframe({
             type: 'geolibre:result',
@@ -161,6 +232,17 @@ describe('GeoLibreRenderer', () => {
       { id: 1, method: 'addGeoJSON', args: [], kwargs: { name: 'cities', data: fc } },
       { id: 2, method: 'setOpacity', args: ['cities', 0.5], kwargs: {} },
       { id: 3, method: 'removeLayer', args: ['cities'], kwargs: {} },
+      {
+        id: 4,
+        method: 'addTileLayer',
+        args: [],
+        kwargs: {
+          name: 'osm',
+          url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          minZoom: 5,
+          maxZoom: 12,
+        },
+      },
     ]);
     model.trigger('change:_js_calls');
 
@@ -182,6 +264,67 @@ describe('GeoLibreRenderer', () => {
         type: 'geolibre:command',
         method: 'removeLayer',
         params: { layerId: 'internal-layer-42' },
+      }),
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'addTileLayer',
+        params: {
+          name: 'osm',
+          url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          options: { minzoom: 5, maxzoom: 12 },
+        },
+      }),
+    ]);
+  });
+
+  it('resolves GeoJSON URL stubs before calling addGeoJsonLayer', async () => {
+    const resolved = { type: 'FeatureCollection', features: [] };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(resolved), { status: 200 }),
+    );
+    postMessageSpy.mockImplementation((msg: Record<string, unknown>) => {
+      if (msg.type === 'geolibre:command') {
+        queueMicrotask(() => {
+          dispatchFromIframe({
+            type: 'geolibre:result',
+            requestId: msg.requestId,
+            ok: true,
+            value: 'geo-99',
+          });
+        });
+      }
+    });
+
+    dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
+    postMessageSpy.mockClear();
+
+    model.set('_js_calls', [
+      {
+        id: 1,
+        method: 'addGeoJSON',
+        args: [],
+        kwargs: {
+          name: 'remote',
+          data: { type: 'url', url: 'https://example.org/data.geojson' },
+          fitBounds: true,
+        },
+      },
+    ]);
+    model.trigger('change:_js_calls');
+
+    await (renderer as unknown as { flushCallQueue(): Promise<void> }).flushCallQueue();
+
+    const calls = postMessageSpy.mock.calls.map(([payload]) => payload);
+    expect(calls).toEqual([
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'addGeoJsonLayer',
+        params: { name: 'remote', geojson: resolved },
+      }),
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'zoomToLayer',
+        params: { layerId: 'geo-99' },
       }),
     ]);
   });
@@ -216,35 +359,64 @@ describe('GeoLibreRenderer', () => {
     });
   });
 
-  it('stores callCommand results in _command_results', async () => {
+  it('runs callCommand detached without blocking subsequent calls and stores results', async () => {
+    let slowRequestId: string | null = null;
     postMessageSpy.mockImplementation((msg: Record<string, unknown>) => {
       if (msg.type === 'geolibre:command') {
-        const value = msg.method === 'listLayers' ? [{ id: 'l1', name: 'roads' }] : null;
-        queueMicrotask(() => {
-          dispatchFromIframe({
-            type: 'geolibre:result',
-            requestId: msg.requestId,
-            ok: true,
-            value,
+        if (msg.method === 'runWhiteboxTool') {
+          slowRequestId = msg.requestId as string;
+        } else {
+          queueMicrotask(() => {
+            dispatchFromIframe({
+              type: 'geolibre:result',
+              requestId: msg.requestId,
+              ok: true,
+              value: null,
+            });
           });
-        });
+        }
       }
     });
 
     dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
+    postMessageSpy.mockClear();
+
     model.set('_js_calls', [
       {
         id: 1,
         method: 'callCommand',
         args: [],
-        kwargs: { method: 'listLayers', params: {}, callKey: 'layers' },
+        kwargs: { command: 'runWhiteboxTool', params: {}, callKey: 'wb', timeoutMs: 120_000 },
       },
+      { id: 2, method: 'setZoom', args: [8], kwargs: {} },
     ]);
     model.trigger('change:_js_calls');
 
-    await (renderer as unknown as { flushCallQueue(): Promise<void> }).flushCallQueue();
-    expect(model.get('_command_results')).toEqual({
-      layers: [{ id: 'l1', name: 'roads' }],
+    // setZoom must be sent immediately while runWhiteboxTool is still pending
+    const sentMethods = postMessageSpy.mock.calls.map(([p]) => p.method);
+    expect(sentMethods).toEqual(['runWhiteboxTool', 'flyTo']);
+
+    dispatchFromIframe({
+      type: 'geolibre:result',
+      requestId: slowRequestId,
+      ok: true,
+      value: { done: true },
     });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(model.get('_command_results')).toEqual({ wb: { done: true } });
+  });
+
+  it('surfaces a visible error banner if the iframe never reports ready', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderer.destroy();
+    configureModel();
+    renderer = new GeoLibreRenderer(model, el);
+    (renderer as unknown as { readyTimeoutMs: number }).readyTimeoutMs = 20;
+    await renderer.initialize();
+
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    expect(el.querySelector('[data-geolibre-error="ready-timeout"]')).not.toBeNull();
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Timed out waiting for GeoLibre'));
   });
 });

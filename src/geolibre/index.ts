@@ -23,6 +23,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }): () => void
 
   renderer.initialize().catch((error) => {
     console.error('Failed to initialize GeoLibre map:', error);
+    renderer.destroy();
+    if (el._geolibreRenderer === renderer) {
+      delete el._geolibreRenderer;
+    }
   });
 
   return () => {

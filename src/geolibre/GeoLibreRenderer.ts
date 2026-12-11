@@ -16,7 +16,7 @@ export const DEFAULT_GEOLIBRE_APP_URL = 'https://web.geolibre.app/';
 interface PendingCommand {
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 /**
@@ -114,9 +114,14 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   private projectSeq: number = 0;
   private pendingCommands: Map<string, PendingCommand> = new Map();
   private layerNameToId: Map<string, string> = new Map();
+  private activeFetchControllers: Set<AbortController> = new Set();
   private messageListener: ((event: MessageEvent) => void) | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferredViewTimer: ReturnType<typeof setTimeout> | null = null;
+  private deferredInitialView: Record<string, unknown> | null = null;
   private isDestroyed: boolean = false;
-  private commandTimeoutMs: number = 30_000;
+  protected commandTimeoutMs: number = 30_000;
+  protected readyTimeoutMs: number = 20_000;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     super(model, el);
@@ -151,7 +156,11 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     this.registerMethod('loadProject', this.handleLoadProject.bind(this));
     this.registerMethod('setRenderer', this.handleSetRenderer.bind(this));
     this.registerMethod('setControlVisible', this.handleSetControlVisible.bind(this));
-    this.registerMethod('callCommand', this.handleCallCommand.bind(this));
+    // Detach arbitrary commands (e.g. runAlgorithm / runWhiteboxTool) so long
+    // processing jobs do not stall subsequent map mutations in the serial queue.
+    this.registerMethod('callCommand', (args, kwargs) => {
+      this.runDetached('callCommand', this.handleCallCommand(args, kwargs));
+    });
   }
 
   /**
@@ -162,8 +171,50 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     this.createMapContainer();
     this.setupModelListeners();
     this.map = this.createMap();
+    this.startReadyTimeout();
     // Queue any calls already present on the model until geolibre:ready fires.
     this.processJsCalls();
+  }
+
+  /**
+   * Start a handshake deadline so a non-GeoLibre or unreachable iframe URL
+   * surfaces a visible failure instead of silently accumulating pending calls.
+   */
+  private startReadyTimeout(): void {
+    this.clearReadyTimeout();
+    if (this.readyTimeoutMs <= 0) return;
+    this.readyTimer = setTimeout(() => {
+      this.readyTimer = null;
+      if (this.isDestroyed || this.isMapReady) return;
+      const appUrl = (this.model.get('app_url') as string) || DEFAULT_GEOLIBRE_APP_URL;
+      const message = `Timed out waiting for GeoLibre iframe (${appUrl}) to report ready after ${this.readyTimeoutMs}ms`;
+      console.error(`[GeoLibre] ${message}`);
+      this.pendingCalls = [];
+      this.removeModelListeners();
+      if (this.mapContainer) {
+        const banner = document.createElement('div');
+        banner.dataset.geolibreError = 'ready-timeout';
+        banner.style.cssText =
+          'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(254,242,242,0.96);color:#991b1b;font-family:sans-serif;font-size:13px;text-align:center;';
+        banner.textContent = message;
+        this.mapContainer.appendChild(banner);
+      }
+      this.sendEvent('error', { message });
+    }, this.readyTimeoutMs);
+  }
+
+  private clearReadyTimeout(): void {
+    if (this.readyTimer !== null) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
+  }
+
+  private clearDeferredViewTimer(): void {
+    if (this.deferredViewTimer !== null) {
+      clearTimeout(this.deferredViewTimer);
+      this.deferredViewTimer = null;
+    }
   }
 
   /**
@@ -244,15 +295,38 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
    */
   private onIframeReady(readyPayload: Record<string, unknown>): void {
     if (this.isMapReady) return;
+    this.clearReadyTimeout();
     this.isMapReady = true;
 
     const projectData = this.model.get('project_data') as Record<string, unknown> | undefined;
     const projectUrl = (this.model.get('project_url') as string) || '';
     const initialData = (this.model.get('initial_data') as string[]) || [];
+    const initialView = (this.model.get('_initial_view') as Record<string, unknown>) || {};
+    const hasExplicitView = Object.keys(initialView).length > 0;
+    const hasStartupContent = Boolean(projectUrl) || initialData.length > 0;
+    const hasInlineProject = Boolean(projectData && Object.keys(projectData).length > 0);
+    let sentHostMessage = false;
 
-    if (projectData && Object.keys(projectData).length > 0) {
+    if (hasInlineProject && projectData) {
       this.postLoadProject(projectData);
-    } else if (!projectUrl && initialData.length === 0) {
+      sentHostMessage = true;
+      if (hasExplicitView) {
+        void this.sendCommand('setView', initialView).catch((err) => {
+          if (!this.isDestroyed) {
+            console.warn('[GeoLibre] Initial setView failed:', err);
+          }
+        });
+      }
+    } else if (hasStartupContent) {
+      if (hasExplicitView) {
+        // Apply explicit camera overrides after startup URL data/project layers
+        // finish attaching (with a fallback timer if no layer-change arrives).
+        this.deferredInitialView = initialView;
+        this.deferredViewTimer = setTimeout(() => {
+          this.flushDeferredInitialView();
+        }, 1500);
+      }
+    } else {
       const center = this.model.get('center') || [0, 0];
       const zoom = this.model.get('zoom') ?? 2;
       const bearing = (this.model.get('bearing') as number) ?? 0;
@@ -262,6 +336,7 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
           console.warn('[GeoLibre] Initial setView failed:', err);
         }
       });
+      sentHostMessage = true;
     }
 
     const renderer = (this.model.get('renderer') as string) || 'maplibre';
@@ -271,10 +346,35 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
           console.warn('[GeoLibre] Initial setRenderer failed:', err);
         }
       });
+      sentHostMessage = true;
+    }
+
+    // GeoLibre gates outbound click/view-change events on receiving at least
+    // one inbound host message (embedHost.note). When startup content was
+    // passed via URL params and the default renderer is active, send a
+    // non-mutating getView command to complete the handshake immediately.
+    if (!sentHostMessage) {
+      void this.sendCommand('getView').catch((err) => {
+        if (!this.isDestroyed) {
+          console.warn('[GeoLibre] Initial handshake getView failed:', err);
+        }
+      });
     }
 
     this.processPendingCalls();
     this.sendEvent('ready', { version: readyPayload.version ?? null });
+  }
+
+  private flushDeferredInitialView(): void {
+    this.clearDeferredViewTimer();
+    const view = this.deferredInitialView;
+    this.deferredInitialView = null;
+    if (!view || this.isDestroyed || !this.isMapReady) return;
+    void this.sendCommand('setView', view).catch((err) => {
+      if (!this.isDestroyed) {
+        console.warn('[GeoLibre] Deferred initial setView failed:', err);
+      }
+    });
   }
 
   /**
@@ -287,7 +387,9 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     if (!pending) return;
 
     this.pendingCommands.delete(requestId);
-    clearTimeout(pending.timer);
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+    }
 
     if (data.ok === true) {
       pending.resolve(data.value);
@@ -302,6 +404,10 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   private onGeoLibreEvent(data: Record<string, unknown>): void {
     const eventName = typeof data.event === 'string' ? data.event : '';
     const payload = (data.payload ?? {}) as Record<string, unknown>;
+
+    if (eventName === 'layer-change' && this.deferredInitialView) {
+      this.flushDeferredInitialView();
+    }
 
     if (eventName === 'view-change') {
       if (Array.isArray(payload.center) && payload.center.length === 2) {
@@ -329,6 +435,43 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   /**
+   * Fetch a URL as text with an abortable deadline covering both headers and
+   * response-body completion. Active fetches are also aborted on destroy().
+   */
+  private async fetchTextWithTimeout(
+    url: string,
+    timeoutMs: number = this.commandTimeoutMs,
+  ): Promise<string> {
+    const controller = new AbortController();
+    this.activeFetchControllers.add(controller);
+    let timedOut = false;
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs)
+        : null;
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch ${url} (${response.status})`);
+      }
+      return await response.text();
+    } catch (error) {
+      if (timedOut) {
+        throw new Error(`Fetch timed out after ${timeoutMs}ms: ${url}`);
+      }
+      throw error;
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      this.activeFetchControllers.delete(controller);
+    }
+  }
+
+  /**
    * Post a `geolibre:load-project` payload into the iframe.
    */
   private postLoadProject(project: Record<string, unknown> | string): void {
@@ -346,6 +489,7 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
 
   /**
    * Send a scripting command to GeoLibre over postMessage and await its result.
+   * Pass `timeoutMs <= 0` to wait without a timeout.
    */
   protected sendCommand<T = unknown>(
     method: string,
@@ -367,10 +511,13 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     );
 
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingCommands.delete(requestId);
-        reject(new Error(`GeoLibre command "${method}" timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              this.pendingCommands.delete(requestId);
+              reject(new Error(`GeoLibre command "${method}" timed out after ${timeoutMs}ms`));
+            }, timeoutMs)
+          : null;
 
       this.pendingCommands.set(requestId, {
         resolve: (value) => resolve(value as T),
@@ -394,18 +541,20 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   protected onCenterChange(): void {
     if (!this.isMapReady) return;
     const center = this.model.get('center');
-    const zoom = this.model.get('zoom');
-    void this.sendCommand('flyTo', { center, zoom }).catch((err) => {
-      console.error('[GeoLibre] onCenterChange failed:', err);
+    void this.sendCommand('flyTo', { center }).catch((err) => {
+      if (!this.isDestroyed) {
+        console.error('[GeoLibre] onCenterChange failed:', err);
+      }
     });
   }
 
   protected onZoomChange(): void {
     if (!this.isMapReady) return;
-    const center = this.model.get('center');
     const zoom = this.model.get('zoom');
-    void this.sendCommand('flyTo', { center, zoom }).catch((err) => {
-      console.error('[GeoLibre] onZoomChange failed:', err);
+    void this.sendCommand('flyTo', { zoom }).catch((err) => {
+      if (!this.isDestroyed) {
+        console.error('[GeoLibre] onZoomChange failed:', err);
+      }
     });
   }
 
@@ -414,7 +563,9 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     const style = this.model.get('style');
     if (typeof style === 'string' && style.trim()) {
       void this.sendCommand('setBasemap', { url: style.trim() }).catch((err) => {
-        console.error('[GeoLibre] onStyleChange failed:', err);
+        if (!this.isDestroyed) {
+          console.error('[GeoLibre] onStyleChange failed:', err);
+        }
       });
     }
   }
@@ -424,15 +575,17 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   // ---------------------------------------------------------------------------
 
   private async handleSetCenter(args: unknown[]): Promise<void> {
-    const [lng, lat] = args as [number, number];
-    const zoom = this.model.get('zoom');
-    await this.sendCommand('flyTo', { center: [lng, lat], zoom });
+    const [lng, lat, zoom] = args as [number, number, number | undefined];
+    const params: Record<string, unknown> = { center: [lng, lat] };
+    if (typeof zoom === 'number') {
+      params.zoom = zoom;
+    }
+    await this.sendCommand('flyTo', params);
   }
 
   private async handleSetZoom(args: unknown[]): Promise<void> {
     const [zoom] = args as [number];
-    const center = this.model.get('center');
-    await this.sendCommand('flyTo', { center, zoom });
+    await this.sendCommand('flyTo', { zoom });
   }
 
   private async handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
@@ -461,9 +614,25 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
 
   private async handleAddGeoJSON(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     const name = String(kwargs.name || 'GeoJSON');
+    let geojsonData = kwargs.data;
+    let resolvedFromUrl = false;
+
+    if (
+      geojsonData &&
+      typeof geojsonData === 'object' &&
+      (geojsonData as Record<string, unknown>).type === 'url' &&
+      typeof (geojsonData as Record<string, unknown>).url === 'string'
+    ) {
+      const parsed = parseGeoLibreAppUrl((geojsonData as Record<string, unknown>).url as string);
+      const text = await this.fetchTextWithTimeout(parsed.href);
+      if (this.isDestroyed) return;
+      geojsonData = JSON.parse(text);
+      resolvedFromUrl = true;
+    }
+
     const params: Record<string, unknown> = {
       name,
-      geojson: kwargs.data,
+      geojson: geojsonData,
     };
     if (kwargs.style !== undefined) {
       params.style = kwargs.style;
@@ -471,8 +640,12 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     const layerId = await this.sendCommand<string>('addGeoJsonLayer', params);
     if (typeof layerId === 'string' && layerId) {
       this.layerNameToId.set(name, layerId);
-      if (kwargs.fitBounds && kwargs.bounds) {
-        await this.sendCommand('fitBounds', { bounds: kwargs.bounds });
+      if (kwargs.fitBounds) {
+        if (kwargs.bounds) {
+          await this.sendCommand('fitBounds', { bounds: kwargs.bounds });
+        } else if (resolvedFromUrl) {
+          await this.sendCommand('zoomToLayer', { layerId });
+        }
       }
     }
   }
@@ -483,8 +656,9 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     const options: Record<string, unknown> = {};
     if (kwargs.opacity !== undefined) options.opacity = kwargs.opacity;
     if (kwargs.attribution !== undefined) options.attribution = kwargs.attribution;
-    if (kwargs.minZoom !== undefined) options.minZoom = kwargs.minZoom;
-    if (kwargs.maxZoom !== undefined) options.maxZoom = kwargs.maxZoom;
+    // GeoLibre's tileOptionsFromParams reads lowercase minzoom / maxzoom.
+    if (kwargs.minZoom !== undefined) options.minzoom = kwargs.minZoom;
+    if (kwargs.maxZoom !== undefined) options.maxzoom = kwargs.maxZoom;
     if (kwargs.tileSize !== undefined) options.tileSize = kwargs.tileSize;
     const layerId = await this.sendCommand<string>('addTileLayer', { name, url, options });
     if (typeof layerId === 'string' && layerId) {
@@ -568,11 +742,7 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     const url = typeof kwargs.url === 'string' ? kwargs.url.trim() : '';
     if (!url) return;
     const parsed = parseGeoLibreAppUrl(url);
-    const response = await fetch(parsed.href);
-    if (!response.ok) {
-      throw new Error(`Failed to fetch GeoLibre project (${response.status}): ${parsed.href}`);
-    }
-    const text = await response.text();
+    const text = await this.fetchTextWithTimeout(parsed.href);
     if (!this.isDestroyed) {
       this.postLoadProject(text);
     }
@@ -600,7 +770,9 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     if (!method) return;
     const params = (kwargs.params as Record<string, unknown>) || {};
     const callKey = typeof kwargs.callKey === 'string' ? kwargs.callKey : method;
-    const value = await this.sendCommand(method, params);
+    const timeoutMs =
+      typeof kwargs.timeoutMs === 'number' ? kwargs.timeoutMs : this.commandTimeoutMs;
+    const value = await this.sendCommand(method, params, timeoutMs);
     if (!this.isDestroyed) {
       const existing = (this.model.get('_command_results') as Record<string, unknown>) || {};
       this.model.set('_command_results', { ...existing, [callKey]: value });
@@ -610,11 +782,14 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   /**
-   * Clean up listeners, timers, and DOM elements.
+   * Clean up listeners, timers, fetches, and DOM elements.
    */
   destroy(): void {
     this.isDestroyed = true;
     this.isMapReady = false;
+    this.clearReadyTimeout();
+    this.clearDeferredViewTimer();
+    this.deferredInitialView = null;
     this.removeModelListeners();
 
     if (this.messageListener) {
@@ -622,8 +797,15 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       this.messageListener = null;
     }
 
+    for (const controller of this.activeFetchControllers) {
+      controller.abort();
+    }
+    this.activeFetchControllers.clear();
+
     for (const pending of this.pendingCommands.values()) {
-      clearTimeout(pending.timer);
+      if (pending.timer !== null) {
+        clearTimeout(pending.timer);
+      }
       pending.reject(new Error('GeoLibre renderer destroyed'));
     }
     this.pendingCommands.clear();

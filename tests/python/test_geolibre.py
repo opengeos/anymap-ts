@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -22,6 +23,7 @@ class TestGeoLibreMapInit:
         assert m.layout == ""
         assert m.maponly is False
         assert m.theme == ""
+        assert m._initial_view == {}
 
     def test_custom_options(self):
         m = GeoLibreMap(
@@ -43,6 +45,12 @@ class TestGeoLibreMapInit:
         assert m.zoom == 11.0
         assert m.bearing == 15.0
         assert m.pitch == 45.0
+        assert m._initial_view == {
+            "center": [-122.4, 37.8],
+            "zoom": 11.0,
+            "bearing": 15.0,
+            "pitch": 45.0,
+        }
         assert m.app_url == "https://gis.example.org/"
         assert m.layout == "viewer"
         assert m.maponly is True
@@ -84,6 +92,14 @@ class TestGeoLibreMapInit:
         with pytest.raises(FileNotFoundError):
             GeoLibreMap(project=str(tmp_path / "missing.geolibre.json"))
 
+        with pytest.raises(ValueError, match="must not be empty"):
+            GeoLibreMap(project={})
+
+        empty_file = tmp_path / "empty.geolibre.json"
+        empty_file.write_text("{}", encoding="utf-8")
+        with pytest.raises(ValueError, match="non-empty JSON object"):
+            GeoLibreMap(project=empty_file)
+
 
 class TestGeoLibreMapMethods:
     """Tests for GeoLibreMap JS method queuing."""
@@ -122,10 +138,48 @@ class TestGeoLibreMapMethods:
         ]
         assert "cities" not in m._layers
 
+    def test_unnamed_layer_ids_are_monotonic_and_never_collide(self):
+        m = GeoLibreMap()
+        fc = {"type": "FeatureCollection", "features": []}
+        m.add_geojson(fc)
+        m.add_geojson(fc)
+        m.remove_layer("geojson-0")
+        m.add_geojson(fc)
+        assert sorted(m._layers.keys()) == ["geojson-1", "geojson-2"]
+
+    def test_serialization_error_does_not_register_layer(self):
+        m = GeoLibreMap()
+        fc = {"type": "FeatureCollection", "features": []}
+        with pytest.raises(TypeError):
+            m.add_geojson(fc, name="bad", style={"not_json": {1, 2}})
+        assert "bad" not in m._layers
+
+    def test_add_geojson_resolves_url_in_python(self):
+        m = GeoLibreMap()
+        resolved = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+                    "properties": {},
+                }
+            ],
+        }
+        with patch(
+            "anymap_ts.geolibre.fetch_geojson", return_value=resolved
+        ) as mock_fetch:
+            m.add_geojson("https://example.org/places.geojson", name="places")
+        mock_fetch.assert_called_once_with("https://example.org/places.geojson")
+        call = m._js_calls[-1]
+        assert call["kwargs"]["data"] == resolved
+        assert call["kwargs"]["bounds"] == [-122.4, 37.8, -122.4, 37.8]
+
     def test_tile_cog_basemap_and_geolibre_commands(self):
         m = GeoLibreMap()
         m.add_basemap("OpenStreetMap")
         m.add_basemap("https://basemaps.cartocdn.com/gl/positron-gl-style/style.json")
+        m.add_basemap("https://tiles.example.org/{z}/{x}/{y}.png", name="custom_xyz")
         m.add_cog_layer(
             "https://data.source.coop/giswqs/opengeos/dem.tif",
             name="dem",
@@ -136,12 +190,13 @@ class TestGeoLibreMapMethods:
         m.fit_bounds([-123, 37, -122, 38])
         m.set_renderer("cesium")
         m.set_control_visible("layers", False)
-        m.call_command("listLayers", call_key="all_layers")
+        m.call_command("listLayers", call_key="all_layers", timeout=120)
 
         methods = [c["method"] for c in m._js_calls]
         assert methods == [
             "addTileLayer",
             "addBasemap",
+            "addTileLayer",
             "addCOGLayer",
             "flyTo",
             "fitBounds",
@@ -149,7 +204,27 @@ class TestGeoLibreMapMethods:
             "setControlVisible",
             "callCommand",
         ]
+        assert m._js_calls[-1]["kwargs"]["timeoutMs"] == 120_000
         assert m.renderer == "cesium"
+
+    def test_add_basemap_rejects_unknown_provider(self):
+        m = GeoLibreMap()
+        with pytest.raises(ValueError, match="Unknown basemap"):
+            m.add_basemap("OpenStreetMp")
+
+    def test_load_project_preserves_startup_project_for_replay(self):
+        proj_a = {"version": "1.0", "name": "A", "layers": []}
+        proj_b = {"version": "1.0", "name": "B", "layers": []}
+        m = GeoLibreMap(project=proj_a)
+        m.call_command("listLayers")
+        m.load_project(proj_b)
+
+        assert m.project_data == proj_a
+        assert [c["method"] for c in m._js_calls] == ["callCommand", "loadProject"]
+        assert m._js_calls[-1]["kwargs"]["project"] == proj_b
+
+        with pytest.raises(ValueError, match="must not be empty"):
+            m.load_project({})
 
     def test_fit_bounds_validation(self):
         m = GeoLibreMap()
@@ -158,7 +233,7 @@ class TestGeoLibreMapMethods:
 
     def test_to_html_local_and_cdn(self):
         m = GeoLibreMap(center=(-122.4, 37.8), zoom=10, layout="viewer")
-        html_local = m.to_html(title="GeoLibre Demo")
+        html_local = m.to_html(title="GeoLibre Demo", use_cdn=False)
         assert html_local is not None
         assert "GeoLibre Demo" in html_local
         assert "https://web.geolibre.app/" in html_local
