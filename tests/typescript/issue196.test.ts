@@ -428,6 +428,39 @@ describe('Issue #196: MapboxRenderer deck.gl accessors, markers, and kwargs', ()
     );
   });
 
+  it('MapboxRenderer awaits initializeDeckOverlay before registering a deck layer', async () => {
+    const model = createMockModel();
+    const el = document.createElement('div');
+    const renderer = new MapboxRenderer(model, el);
+    (renderer as any).map = {
+      getLayer: vi.fn(),
+      getSource: vi.fn(),
+      addLayer: vi.fn(),
+      addSource: vi.fn(),
+      getStyle: () => ({ sources: {} }),
+    };
+
+    let resolveOverlay!: () => void;
+    const overlayReady = new Promise<void>((resolve) => {
+      resolveOverlay = resolve;
+    });
+    vi.spyOn(renderer as any, 'initializeDeckOverlay').mockReturnValue(overlayReady);
+    vi.spyOn(renderer as any, 'updateDeckOverlay').mockImplementation(() => {});
+
+    const pending = (renderer as any).handleAddScatterplotLayer([], {
+      id: 'sc-wait',
+      data: [{ coords: [-122, 37] }],
+      getPosition: 'coords',
+    });
+
+    await Promise.resolve();
+    expect((renderer as any).deckLayers.size).toBe(0);
+
+    resolveOverlay();
+    await pending;
+    expect((renderer as any).deckLayers.has('sc-wait')).toBe(true);
+  });
+
   it('removes marker groups created by addMarkers', () => {
     const model = createMockModel();
     const el = document.createElement('div');

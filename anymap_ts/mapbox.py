@@ -57,7 +57,10 @@ class MapboxMap(MapWidget):
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
         """Use the code-split Mapbox CDN entry with flat-bundle fallback."""
-        return ("cdn/mapbox.js", "mapbox.css", "mapbox.js")
+        js_name, css_name, _ = super()._cdn_asset_paths()
+        if js_name != "mapbox.js":
+            return (js_name, css_name, None)
+        return ("cdn/mapbox.js", css_name, "mapbox.js")
 
     # Mapbox-specific traits
     access_token = traitlets.Unicode("").tag(sync=True)

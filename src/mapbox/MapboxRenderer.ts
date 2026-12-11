@@ -451,7 +451,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.registerMethod('setLidarOpacity', this.handleSetLidarOpacity.bind(this));
 
     // PMTiles
-    this.registerMethod('addPMTilesLayer', this.handleAddPMTilesLayer.bind(this));
+    this.registerMethod('addPMTilesLayer', (args, kwargs) => {
+      this.runDetached('addPMTilesLayer', this.handleAddPMTilesLayer(args, kwargs));
+    });
     this.registerMethod('removePMTilesLayer', this.handleRemovePMTilesLayer.bind(this));
     this.registerMethod('addPMTilesControl', this.handleAddPMTilesControl.bind(this));
     this.registerMethod('addCogControl', this.handleAddCogControl.bind(this));
@@ -507,7 +509,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.registerMethod('removePrintControl', this.handleRemovePrintControl.bind(this));
 
     // FlatGeobuf
-    this.registerMethod('addFlatGeobuf', this.handleAddFlatGeobuf.bind(this));
+    this.registerMethod('addFlatGeobuf', (args, kwargs) => {
+      this.runDetached('addFlatGeobuf', this.handleAddFlatGeobuf(args, kwargs));
+    });
     this.registerMethod('removeFlatGeobuf', this.handleRemoveFlatGeobuf.bind(this));
   }
 
@@ -1504,30 +1508,40 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       this.deckOverlayInitPromise = import('@deck.gl/mapbox')
         .then(({ MapboxOverlay }) => {
           if (this.destroyed || !this.map || this.deckOverlay) return;
-          this.deckOverlay = new MapboxOverlay({
+          const overlay = new MapboxOverlay({
             interleaved: true,
             layers: [],
           });
-          this.map.addControl(this.deckOverlay as unknown as mapboxgl.IControl);
+          this.map.addControl(overlay as unknown as mapboxgl.IControl);
 
-          // Add an invisible sentinel layer as an ordering anchor.
-          if (!this.map.getLayer(MapboxRenderer.DECK_SENTINEL_ID)) {
-            const sentinelSourceId = `${MapboxRenderer.DECK_SENTINEL_ID}-source`;
-            if (!this.map.getSource(sentinelSourceId)) {
-              this.map.addSource(sentinelSourceId, {
-                type: 'geojson',
-                data: { type: 'FeatureCollection', features: [] },
-              });
+          try {
+            // Add an invisible sentinel layer as an ordering anchor.
+            if (!this.map.getLayer(MapboxRenderer.DECK_SENTINEL_ID)) {
+              const sentinelSourceId = `${MapboxRenderer.DECK_SENTINEL_ID}-source`;
+              if (!this.map.getSource(sentinelSourceId)) {
+                this.map.addSource(sentinelSourceId, {
+                  type: 'geojson',
+                  data: { type: 'FeatureCollection', features: [] },
+                });
+              }
+              const insertBefore = this.userOverlayLayerIds.find(
+                (id) => this.map?.getLayer(id)
+              );
+              this.map.addLayer({
+                id: MapboxRenderer.DECK_SENTINEL_ID,
+                type: 'fill',
+                source: sentinelSourceId,
+                paint: { 'fill-opacity': 0 },
+              } as mapboxgl.AnyLayer, insertBefore);
             }
-            const insertBefore = this.userOverlayLayerIds.find(
-              (id) => this.map?.getLayer(id)
-            );
-            this.map.addLayer({
-              id: MapboxRenderer.DECK_SENTINEL_ID,
-              type: 'fill',
-              source: sentinelSourceId,
-              paint: { 'fill-opacity': 0 },
-            } as mapboxgl.AnyLayer, insertBefore);
+            this.deckOverlay = overlay;
+          } catch (error) {
+            try {
+              this.map.removeControl(overlay as unknown as mapboxgl.IControl);
+            } catch {
+              // Ignore cleanup errors if the map/style is tearing down.
+            }
+            throw error;
           }
         })
         .finally(() => {

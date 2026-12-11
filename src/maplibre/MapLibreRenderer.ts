@@ -532,7 +532,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('setLidarOpacity', this.handleSetLidarOpacity.bind(this));
 
     // PMTiles layers
-    this.registerMethod('addPMTilesLayer', this.handleAddPMTilesLayer.bind(this));
+    this.registerMethod('addPMTilesLayer', (args, kwargs) => {
+      this.runDetached('addPMTilesLayer', this.handleAddPMTilesLayer(args, kwargs));
+    });
     this.registerMethod('removePMTilesLayer', this.handleRemovePMTilesLayer.bind(this));
 
     // maplibre-gl-components controls
@@ -607,8 +609,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('addGeoAgentControl', this.handleAddGeoAgentControl.bind(this));
     this.registerMethod('removeGeoAgentControl', this.handleRemoveGeoAgentControl.bind(this));
     this.registerMethod('setGeoAgentState', this.handleSetGeoAgentState.bind(this));
-    this.registerMethod('loadGeoPhotoZip', this.handleLoadGeoPhotoZip.bind(this));
-    this.registerMethod('loadGeoPhotoUrls', this.handleLoadGeoPhotoUrls.bind(this));
+    this.registerMethod('loadGeoPhotoZip', (args, kwargs) => {
+      this.runDetached('loadGeoPhotoZip', this.handleLoadGeoPhotoZip(args, kwargs));
+    });
+    this.registerMethod('loadGeoPhotoUrls', (args, kwargs) => {
+      this.runDetached('loadGeoPhotoUrls', this.handleLoadGeoPhotoUrls(args, kwargs));
+    });
     this.registerMethod('geoPhotoSelectCamera', this.handleGeoPhotoSelectCamera.bind(this));
     this.registerMethod('geoPhotoNextCamera', this.handleGeoPhotoNextCamera.bind(this));
     this.registerMethod('geoPhotoPrevCamera', this.handleGeoPhotoPrevCamera.bind(this));
@@ -617,7 +623,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('geoPhotoClearData', this.handleGeoPhotoClearData.bind(this));
 
     // FlatGeobuf
-    this.registerMethod('addFlatGeobuf', this.handleAddFlatGeobuf.bind(this));
+    this.registerMethod('addFlatGeobuf', (args, kwargs) => {
+      this.runDetached('addFlatGeobuf', this.handleAddFlatGeobuf(args, kwargs));
+    });
     this.registerMethod('removeFlatGeobuf', this.handleRemoveFlatGeobuf.bind(this));
 
     // Private plugins

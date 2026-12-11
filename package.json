@@ -63,7 +63,7 @@
     "leaflet": "^1.9.4",
     "leaflet.heat": "^1.0.1",
     "maplibre-gl": "^6.22.0",
-    "maplibre-gl-components": "^0.33.0",
+    "maplibre-gl-components": "^0.33.1",
     "maplibre-gl-geo-editor": "^0.12.4",
     "maplibre-gl-geoagent": "^0.6.1",
     "maplibre-gl-geophoto": "^0.2.0",
@@ -88,7 +88,7 @@
     "eslint": "^10.16.0",
     "jsdom": "^31.2.0",
     "mapbox-gl": "3.37.0",
-    "maplibre-gl-swipe": "^0.14.0",
+    "maplibre-gl-swipe": "^0.14.1",
     "typescript": "~6.0.3",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"

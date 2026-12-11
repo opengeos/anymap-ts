@@ -164,6 +164,18 @@ class TestCdnWidgetPayload:
         assert w._use_cdn is False
         assert w._esm == "export default { render() {} };"
 
+    def test_custom_maplibre_subclass_preserves_derived_esm(self, tmp_path):
+        custom_js = tmp_path / "custom_maplibre.js"
+        custom_js.write_text("export default { render() {} };", encoding="utf-8")
+
+        class _CustomMapLibre(MapLibreMap):
+            _esm = custom_js
+
+        js_name, css_name, fallback = _CustomMapLibre._cdn_asset_paths()
+        assert js_name == "custom_maplibre.js"
+        assert css_name == "maplibre.css"
+        assert fallback is None
+
 
 class TestCdnHtmlExport:
     """Tests for to_html() CDN and offline export modes."""

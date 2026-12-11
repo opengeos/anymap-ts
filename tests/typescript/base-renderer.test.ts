@@ -65,8 +65,12 @@ class TestRenderer extends BaseMapRenderer<Record<string, unknown>> {
     return this.flushCallQueue();
   }
 
-  public testSetAsyncCallTimeoutMs(ms: number) {
-    this.asyncCallTimeoutMs = ms;
+  public testSetAsyncCallWarnMs(ms: number) {
+    this.asyncCallWarnMs = ms;
+  }
+
+  public testRunDetached(method: string, promise: Promise<void>) {
+    this.runDetached(method, promise);
   }
 
   public testExecuteMethod(method: string, args: unknown[], kwargs: Record<string, unknown>) {
@@ -354,6 +358,14 @@ describe('BaseMapRenderer', () => {
       const firstGate = new Promise<void>((resolve) => {
         releaseFirst = resolve;
       });
+      let releaseRemove!: () => void;
+      const removeGate = new Promise<void>((resolve) => {
+        releaseRemove = resolve;
+      });
+      let markRemoveStarted!: () => void;
+      const removeStarted = new Promise<void>((resolve) => {
+        markRemoveStarted = resolve;
+      });
 
       renderer.testRegisterMethod('addPlugin', async () => {
         order.push('addPlugin:start');
@@ -365,18 +377,28 @@ describe('BaseMapRenderer', () => {
       });
       renderer.testRegisterMethod('removePlugin', async () => {
         order.push('removePlugin:start');
-        await Promise.resolve();
+        markRemoveStarted();
+        await removeGate;
         order.push('removePlugin:end');
+      });
+      renderer.testRegisterMethod('afterRemove', () => {
+        order.push('afterRemove');
       });
 
       renderer.testExecuteMethod('addPlugin', [], {});
       renderer.testExecuteMethod('updatePlugin', [], {});
       renderer.testExecuteMethod('removePlugin', [], {});
+      renderer.testExecuteMethod('afterRemove', [], {});
 
-      // While addPlugin is pending, updatePlugin and removePlugin must wait
+      // While addPlugin is pending, updatePlugin, removePlugin, and afterRemove must wait
       expect(order).toEqual(['addPlugin:start']);
 
       releaseFirst();
+      await removeStarted;
+      // While queued removePlugin is pending, afterRemove must still wait
+      expect(order).toEqual(['addPlugin:start', 'addPlugin:end', 'updatePlugin', 'removePlugin:start']);
+
+      releaseRemove();
       await renderer.testFlushCallQueue();
 
       expect(order).toEqual([
@@ -385,6 +407,7 @@ describe('BaseMapRenderer', () => {
         'updatePlugin',
         'removePlugin:start',
         'removePlugin:end',
+        'afterRemove',
       ]);
     });
 
@@ -422,26 +445,67 @@ describe('BaseMapRenderer', () => {
       expect(order).toEqual(['sync']);
     });
 
-    it('unblocks subsequent calls if an async handler times out', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    it('warns when a queued async handler is slow while preserving FIFO order', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const order: string[] = [];
-      renderer.testSetAsyncCallTimeoutMs(25);
+      let releaseSlow!: () => void;
+      const slowGate = new Promise<void>((resolve) => {
+        releaseSlow = resolve;
+      });
+      renderer.testSetAsyncCallWarnMs(20);
 
-      renderer.testRegisterMethod('stalled', () => new Promise<void>(() => {}));
-      renderer.testRegisterMethod('afterStall', () => {
-        order.push('afterStall');
+      renderer.testRegisterMethod('slowLoad', async () => {
+        order.push('slowLoad:start');
+        await slowGate;
+        order.push('slowLoad:end');
+      });
+      renderer.testRegisterMethod('afterSlow', () => {
+        order.push('afterSlow');
       });
 
-      renderer.testExecuteMethod('stalled', [], {});
-      renderer.testExecuteMethod('afterStall', [], {});
-      await renderer.testFlushCallQueue();
+      renderer.testExecuteMethod('slowLoad', [], {});
+      renderer.testExecuteMethod('afterSlow', [], {});
 
-      expect(order).toEqual(['afterStall']);
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'Error executing method stalled:',
-        expect.objectContaining({ message: expect.stringContaining('timed out') }),
-      );
-      consoleSpy.mockRestore();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(warnSpy).toHaveBeenCalledWith('Method slowLoad is still pending after 20ms');
+      // Strict FIFO order is preserved until slowLoad settles
+      expect(order).toEqual(['slowLoad:start']);
+
+      releaseSlow();
+      await renderer.testFlushCallQueue();
+      expect(order).toEqual(['slowLoad:start', 'slowLoad:end', 'afterSlow']);
+      warnSpy.mockRestore();
+    });
+
+    it('allows detached async handlers to run without blocking subsequent calls', async () => {
+      const order: string[] = [];
+      let releaseFetch!: () => void;
+      const fetchGate = new Promise<void>((resolve) => {
+        releaseFetch = resolve;
+      });
+
+      renderer.testRegisterMethod('fetchData', () => {
+        renderer.testRunDetached(
+          'fetchData',
+          (async () => {
+            order.push('fetch:start');
+            await fetchGate;
+            order.push('fetch:end');
+          })(),
+        );
+      });
+      renderer.testRegisterMethod('cancelData', () => {
+        order.push('cancel');
+      });
+
+      renderer.testExecuteMethod('fetchData', [], {});
+      renderer.testExecuteMethod('cancelData', [], {});
+      expect(order).toEqual(['fetch:start', 'cancel']);
+
+      releaseFetch();
+      await fetchGate;
+      await Promise.resolve();
+      expect(order).toEqual(['fetch:start', 'cancel', 'fetch:end']);
     });
   });
 });
