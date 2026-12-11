@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, json_for_script
 from .basemaps import get_basemap_url, get_maplibre_style
 from .utils import (
     gdf_to_geojson,
@@ -61,6 +61,71 @@ def _get_ee_token_expires_in(credentials: Any) -> Optional[int]:
         expiry = expiry.replace(tzinfo=timezone.utc)
     seconds = int((expiry - datetime.now(timezone.utc)).total_seconds())
     return max(seconds, 1)
+
+
+def _redact_geoagent_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of a GeoAgent control config without credentials.
+
+    Provider API keys and Earth Engine access tokens are passed to the live
+    widget so the control can call the providers, but they must not be written
+    into a standalone HTML file that may be shared or published. Users of an
+    exported page can still enter their own keys in the control.
+
+    Args:
+        config: The ``addGeoAgentControl`` keyword arguments.
+
+    Returns:
+        A shallow copy without ``apiKeys`` and without
+        ``earthEngine.accessToken``.
+    """
+    redacted = {k: v for k, v in config.items() if k != "apiKeys"}
+    earth_engine = redacted.get("earthEngine")
+    if isinstance(earth_engine, dict):
+        redacted["earthEngine"] = {
+            k: v
+            for k, v in earth_engine.items()
+            if k not in ("accessToken", "tokenType", "tokenExpiresIn")
+        }
+    return redacted
+
+
+def _redact_geoagent_secrets_in_calls(
+    calls: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Strip GeoAgent credentials from queued JS calls for HTML export.
+
+    Args:
+        calls: The widget's ``_js_calls`` list.
+
+    Returns:
+        A list in which every ``addGeoAgentControl`` call has its credentials
+        removed. Other calls are returned unchanged.
+    """
+    result = []
+    for call in calls:
+        if call.get("method") == "addGeoAgentControl" and isinstance(
+            call.get("kwargs"), dict
+        ):
+            call = {**call, "kwargs": _redact_geoagent_config(call["kwargs"])}
+        result.append(call)
+    return result
+
+
+def _redact_geoagent_secrets_in_controls(
+    controls: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Strip GeoAgent credentials from the controls state for HTML export.
+
+    Args:
+        controls: The widget's ``_controls`` dict.
+
+    Returns:
+        A shallow copy with the ``geoagent-control`` entry redacted.
+    """
+    config = controls.get("geoagent-control")
+    if not isinstance(config, dict):
+        return controls
+    return {**controls, "geoagent-control": _redact_geoagent_config(config)}
 
 
 def _get_ee_access_token_config() -> Dict[str, Any]:
@@ -4893,7 +4958,8 @@ class MapLibreMap(MapWidget):
                 ``GOOGLE_API_KEY``, ``GOOGLE_GENERATIVE_AI_API_KEY``,
                 ``AWS_BEARER_TOKEN_BEDROCK``, ``BEDROCK_API_KEY``, and
                 ``AWS_BEDROCK_API_KEY``. These values are passed to the
-                browser runtime.
+                browser runtime, but they and any Earth Engine access token
+                are left out of ``to_html()`` exports.
             earth_engine: Optional Google Earth Engine tool configuration.
                 If the Earth Engine Python API has already been initialized
                 with ``ee.Initialize()``, a short-lived access token is passed
@@ -6756,10 +6822,10 @@ class MapLibreMap(MapWidget):
             "height": self.height,
             "layers": self._layers,
             "sources": self._sources,
-            "controls": self._controls,
+            "controls": _redact_geoagent_secrets_in_controls(self._controls),
             "max_pitch": self.max_pitch,
-            "js_calls": self._js_calls,
+            "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         return template

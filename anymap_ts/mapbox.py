@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -10,7 +9,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, json_for_script
 from .basemaps import get_basemap_url
 from .utils import (
     gdf_to_geojson,
@@ -3652,7 +3651,7 @@ class MapboxMap(MapWidget):
             "access_token": self.access_token,
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         return template
 
     def _get_default_template(self) -> str:
