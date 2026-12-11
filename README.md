@@ -289,10 +289,12 @@ m.to_html("map.html", title="My Map")
 
 | Method | Description |
 |--------|-------------|
-| `load_point_cloud(url)` | Load point cloud |
-| `set_point_budget(budget)` | Set max points |
-| `add_measurement_tool(type)` | Add measurement |
-| `add_annotation(position, title)` | Add annotation |
+| `load_point_cloud(url)` | Load Potree 1.x (`cloud.js`) or 2.0 (`metadata.json`) point cloud |
+| `set_point_budget(budget)` | Set max points to render |
+| `set_point_color_type(color_type)` | Color by RGB, elevation, intensity, classification, normal, LOD, or solid color |
+| `set_edl(enabled, radius, strength)` | Configure Eye Dome Lighting |
+| `add_annotation(position, title)` | Add 3D annotation marker |
+| `add_clip_box(center, size)` | Add 3D clipping box volume |
 
 ## Examples
 
