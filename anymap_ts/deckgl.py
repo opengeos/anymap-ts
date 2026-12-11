@@ -8,7 +8,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .base import json_for_script
 from .maplibre import (
     MapLibreMap,
     _redact_geoagent_secrets_in_calls,
@@ -126,7 +125,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"scatterplot-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("scatterplot")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -184,7 +183,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"arc-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("arc")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -258,7 +257,7 @@ class DeckGLMap(MapLibreMap):
             ...     get_color="color"
             ... )
         """
-        layer_id = name or f"pointcloud-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("pointcloud")
         processed_data = self._process_deck_data(data)
 
         layer_kwargs = {
@@ -320,7 +319,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"path-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("path")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -383,7 +382,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"polygon-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("polygon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -441,7 +440,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"hexagon-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("hexagon")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -503,7 +502,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"heatmap-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("heatmap")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -565,7 +564,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"grid-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("grid")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -629,7 +628,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"icon-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("icon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -687,7 +686,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"text-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("text")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -754,7 +753,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"geojson-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("geojson")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -811,7 +810,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"contour-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("contour")
         processed_data = self._process_deck_data(data)
 
         default_contours = [
@@ -867,7 +866,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
-        layer_id = name or f"screengrid-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("screengrid")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -952,7 +951,7 @@ class DeckGLMap(MapLibreMap):
         # Normalize layer type and create prefix
         layer_type_clean = layer_type.replace("Layer", "")
         prefix = layer_type_clean.lower()
-        layer_id = name or f"{prefix}-{len(self._deck_layers)}"
+        layer_id = name or self._next_id(prefix)
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1019,7 +1018,7 @@ class DeckGLMap(MapLibreMap):
             ...     current_time=50,
             ... )
         """
-        layer_id = name or f"trips-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("trips")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1089,7 +1088,7 @@ class DeckGLMap(MapLibreMap):
             ...     get_width=2,
             ... )
         """
-        layer_id = name or f"line-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("line")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1209,7 +1208,7 @@ class DeckGLMap(MapLibreMap):
             tint_color: Color to tint the image [r, g, b].
             **kwargs: Additional BitmapLayer props.
         """
-        layer_id = name or f"bitmap-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("bitmap")
 
         self.call_js_method(
             "addBitmapLayer",
@@ -1271,7 +1270,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional ColumnLayer props.
         """
-        layer_id = name or f"column-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("column")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1331,7 +1330,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional GridCellLayer props.
         """
-        layer_id = name or f"gridcell-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("gridcell")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1388,7 +1387,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional SolidPolygonLayer props.
         """
-        layer_id = name or f"solidpolygon-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("solidpolygon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1438,7 +1437,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity (0-1).
             **kwargs: Additional TileLayer props.
         """
-        layer_id = name or f"tile-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("tile")
 
         self.call_js_method(
             "addTileLayer",
@@ -1495,7 +1494,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity (0-1).
             **kwargs: Additional MVTLayer props.
         """
-        layer_id = name or f"mvt-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("mvt")
 
         self.call_js_method(
             "addMVTLayer",
@@ -1544,7 +1543,7 @@ class DeckGLMap(MapLibreMap):
             load_options: Loader options for tile loading.
             **kwargs: Additional Tile3DLayer props.
         """
-        layer_id = name or f"tile3d-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("tile3d")
 
         self.call_js_method(
             "addTile3DLayer",
@@ -1592,7 +1591,7 @@ class DeckGLMap(MapLibreMap):
             wireframe: Whether to render as wireframe.
             **kwargs: Additional TerrainLayer props.
         """
-        layer_id = name or f"terrain-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("terrain")
 
         default_decoder = {
             "rScaler": 256,
@@ -1652,7 +1651,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional GreatCircleLayer props.
         """
-        layer_id = name or f"greatcircle-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("greatcircle")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1715,7 +1714,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional H3HexagonLayer props.
         """
-        layer_id = name or f"h3hexagon-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("h3hexagon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1776,7 +1775,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional H3ClusterLayer props.
         """
-        layer_id = name or f"h3cluster-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("h3cluster")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1838,7 +1837,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional S2Layer props.
         """
-        layer_id = name or f"s2-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("s2")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1902,7 +1901,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional QuadkeyLayer props.
         """
-        layer_id = name or f"quadkey-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("quadkey")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1966,7 +1965,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity.
             **kwargs: Additional GeohashLayer props.
         """
-        layer_id = name or f"geohash-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("geohash")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2018,7 +2017,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity (0-1).
             **kwargs: Additional WMSLayer props.
         """
-        layer_id = name or f"wms-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("wms")
 
         self.call_js_method(
             "addWMSLayer",
@@ -2073,7 +2072,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity (0-1).
             **kwargs: Additional SimpleMeshLayer props.
         """
-        layer_id = name or f"simplemesh-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("simplemesh")
         processed_data = self._process_deck_data(data)
 
         layer_kwargs = {
@@ -2140,7 +2139,7 @@ class DeckGLMap(MapLibreMap):
             opacity: Layer opacity (0-1).
             **kwargs: Additional ScenegraphLayer props.
         """
-        layer_id = name or f"scenegraph-{len(self._deck_layers)}"
+        layer_id = name or self._next_id("scenegraph")
         processed_data = self._process_deck_data(data)
 
         layer_kwargs = {
@@ -2250,29 +2249,26 @@ class DeckGLMap(MapLibreMap):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for the DeckGL map."""
-        template_path = Path(__file__).parent / "templates" / "deckgl.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
-        # Serialize state
+        """Generate standalone HTML for the DeckGL map using the built bundle."""
         state = {
             "center": self.center,
             "zoom": self.zoom,
             "style": self.style,
             "bearing": self.bearing,
             "pitch": self.pitch,
+            "antialias": self.antialias,
+            "double_click_zoom": self.double_click_zoom,
+            "projection": self.projection,
+            "max_pitch": self.max_pitch,
+            "max_zoom": self.max_zoom,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
             "sources": self._sources,
             "controls": _redact_geoagent_secrets_in_controls(self._controls),
+            "draw_data": self._draw_data,
+            "plugins": self._plugins,
             "deckLayers": self._deck_layers,
             "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
+        return self._generate_bundle_html(state)

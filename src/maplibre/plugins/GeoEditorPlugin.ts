@@ -27,9 +27,19 @@ export class GeoEditorPlugin {
   private geoEditor: GeoEditor | null = null;
   private onDataChange: ((data: FeatureCollection) => void) | null = null;
   private wrappedKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private pendingFeatures: FeatureCollection | null = null;
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private gmLoadedListener: (() => void) | null = null;
 
   constructor(map: MapLibreMap) {
     this.map = map;
+  }
+
+  /**
+   * Whether the underlying GeoEditor control has finished initializing.
+   */
+  isReady(): boolean {
+    return this.geoEditor !== null;
   }
 
   /**
@@ -39,7 +49,7 @@ export class GeoEditorPlugin {
     options: GeoEditorOptions,
     onDataChange: (data: FeatureCollection) => void
   ): void {
-    if (this.geoEditor) {
+    if (this.geoEditor || this.geoman) {
       this.destroy();
     }
 
@@ -57,7 +67,19 @@ export class GeoEditorPlugin {
 
     // Helper to create GeoEditor once Geoman is ready
     const createGeoEditor = () => {
-      if (this.geoEditor) return; // Already created
+      if (this.geoEditor || !this.geoman) return; // Already created or destroyed
+
+      if (this.fallbackTimer !== null) {
+        clearTimeout(this.fallbackTimer);
+        this.fallbackTimer = null;
+      }
+      if (this.gmLoadedListener) {
+        (this.map as unknown as { off?(type: string, listener: () => void): void }).off?.(
+          'gm:loaded',
+          this.gmLoadedListener,
+        );
+        this.gmLoadedListener = null;
+      }
 
       try {
         // Create GeoEditor with valid options
@@ -86,6 +108,14 @@ export class GeoEditorPlugin {
         // container so they don't hijack Ctrl+C/V/Z/Y outside the widget
         // (e.g. in Marimo/Jupyter cell editors). See issue #175.
         this.scopeKeyboardShortcutsToMap();
+
+        // Flush any features queued via loadFeatures() before gm:loaded fired
+        if (this.pendingFeatures) {
+          const queued = this.pendingFeatures;
+          this.pendingFeatures = null;
+          this.geoEditor.loadGeoJson(queued);
+          this.syncFeatures();
+        }
       } catch (error) {
         console.error('Failed to create GeoEditor:', error);
       }
@@ -96,13 +126,15 @@ export class GeoEditorPlugin {
 
     // Listen for gm:loaded event
     // 'gm:loaded' is Geoman's own event, absent from MapLibre's typed event map.
+    this.gmLoadedListener = createGeoEditor;
     (this.map as unknown as { on(type: string, listener: () => void): void }).on(
       'gm:loaded',
       createGeoEditor,
     );
 
     // Also set a timeout fallback in case gm:loaded doesn't fire
-    setTimeout(() => {
+    this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = null;
       if (!this.geoEditor && this.geoman) {
         console.warn('gm:loaded event not received, initializing GeoEditor with timeout fallback');
         createGeoEditor();
@@ -166,11 +198,11 @@ export class GeoEditorPlugin {
   }
 
   /**
-   * Load GeoJSON features.
+   * Load GeoJSON features. Queues the features if GeoEditor is still initializing.
    */
   loadFeatures(geojson: FeatureCollection): void {
     if (!this.geoEditor) {
-      console.warn('GeoEditor not initialized');
+      this.pendingFeatures = geojson;
       return;
     }
     this.geoEditor.loadGeoJson(geojson);
@@ -181,6 +213,7 @@ export class GeoEditorPlugin {
    * Clear all features.
    */
   clear(): void {
+    this.pendingFeatures = null;
     if (this.geoEditor) {
       // Get all features and delete them
       const features = this.geoEditor.getFeatures();
@@ -243,6 +276,17 @@ export class GeoEditorPlugin {
    * Destroy the geo editor.
    */
   destroy(): void {
+    if (this.fallbackTimer !== null) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+    if (this.gmLoadedListener) {
+      (this.map as unknown as { off?(type: string, listener: () => void): void }).off?.(
+        'gm:loaded',
+        this.gmLoadedListener,
+      );
+      this.gmLoadedListener = null;
+    }
     if (this.wrappedKeyHandler) {
       document.removeEventListener('keydown', this.wrappedKeyHandler);
       this.wrappedKeyHandler = null;
@@ -251,6 +295,7 @@ export class GeoEditorPlugin {
       this.map.removeControl(this.geoEditor);
       this.geoEditor = null;
     }
+    this.pendingFeatures = null;
     this.geoman = null;
     this.onDataChange = null;
   }

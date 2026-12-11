@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -117,7 +117,7 @@ class PotreeViewer(MapWidget):
             color: Point color (hex string or None for native colors).
             **kwargs: Additional material options.
         """
-        cloud_id = name or f"pointcloud_{len(self.point_clouds)}"
+        cloud_id = name or self._next_id("pointcloud", sep="_")
 
         self.point_clouds = {
             **self.point_clouds,
@@ -286,14 +286,7 @@ class PotreeViewer(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for Potree viewer."""
-        template_path = Path(__file__).parent / "templates" / "potree.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
+        """Generate standalone HTML for Potree viewer using the built bundle."""
         state = {
             "point_budget": self.point_budget,
             "point_size": self.point_size,
@@ -309,32 +302,4 @@ class PotreeViewer(MapWidget):
             "height": self.height,
             "js_calls": self._js_calls,
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
-
-    def _get_default_template(self) -> str:
-        """Get default HTML template."""
-        return """<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>Potree Viewer</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { height: 100%; overflow: hidden; }
-        #potree_render_area { position: absolute; top: 0; bottom: 0; width: 100%; }
-    </style>
-</head>
-<body>
-    <div id="potree_render_area"></div>
-    <script>
-        const state = {{state}};
-        document.getElementById('potree_render_area').innerHTML =
-            '<p style="color: white; padding: 20px;">Potree viewer requires '
-            + 'Potree library. Point clouds: '
-            + Object.keys(state.point_clouds || {}).length + '</p>';
-    </script>
-</body>
-</html>"""
+        return self._generate_bundle_html(state)

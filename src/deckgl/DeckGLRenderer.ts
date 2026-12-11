@@ -1061,6 +1061,7 @@ export class DeckGLRenderer extends MapLibreRenderer {
       data,
       serviceType: kwargs.serviceType as 'wms' | 'auto' ?? 'wms',
       layers: kwargs.layers as string[],
+      ...(kwargs.srs ? { srs: kwargs.srs as 'EPSG:4326' | 'EPSG:3857' | 'auto' } : {}),
       pickable: kwargs.pickable as boolean ?? false,
       visible: kwargs.visible !== false,
       opacity: kwargs.opacity as number ?? 1,
@@ -1226,8 +1227,9 @@ export class DeckGLRenderer extends MapLibreRenderer {
       debug: kwargs.debug as boolean ?? false,
       debugOpacity: kwargs.debugOpacity as number ?? 0.25,
       maxError: kwargs.maxError as number ?? 0.125,
+      ...(kwargs.beforeId ? { beforeId: kwargs.beforeId as string } : {}),
       onSourceLoad: (source: COGSource) => {
-        if (fitBounds && this.map) {
+        if (fitBounds && !this.isDestroyed && this.map && this.deckLayers.has(id)) {
           const { west, south, east, north } = source.geographicBounds;
           this.map.fitBounds(
             [[west, south], [east, north]],

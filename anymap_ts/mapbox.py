@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .basemaps import get_basemap_url
 from .utils import (
     gdf_to_geojson,
@@ -269,7 +269,7 @@ class MapboxMap(MapWidget):
         """
         geojson = to_geojson(data)
 
-        layer_id = name or f"vector-{len(self._layers)}"
+        layer_id = name or self._next_id("vector")
 
         # Handle URL data - fetch GeoJSON to get bounds and infer layer type
         if geojson.get("type") == "url":
@@ -362,7 +362,7 @@ class MapboxMap(MapWidget):
             max_zoom: Maximum zoom level.
             **kwargs: Additional options.
         """
-        layer_id = name or f"tiles-{len(self._layers)}"
+        layer_id = name or self._next_id("tiles")
 
         self.call_js_method(
             "addTileLayer",
@@ -491,7 +491,7 @@ class MapboxMap(MapWidget):
         query_string = urlencode(tile_params)
         tile_url = f"{titiler_endpoint.rstrip('/')}/stac/tiles/{{z}}/{{x}}/{{y}}?{query_string}"
 
-        layer_name = layer_id or f"stac-{len(self._layers)}"
+        layer_name = layer_id or self._next_id("stac")
 
         self.add_tile_layer(
             url=tile_url,
@@ -526,7 +526,7 @@ class MapboxMap(MapWidget):
     ) -> None:
         """Add a heatmap layer to the map."""
         self._validate_opacity(opacity)
-        layer_id = name or f"heatmap-{len(self._layers)}"
+        layer_id = name or self._next_id("heatmap")
 
         geojson = to_geojson(data)
 
@@ -625,7 +625,7 @@ class MapboxMap(MapWidget):
             ...     opacity=0.8
             ... )
         """
-        layer_id = name or f"cog-{len(self._layers)}"
+        layer_id = name or self._next_id("cog")
 
         self.call_js_method(
             "addCOGLayer",
@@ -673,7 +673,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a Zarr dataset layer for visualizing multidimensional array data."""
-        layer_id = name or f"zarr-{len(self._layers)}"
+        layer_id = name or self._next_id("zarr")
 
         self.call_js_method(
             "addZarrLayer",
@@ -767,7 +767,7 @@ class MapboxMap(MapWidget):
                 (no popup).
             **kwargs: Additional layer options.
         """
-        layer_id = layer_id or f"pmtiles-{len(self._layers)}"
+        layer_id = layer_id or self._next_id("pmtiles")
 
         popup_config: Optional[Dict[str, Any]] = None
         if popup is True or popup == "all":
@@ -883,7 +883,7 @@ class MapboxMap(MapWidget):
             ... ]
             >>> m.add_arc_layer(arcs, name="flights")
         """
-        layer_id = name or f"arc-{len(self._layers)}"
+        layer_id = name or self._next_id("arc")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -968,7 +968,7 @@ class MapboxMap(MapWidget):
             ... ]
             >>> m.add_point_cloud_layer(points, point_size=5)
         """
-        layer_id = name or f"pointcloud-{len(self._layers)}"
+        layer_id = name or self._next_id("pointcloud")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1020,7 +1020,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a scatterplot layer using deck.gl."""
-        layer_id = name or f"scatterplot-{len(self._layers)}"
+        layer_id = name or self._next_id("scatterplot")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1062,7 +1062,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a path layer using deck.gl."""
-        layer_id = name or f"path-{len(self._layers)}"
+        layer_id = name or self._next_id("path")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1101,7 +1101,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a polygon layer using deck.gl."""
-        layer_id = name or f"polygon-{len(self._layers)}"
+        layer_id = name or self._next_id("polygon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1140,7 +1140,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a hexagon layer using deck.gl."""
-        layer_id = name or f"hexagon-{len(self._layers)}"
+        layer_id = name or self._next_id("hexagon")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -1183,7 +1183,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a GPU-accelerated heatmap layer using deck.gl."""
-        layer_id = name or f"deck-heatmap-{len(self._layers)}"
+        layer_id = name or self._next_id("deck-heatmap")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -1229,7 +1229,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a grid layer using deck.gl."""
-        layer_id = name or f"grid-{len(self._layers)}"
+        layer_id = name or self._next_id("grid")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -1273,7 +1273,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add an icon layer using deck.gl."""
-        layer_id = name or f"icon-{len(self._layers)}"
+        layer_id = name or self._next_id("icon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1310,7 +1310,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a text layer using deck.gl."""
-        layer_id = name or f"text-{len(self._layers)}"
+        layer_id = name or self._next_id("text")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1352,7 +1352,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a GeoJSON layer with auto-styling using deck.gl."""
-        layer_id = name or f"geojson-deck-{len(self._layers)}"
+        layer_id = name or self._next_id("geojson-deck")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1394,7 +1394,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a contour layer using deck.gl."""
-        layer_id = name or f"contour-{len(self._layers)}"
+        layer_id = name or self._next_id("contour")
         processed_data = self._process_deck_data(data)
 
         default_contours = [
@@ -1432,7 +1432,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a screen grid layer using deck.gl."""
-        layer_id = name or f"screengrid-{len(self._layers)}"
+        layer_id = name or self._next_id("screengrid")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -1478,7 +1478,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a trips layer using deck.gl."""
-        layer_id = name or f"trips-{len(self._layers)}"
+        layer_id = name or self._next_id("trips")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1513,7 +1513,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a line layer using deck.gl."""
-        layer_id = name or f"line-{len(self._layers)}"
+        layer_id = name or self._next_id("line")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1543,7 +1543,7 @@ class MapboxMap(MapWidget):
         """Add a generic deck.gl layer to the map."""
         layer_type_clean = layer_type.replace("Layer", "")
         prefix = layer_type_clean.lower()
-        layer_id = name or f"{prefix}-{len(self._layers)}"
+        layer_id = name or self._next_id(prefix)
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1582,7 +1582,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a column layer using deck.gl."""
-        layer_id = name or f"column-{len(self._layers)}"
+        layer_id = name or self._next_id("column")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1623,7 +1623,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a bitmap layer using deck.gl."""
-        layer_id = name or f"bitmap-{len(self._layers)}"
+        layer_id = name or self._next_id("bitmap")
 
         self.call_js_method(
             "addBitmapLayer",
@@ -1659,7 +1659,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a solid polygon layer using deck.gl."""
-        layer_id = name or f"solidpolygon-{len(self._layers)}"
+        layer_id = name or self._next_id("solidpolygon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1701,7 +1701,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a grid cell layer using deck.gl."""
-        layer_id = name or f"gridcell-{len(self._layers)}"
+        layer_id = name or self._next_id("gridcell")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -1834,7 +1834,7 @@ class MapboxMap(MapWidget):
         """
         import base64
 
-        layer_id = name or f"lidar-{len(self._layers)}"
+        layer_id = name or self._next_id("lidar")
 
         # Check if source is a local file
         source_path = Path(source) if isinstance(source, (str, Path)) else None
@@ -2035,10 +2035,24 @@ class MapboxMap(MapWidget):
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer from the map."""
+        source_id: Optional[str] = None
         if layer_id in self._layers:
             layers = dict(self._layers)
-            del layers[layer_id]
+            removed = layers.pop(layer_id)
+            if isinstance(removed, dict) and isinstance(removed.get("source"), str):
+                source_id = removed["source"]
             self._layers = layers
+        if source_id is None:
+            source_id = f"{layer_id}-source"
+        if source_id in self._sources:
+            still_used = any(
+                isinstance(cfg, dict) and cfg.get("source") == source_id
+                for cfg in self._layers.values()
+            )
+            if not still_used:
+                sources = dict(self._sources)
+                del sources[source_id]
+                self._sources = sources
         self._remove_from_layer_dict(layer_id)
         self.call_js_method("removeLayer", layer_id)
 
@@ -2169,10 +2183,7 @@ class MapboxMap(MapWidget):
         """Add a continuous gradient colorbar to the map."""
         self._validate_position(position)
 
-        cbar_id = (
-            colorbar_id
-            or f"colorbar-{len([k for k in self._controls.keys() if k.startswith('colorbar')])}"
-        )
+        cbar_id = colorbar_id or self._next_id("colorbar")
 
         js_kwargs: Dict[str, Any] = {
             "colormap": colormap,
@@ -2636,10 +2647,7 @@ class MapboxMap(MapWidget):
                     f"Color at index {i} must be a hex color string (e.g., '#ff0000')"
                 )
 
-        legend_id = (
-            legend_id
-            or f"legend-{len([k for k in self._controls.keys() if k.startswith('legend')])}"
-        )
+        legend_id = legend_id or self._next_id("legend")
 
         legend_items = [
             {"label": label, "color": color} for label, color in zip(labels, colors)
@@ -2754,7 +2762,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> None:
         """Add a FlatGeobuf layer from a URL."""
-        layer_id = name or f"flatgeobuf-{len(self._layers)}"
+        layer_id = name or self._next_id("flatgeobuf")
 
         self.call_js_method(
             "addFlatGeobuf",
@@ -2832,7 +2840,7 @@ class MapboxMap(MapWidget):
 
     def get_draw_data(self) -> Dict:
         """Get the current drawn features as GeoJSON."""
-        self.call_js_method("getDrawData")
+        self._call_js_method_ephemeral("getDrawData")
         import time
 
         time.sleep(0.1)
@@ -2846,12 +2854,12 @@ class MapboxMap(MapWidget):
     def load_draw_data(self, geojson: Dict) -> None:
         """Load GeoJSON features into the drawing layer."""
         self._draw_data = geojson
-        self.call_js_method("loadDrawData", geojson)
+        self._call_js_method_ephemeral("loadDrawData", geojson)
 
     def clear_draw_data(self) -> None:
         """Clear all drawn features."""
         self._draw_data = {"type": "FeatureCollection", "features": []}
-        self.call_js_method("clearDrawData")
+        self._call_js_method_ephemeral("clearDrawData")
 
     def save_draw_data(
         self,
@@ -2905,7 +2913,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> str:
         """Add a clustered point layer."""
-        layer_id = name or f"cluster-{len(self._layers)}"
+        layer_id = name or self._next_id("cluster")
 
         if cluster_colors is None:
             cluster_colors = ["#51bbd6", "#f1f075", "#f28cb1"]
@@ -2985,7 +2993,7 @@ class MapboxMap(MapWidget):
             build_step_expression,
         )
 
-        layer_name = layer_id or f"choropleth-{len(self._layers)}"
+        layer_name = layer_id or self._next_id("choropleth")
 
         geojson = to_geojson(data)
 
@@ -3105,7 +3113,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> str:
         """Animate a marker along a route."""
-        anim_id = animation_id or f"animation-{len(self._layers)}"
+        anim_id = animation_id or self._next_id("animation")
 
         if isinstance(route, list) and len(route) > 0:
             if isinstance(route[0], (list, tuple)):
@@ -3249,7 +3257,7 @@ class MapboxMap(MapWidget):
     ) -> None:
         """Add a georeferenced image overlay."""
         self._validate_opacity(opacity)
-        layer_id = name or f"image-{len(self._layers)}"
+        layer_id = name or self._next_id("image")
 
         if len(coordinates) != 4:
             raise ValueError(
@@ -3287,7 +3295,7 @@ class MapboxMap(MapWidget):
     ) -> None:
         """Add a georeferenced video overlay on the map."""
         self._validate_opacity(opacity)
-        layer_id = name or f"video-{len(self._layers)}"
+        layer_id = name or self._next_id("video")
 
         if len(coordinates) != 4:
             raise ValueError(
@@ -3488,7 +3496,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> str:
         """Add a single marker to the map."""
-        marker_id = name or f"marker-{len(self._layers)}"
+        marker_id = name or self._next_id("marker")
 
         self.call_js_method(
             "addMarker",
@@ -3532,7 +3540,7 @@ class MapboxMap(MapWidget):
         **kwargs,
     ) -> str:
         """Add multiple markers from data."""
-        layer_id = name or f"markers-{len(self._layers)}"
+        layer_id = name or self._next_id("markers")
         markers = []
 
         if hasattr(data, "geometry"):
@@ -3627,210 +3635,23 @@ class MapboxMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for the map."""
-        template_path = Path(__file__).parent / "templates" / "mapbox.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
-        # Serialize state
+        """Generate standalone HTML for the map using the built Mapbox bundle."""
         state = {
             "center": self.center,
             "zoom": self.zoom,
             "style": self.style,
             "bearing": self.bearing,
             "pitch": self.pitch,
+            "max_pitch": self.max_pitch,
+            "max_zoom": self.max_zoom,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
             "sources": self._sources,
             "controls": self._controls,
+            "draw_data": self._draw_data,
+            "plugins": self._plugins,
             "js_calls": self._js_calls,
             "access_token": self.access_token,
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
-
-    def _get_default_template(self) -> str:
-        """Get default HTML template."""
-        return """<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>{{title}}</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <script src="https://api.mapbox.com/mapbox-gl-js/v3.0.0/mapbox-gl.js"></script>
-    <link href="https://api.mapbox.com/mapbox-gl-js/v3.0.0/mapbox-gl.css" rel="stylesheet" />
-    <style>
-        body { margin: 0; padding: 0; }
-        #map { position: absolute; top: 0; bottom: 0; width: 100%; }
-    </style>
-</head>
-<body>
-    <div id="map"></div>
-    <script>
-        const state = {{state}};
-
-        mapboxgl.accessToken = state.access_token;
-
-        const map = new mapboxgl.Map({
-            container: 'map',
-            style: state.style,
-            center: state.center,
-            zoom: state.zoom,
-            bearing: state.bearing || 0,
-            pitch: state.pitch || 0
-        });
-
-        map.on('load', function() {
-            // Replay JS calls
-            for (const call of state.js_calls || []) {
-                try {
-                    executeMethod(call.method, call.args, call.kwargs);
-                } catch (e) {
-                    console.error('Error executing', call.method, e);
-                }
-            }
-        });
-
-        function executeMethod(method, args, kwargs) {
-            switch (method) {
-                case 'addBasemap':
-                    const url = args[0];
-                    const name = kwargs.name || 'basemap';
-                    const sourceId = 'basemap-' + name;
-                    if (!map.getSource(sourceId)) {
-                        map.addSource(sourceId, {
-                            type: 'raster',
-                            tiles: [url],
-                            tileSize: 256,
-                            attribution: kwargs.attribution || ''
-                        });
-                    }
-                    if (!map.getLayer(sourceId)) {
-                        map.addLayer({
-                            id: sourceId,
-                            type: 'raster',
-                            source: sourceId
-                        });
-                    }
-                    break;
-
-                case 'addGeoJSON':
-                    const layerName = kwargs.name;
-                    const sourceIdGeo = layerName + '-source';
-                    if (!map.getSource(sourceIdGeo)) {
-                        map.addSource(sourceIdGeo, {
-                            type: 'geojson',
-                            data: kwargs.data
-                        });
-                    }
-                    if (!map.getLayer(layerName)) {
-                        map.addLayer({
-                            id: layerName,
-                            type: kwargs.layerType || 'circle',
-                            source: sourceIdGeo,
-                            paint: kwargs.paint || {}
-                        });
-                    }
-                    if (kwargs.fitBounds && kwargs.bounds) {
-                        map.fitBounds([
-                            [kwargs.bounds[0], kwargs.bounds[1]],
-                            [kwargs.bounds[2], kwargs.bounds[3]]
-                        ], { padding: 50 });
-                    }
-                    break;
-
-                case 'addTileLayer':
-                    const tileUrl = args[0];
-                    const tileName = kwargs.name;
-                    const tileSourceId = tileName + '-source';
-                    if (!map.getSource(tileSourceId)) {
-                        map.addSource(tileSourceId, {
-                            type: 'raster',
-                            tiles: [tileUrl],
-                            tileSize: 256,
-                            attribution: kwargs.attribution || ''
-                        });
-                    }
-                    if (!map.getLayer(tileName)) {
-                        map.addLayer({
-                            id: tileName,
-                            type: 'raster',
-                            source: tileSourceId
-                        });
-                    }
-                    break;
-
-                case 'addControl':
-                    const controlType = args[0];
-                    const position = kwargs.position || 'top-right';
-                    let control;
-                    switch (controlType) {
-                        case 'navigation':
-                            control = new mapboxgl.NavigationControl();
-                            break;
-                        case 'scale':
-                            control = new mapboxgl.ScaleControl();
-                            break;
-                        case 'fullscreen':
-                            control = new mapboxgl.FullscreenControl();
-                            break;
-                    }
-                    if (control) {
-                        map.addControl(control, position);
-                    }
-                    break;
-
-                case 'addTerrain':
-                    const terrainSource = kwargs.source || 'mapbox-dem';
-                    if (!map.getSource(terrainSource)) {
-                        map.addSource(terrainSource, {
-                            type: 'raster-dem',
-                            url: 'mapbox://mapbox.mapbox-terrain-dem-v1',
-                            tileSize: 512,
-                            maxzoom: 14
-                        });
-                    }
-                    map.setTerrain({ source: terrainSource, exaggeration: kwargs.exaggeration || 1 });
-                    break;
-
-                case 'removeTerrain':
-                    map.setTerrain(null);
-                    break;
-
-                case 'flyTo':
-                    map.flyTo({
-                        center: [args[0], args[1]],
-                        zoom: kwargs.zoom,
-                        duration: kwargs.duration || 2000
-                    });
-                    break;
-
-                case 'fitBounds':
-                    const bounds = args[0];
-                    map.fitBounds([
-                        [bounds[0], bounds[1]],
-                        [bounds[2], bounds[3]]
-                    ], {
-                        padding: kwargs.padding || 50,
-                        duration: kwargs.duration || 1000
-                    });
-                    break;
-
-                case 'addMarker':
-                    new mapboxgl.Marker({ color: kwargs.color || '#3388ff' })
-                        .setLngLat([args[0], args[1]])
-                        .addTo(map);
-                    break;
-
-                default:
-                    console.log('Unknown method:', method);
-            }
-        }
-    </script>
-</body>
-</html>"""
+        return self._generate_bundle_html(state)

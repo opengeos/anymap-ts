@@ -44,14 +44,59 @@
             Redux.applyMiddleware(KeplerGl.taskMiddleware)
         );
 
-        // KeplerGL configuration
-        const mapConfig = {
-            mapState: {
-                latitude: state.center[1],
-                longitude: state.center[0],
-                zoom: state.zoom
+        // Merge traits and replay js_calls into final datasets & config
+        const datasets = Object.assign({}, state.datasets || {});
+        let mergedConfig = Object.assign({}, state.config || {});
+        let center = Array.isArray(state.center) ? state.center.slice() : [-122.4, 37.8];
+        let zoom = state.zoom != null ? state.zoom : 10;
+
+        for (const call of (state.js_calls || [])) {
+            const kwargs = call.kwargs || {};
+            if (call.method === 'addData' && kwargs.dataId) {
+                datasets[kwargs.dataId] = {
+                    info: { id: kwargs.dataId, label: kwargs.dataId },
+                    data: kwargs.data
+                };
+            } else if (call.method === 'removeData' && kwargs.dataId) {
+                delete datasets[kwargs.dataId];
+            } else if (call.method === 'setConfig' && kwargs.config) {
+                mergedConfig = Object.assign({}, kwargs.config);
+            } else if (call.method === 'addFilter' && kwargs.filter) {
+                const vis = Object.assign({}, mergedConfig.visState || {});
+                const filters = Array.isArray(vis.filters) ? vis.filters.slice() : [];
+                const key = JSON.stringify(kwargs.filter);
+                if (!filters.some((f) => JSON.stringify(f) === key)) {
+                    filters.push(kwargs.filter);
+                }
+                vis.filters = filters;
+                mergedConfig = Object.assign({}, mergedConfig, { visState: vis });
+            } else if (call.method === 'addLayer' && kwargs.layer) {
+                const vis = Object.assign({}, mergedConfig.visState || {});
+                const layers = Array.isArray(vis.layers) ? vis.layers.slice() : [];
+                const key = JSON.stringify(kwargs.layer);
+                if (!layers.some((l) => JSON.stringify(l) === key)) {
+                    layers.push(kwargs.layer);
+                }
+                vis.layers = layers;
+                mergedConfig = Object.assign({}, mergedConfig, { visState: vis });
+            } else if (call.method === 'flyTo') {
+                const lng = kwargs.lng !== undefined ? kwargs.lng : (call.args && call.args[0]);
+                const lat = kwargs.lat !== undefined ? kwargs.lat : (call.args && call.args[1]);
+                if (typeof lng === 'number' && typeof lat === 'number') {
+                    center = [lng, lat];
+                }
+                if (typeof kwargs.zoom === 'number') {
+                    zoom = kwargs.zoom;
+                }
             }
-        };
+        }
+
+        const fullConfig = Object.assign({}, mergedConfig, {
+            mapState: Object.assign(
+                { latitude: center[1], longitude: center[0], zoom: zoom },
+                mergedConfig.mapState || {}
+            )
+        });
 
         // Create the app
         const App = () => {
@@ -64,7 +109,8 @@
                     width: window.innerWidth,
                     height: window.innerHeight,
                     appName: 'KeplerGL Map',
-                    version: 'v1.0'
+                    version: 'v1.0',
+                    readOnly: Boolean(state.read_only)
                 })
             );
         };
@@ -75,10 +121,11 @@
             document.getElementById('app')
         );
 
-        // Add datasets
+        // Load datasets and merged config
         setTimeout(() => {
-            Object.entries(state.datasets || {}).forEach(([dataId, dataset]) => {
-                if (dataset.data) {
+            const preparedDatasets = [];
+            Object.entries(datasets).forEach(([dataId, dataset]) => {
+                if (dataset && dataset.data) {
                     let dataToAdd;
                     if (dataset.data.type === 'geojson') {
                         dataToAdd = KeplerGl.processGeojson(dataset.data.data);
@@ -88,22 +135,24 @@
                             rows: dataset.data.rows
                         });
                     }
-
                     if (dataToAdd) {
-                        store.dispatch(KeplerGl.addDataToMap({
-                            datasets: [{
-                                info: dataset.info || { id: dataId, label: dataId },
-                                data: dataToAdd
-                            }],
-                            options: {
-                                centerMap: true
-                            },
-                            config: state.config || {}
-                        }));
+                        preparedDatasets.push({
+                            info: dataset.info || { id: dataId, label: dataId },
+                            data: dataToAdd
+                        });
                     }
                 }
             });
-        }, 1000);
+
+            store.dispatch(KeplerGl.addDataToMap({
+                datasets: preparedDatasets,
+                options: {
+                    centerMap: !mergedConfig.mapState,
+                    readOnly: Boolean(state.read_only)
+                },
+                config: fullConfig
+            }));
+        }, 500);
 
         // Handle window resize
         window.addEventListener('resize', () => {

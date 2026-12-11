@@ -159,4 +159,39 @@ describe('GeoEditorPlugin keyboard scoping (issue #175)', () => {
 
     expect(capturedKeyEvents).toHaveLength(0);
   });
+
+  it('queues loadFeatures() called before gm:loaded and flushes once ready (issue #196)', () => {
+    const { map } = setupMocks();
+    let gmLoadedCb: (() => void) | null = null;
+    map.on = vi.fn((event: string, cb: () => void) => {
+      if (event === 'gm:loaded') gmLoadedCb = cb;
+    });
+    map.off = vi.fn();
+
+    const plugin = new GeoEditorPlugin(map);
+    activePlugin = plugin;
+    const onDataChange = vi.fn();
+    plugin.initialize({}, onDataChange);
+
+    expect(plugin.isReady()).toBe(false);
+    const fc = {
+      type: 'FeatureCollection' as const,
+      features: [
+        {
+          type: 'Feature' as const,
+          geometry: { type: 'Point' as const, coordinates: [1, 2] },
+          properties: {},
+        },
+      ],
+    };
+    plugin.loadFeatures(fc);
+    expect(plugin.isReady()).toBe(false);
+
+    // Fire gm:loaded -> queued features should be loaded into GeoEditor
+    gmLoadedCb!();
+    expect(plugin.isReady()).toBe(true);
+    const editor = plugin.getGeoEditor() as any;
+    expect(editor.loadGeoJson).toHaveBeenCalledWith(fc);
+    expect(onDataChange).toHaveBeenCalled();
+  });
 });

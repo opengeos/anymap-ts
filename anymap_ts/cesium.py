@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .utils import to_geojson
 
 # Path to bundled static assets
@@ -137,7 +137,7 @@ class CesiumMap(MapWidget):
             alpha: Layer opacity (0-1).
             **kwargs: Additional options (layers, parameters for WMS, etc.).
         """
-        layer_id = name or f"imagery-{len(self._layers)}"
+        layer_id = name or self._next_id("imagery")
 
         self.call_js_method(
             "addImageryLayer",
@@ -216,7 +216,7 @@ class CesiumMap(MapWidget):
             fly_to: Whether to fly to the tileset after loading.
             **kwargs: Additional options.
         """
-        layer_id = name or f"tileset-{len(self._layers)}"
+        layer_id = name or self._next_id("tileset")
 
         self.call_js_method(
             "add3DTileset",
@@ -275,7 +275,7 @@ class CesiumMap(MapWidget):
         if geojson.get("type") == "url":
             # Cesium's GeoJsonDataSource.load fetches a URL string itself.
             geojson = geojson["url"]
-        layer_id = name or f"geojson-{len(self._layers)}"
+        layer_id = name or self._next_id("geojson")
 
         self.call_js_method(
             "addGeoJSON",
@@ -417,14 +417,7 @@ class CesiumMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for the globe."""
-        template_path = Path(__file__).parent / "templates" / "cesium.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
+        """Generate standalone HTML for the globe using the built Cesium bundle."""
         state = {
             "center": self.center,
             "zoom": self.zoom,
@@ -435,53 +428,4 @@ class CesiumMap(MapWidget):
             "layers": self._layers,
             "js_calls": self._js_calls,
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        template = template.replace("{{access_token}}", self.access_token)
-        return template
-
-    def _get_default_template(self) -> str:
-        """Get default HTML template."""
-        return """<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>Cesium Globe</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <script src="https://cesium.com/downloads/cesiumjs/releases/1.120/Build/Cesium/Cesium.js"></script>
-    <link href="https://cesium.com/downloads/cesiumjs/releases/1.120/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { height: 100%; }
-        #cesiumContainer { position: absolute; top: 0; bottom: 0; width: 100%; }
-    </style>
-</head>
-<body>
-    <div id="cesiumContainer"></div>
-    <script>
-        const state = {{state}};
-
-        if (state.access_token) {
-            Cesium.Ion.defaultAccessToken = state.access_token;
-        }
-
-        const viewer = new Cesium.Viewer('cesiumContainer', {
-            baseLayerPicker: false,
-            geocoder: false,
-            homeButton: false,
-            sceneModePicker: false,
-            navigationHelpButton: false,
-            animation: false,
-            timeline: false
-        });
-
-        for (const call of state.js_calls || []) {
-            executeMethod(call.method, call.args, call.kwargs);
-        }
-
-        function executeMethod(method, args, kwargs) {
-            console.log('Executing:', method, args, kwargs);
-        }
-    </script>
-</body>
-</html>"""
+        return self._generate_bundle_html(state)

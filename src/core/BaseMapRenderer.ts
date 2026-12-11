@@ -19,6 +19,7 @@ export abstract class BaseMapRenderer<TMap> {
   protected map: TMap | null = null;
   protected mapContainer: HTMLDivElement | null = null;
   protected lastProcessedCallId: number = 0;
+  protected processedCallIds: Set<number> = new Set();
   protected pendingCalls: JsCall[] = [];
   protected eventQueue: JsEvent[] = [];
   /** Monotonic counter that makes every sent event unique. */
@@ -26,6 +27,7 @@ export abstract class BaseMapRenderer<TMap> {
   protected isMapReady: boolean = false;
   protected methodHandlers: Map<string, MethodHandler> = new Map();
   protected modelListeners: Array<() => void> = [];
+  protected replayRequested: boolean = false;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     this.model = model;
@@ -89,25 +91,80 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
-   * Set up model trait listeners.
+   * Set up model trait listeners and custom-message transport.
    */
   protected setupModelListeners(): void {
     const onJsCallsChange = () => this.processJsCalls();
+    const onCustomMessage = (msg: unknown) => this.handleCustomMessage(msg);
     const onCenterChange = () => this.onCenterChange();
     const onZoomChange = () => this.onZoomChange();
     const onStyleChange = () => this.onStyleChange();
 
     this.model.on('change:_js_calls', onJsCallsChange);
+    this.model.on('msg:custom', onCustomMessage);
     this.model.on('change:center', onCenterChange);
     this.model.on('change:zoom', onZoomChange);
     this.model.on('change:style', onStyleChange);
 
     this.modelListeners.push(
       () => this.model.off('change:_js_calls', onJsCallsChange),
+      () => this.model.off('msg:custom', onCustomMessage),
       () => this.model.off('change:center', onCenterChange),
       () => this.model.off('change:zoom', onZoomChange),
       () => this.model.off('change:style', onStyleChange)
     );
+
+    this.requestReplay();
+  }
+
+  /**
+   * Request missed JS calls from Python when a view mounts.
+   */
+  protected requestReplay(): void {
+    if (this.replayRequested) return;
+    if (typeof this.model.send === 'function') {
+      this.replayRequested = true;
+      try {
+        this.model.send({
+          type: 'request_replay',
+          after_id: this.lastProcessedCallId,
+        });
+      } catch {
+        // Mock or offline models may not support send()
+      }
+    }
+  }
+
+  /**
+   * Handle custom messages sent from Python via ``self.send(...)``.
+   */
+  protected handleCustomMessage(msg: unknown): void {
+    if (!msg || typeof msg !== 'object') return;
+    const payload = msg as { type?: string; call?: JsCall; calls?: JsCall[] };
+    if (payload.type === 'js_call' && payload.call) {
+      this.enqueueOrExecuteCall(payload.call);
+    } else if (payload.type === 'js_calls_replay' && Array.isArray(payload.calls)) {
+      for (const call of payload.calls) {
+        this.enqueueOrExecuteCall(call);
+      }
+    }
+  }
+
+  /**
+   * Execute or queue a single JS call in O(1), deduplicating by call id.
+   */
+  protected enqueueOrExecuteCall(call: JsCall): void {
+    if (!call || typeof call.id !== 'number') return;
+    if (this.processedCallIds.has(call.id)) return;
+    this.processedCallIds.add(call.id);
+    if (call.id > this.lastProcessedCallId) {
+      this.lastProcessedCallId = call.id;
+    }
+    if (this.isMapReady) {
+      this.executeMethod(call.method, call.args, call.kwargs);
+    } else {
+      this.pendingCalls.push(call);
+    }
   }
 
   /**
@@ -142,19 +199,16 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
-   * Process queued JavaScript calls from Python.
+   * Process queued JavaScript calls from the ``_js_calls`` trait (used by
+   * standalone HTML exports and unit tests).
    */
   protected processJsCalls(): void {
     const calls = this.model.get('_js_calls') || [];
-    const newCalls = calls.filter(call => call.id > this.lastProcessedCallId);
-
-    for (const call of newCalls) {
-      if (this.isMapReady) {
-        this.executeMethod(call.method, call.args, call.kwargs);
-      } else {
-        this.pendingCalls.push(call);
+    for (let i = 0; i < calls.length; i++) {
+      const call = calls[i];
+      if (call && call.id > this.lastProcessedCallId && !this.processedCallIds.has(call.id)) {
+        this.enqueueOrExecuteCall(call);
       }
-      this.lastProcessedCallId = call.id;
     }
   }
 
@@ -192,27 +246,32 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
-   * Restore persisted state (layers, sources, controls) from model.
-   * Called when the map is displayed in a subsequent cell.
+   * Restore persisted state (layers, sources) from model traits when no JS
+   * calls are queued to create them. Only native layers whose source is
+   * present in ``_sources`` are added, avoiding errors on layers whose source
+   * is created by replayed calls (e.g. addGeoJSON / addBasemap).
    */
   protected restoreState(): void {
     // Restore sources first
     const sources = this.model.get('_sources') || {};
+    const sourceIds = new Set(Object.keys(sources));
     for (const [sourceId, sourceConfig] of Object.entries(sources)) {
       this.executeMethod('addSource', [sourceId], sourceConfig as unknown as Record<string, unknown>);
     }
 
-    // Then restore layers, ensuring correct z-order:
-    // Basemap (raster) layers must be added first so they sit below vector layers.
-    // Skip non-native MapLibre layer types (deck.gl, markers, etc.) — they are
-    // restored via js_calls replay, not through addLayer.
+    // Then restore native layers whose source is available, ensuring basemaps sit below vector layers.
     const NATIVE_LAYER_TYPES = new Set([
       'fill', 'line', 'symbol', 'circle', 'heatmap',
       'fill-extrusion', 'raster', 'hillshade', 'color-relief', 'background',
     ]);
     const layers = this.model.get('_layers') || {};
     const entries = Object.entries(layers).filter(([, cfg]) => {
-      return NATIVE_LAYER_TYPES.has(cfg.type);
+      if (!cfg || !NATIVE_LAYER_TYPES.has(cfg.type)) return false;
+      if (cfg.type === 'background') return true;
+      if (cfg.source && typeof cfg.source === 'string') {
+        return sourceIds.has(cfg.source);
+      }
+      return false;
     });
     const basemapEntries = entries.filter(([id, cfg]) => {
       return id.startsWith('basemap-') || cfg.type === 'raster';
@@ -224,10 +283,6 @@ export abstract class BaseMapRenderer<TMap> {
     for (const [_layerId, layerConfig] of orderedEntries) {
       this.executeMethod('addLayer', [], layerConfig as unknown as Record<string, unknown>);
     }
-
-    // Controls are NOT restored here because they are already present in
-    // _js_calls and will be replayed by processPendingCalls().  Restoring
-    // them from _controls AND replaying the calls caused duplicate controls.
   }
 
   /**

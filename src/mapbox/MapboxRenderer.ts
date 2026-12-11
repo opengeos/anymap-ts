@@ -128,6 +128,22 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Feature hover state tracking
   protected hoveredFeatureId: string | number | null = null;
   protected hoveredLayerId: string | null = null;
+  protected hoveredSourceId: string | null = null;
+
+  // Marker groups, monotonic fallback ID, async cancellation, popup handlers, style preservation
+  private markerGroupsMap: globalThis.Map<string, Marker[]> = new globalThis.Map();
+  private fallbackIdCounter: number = 0;
+  private asyncOpSeq: number = 0;
+  private pendingAsyncOps: globalThis.Map<string, number> = new globalThis.Map();
+  private popupLayerHandlers: globalThis.Map<string, {
+    click: (e: mapboxgl.MapMouseEvent & { features?: GeoJSON.Feature[] }) => void;
+    mouseenter: () => void;
+    mouseleave: () => void;
+  }> = new globalThis.Map();
+  private styleChangeToken: number = 0;
+  private currentTerrainConfig: { sourceId: string; exaggeration: number } | null = null;
+  private currentFogSpec: mapboxgl.FogSpecification | null = null;
+  private currentProjection: string | null = null;
 
   // Video sources tracking
   protected videoSources: globalThis.Map<string, string> = new globalThis.Map();
@@ -624,21 +640,91 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.stateManager.addLayer(config.id, config);
   }
 
+  private beginAsyncLayerOp(id: string): number {
+    const token = ++this.asyncOpSeq;
+    this.pendingAsyncOps.set(id, token);
+    return token;
+  }
+
+  private isAsyncLayerOpActive(id: string, token: number): boolean {
+    return !this.destroyed && this.map !== null && this.pendingAsyncOps.get(id) === token;
+  }
+
+  private cancelAsyncLayerOp(id: string): void {
+    this.pendingAsyncOps.delete(id);
+  }
+
+  private removeLayerPopupHandlers(layerId: string): void {
+    const existing = this.popupLayerHandlers.get(layerId);
+    if (existing && this.map) {
+      this.map.off('click', layerId, existing.click);
+      this.map.off('mouseenter', layerId, existing.mouseenter);
+      this.map.off('mouseleave', layerId, existing.mouseleave);
+    }
+    this.popupLayerHandlers.delete(layerId);
+  }
+
+  private removeSourceIfUnused(sourceId: string | undefined): void {
+    if (!this.map || !sourceId) return;
+    if (!this.map.getSource(sourceId)) return;
+    const styleLayers = this.map.getStyle()?.layers || [];
+    const stillUsed = styleLayers.some(
+      (l) => (l as { source?: string }).source === sourceId,
+    );
+    if (!stillUsed && this.stateManager.getSource(sourceId)) {
+      this.map.removeSource(sourceId);
+      this.stateManager.removeSource(sourceId);
+    }
+  }
+
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId] = args as [string];
 
-    if (!this.map.getLayer(layerId)) {
+    this.cancelAsyncLayerOp(layerId);
+    this.removeLayerPopupHandlers(layerId);
+
+    if (this.deckLayers.has(layerId)) {
+      this.deckLayers.delete(layerId);
+      this.updateDeckOverlay();
+      this.stateManager.removeLayer(layerId);
       return;
     }
 
+    const layer = this.map.getLayer(layerId);
+    if (!layer) {
+      return;
+    }
+
+    const sourceId = (layer as { source?: string }).source;
     this.map.removeLayer(layerId);
     this.stateManager.removeLayer(layerId);
+
+    if (this.zarrLayers.has(layerId)) {
+      this.zarrLayers.delete(layerId);
+    }
+    const overlayIdx = this.userOverlayLayerIds.indexOf(layerId);
+    if (overlayIdx >= 0) {
+      this.userOverlayLayerIds.splice(overlayIdx, 1);
+    }
+
+    this.removeSourceIfUnused(sourceId);
   }
 
   private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, visible] = args as [string, boolean];
+
+    if (this.deckLayers.has(layerId)) {
+      const deckLayer = this.deckLayers.get(layerId) as { clone?: (props: Record<string, unknown>) => unknown } | undefined;
+      if (deckLayer && typeof deckLayer.clone === 'function') {
+        this.deckLayers.set(layerId, deckLayer.clone({ visible }));
+        this.updateDeckOverlay();
+        this.map.triggerRepaint();
+      }
+      this.stateManager.setLayerVisibility(layerId, visible);
+      return;
+    }
 
     if (!this.map.getLayer(layerId)) {
       return;
@@ -651,6 +737,25 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, opacity] = args as [string, number];
+
+    if (this.deckLayers.has(layerId)) {
+      const deckLayer = this.deckLayers.get(layerId) as { clone?: (props: Record<string, unknown>) => unknown } | undefined;
+      if (deckLayer && typeof deckLayer.clone === 'function') {
+        this.deckLayers.set(layerId, deckLayer.clone({ opacity }));
+        this.updateDeckOverlay();
+        this.map.triggerRepaint();
+      }
+      this.stateManager.setLayerOpacity(layerId, opacity);
+      return;
+    }
+
+    const zarrLayer = this.zarrLayers.get(layerId) as { setOpacity?: (o: number) => void } | undefined;
+    if (zarrLayer && typeof zarrLayer.setOpacity === 'function') {
+      zarrLayer.setOpacity(opacity);
+      this.map.triggerRepaint();
+      this.stateManager.setLayerOpacity(layerId, opacity);
+      return;
+    }
 
     if (!this.map.getLayer(layerId)) {
       return;
@@ -715,13 +820,15 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const sourceId = `basemap-${name}`;
     const layerId = `basemap-${name}`;
 
+    const basemapSourceConfig = {
+      type: 'raster' as const,
+      tiles: [url],
+      tileSize: 256,
+      attribution,
+    };
     if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'raster',
-        tiles: [url],
-        tileSize: 256,
-        attribution,
-      });
+      this.map.addSource(sourceId, basemapSourceConfig);
+      this.stateManager.addSource(sourceId, basemapSourceConfig as unknown as SourceConfig);
     }
 
     if (!this.map.getLayer(layerId)) {
@@ -743,14 +850,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
         effectiveBeforeId = (styleLayers[insertIdx] as { id: string })?.id;
       }
 
-      this.map.addLayer(
-        {
-          id: layerId,
-          type: 'raster',
-          source: sourceId,
-        },
-        effectiveBeforeId
-      );
+      const basemapLayerConfig = {
+        id: layerId,
+        type: 'raster' as const,
+        source: sourceId,
+      };
+      this.map.addLayer(basemapLayerConfig, effectiveBeforeId);
+      this.stateManager.addLayer(layerId, basemapLayerConfig as unknown as LayerConfig);
     }
   }
 
@@ -770,11 +876,17 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const sourceId = `${name}-source`;
     const layerId = name;
 
-    if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'geojson',
-        data: geojson as GeoJSON.GeoJSON,
-      });
+    const geojsonSourceConfig = {
+      type: 'geojson' as const,
+      data: geojson as GeoJSON.GeoJSON,
+    };
+    const existingSource = this.map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+    if (existingSource && typeof existingSource.setData === 'function') {
+      existingSource.setData(geojson as GeoJSON.GeoJSON);
+      this.stateManager.addSource(sourceId, geojsonSourceConfig as unknown as SourceConfig);
+    } else if (!existingSource) {
+      this.map.addSource(sourceId, geojsonSourceConfig);
+      this.stateManager.addSource(sourceId, geojsonSourceConfig as unknown as SourceConfig);
     }
 
     let type = layerType;
@@ -789,16 +901,20 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const defaultPaint = this.getDefaultPaint(type);
     const layerPaint = paint || defaultPaint;
 
-    if (!this.map.getLayer(layerId)) {
-      this.map.addLayer({
-        id: layerId,
-        type: type as any,
-        source: sourceId,
-        paint: layerPaint,
-      });
-      // Track as user overlay layer for deck.gl ordering
-      this.userOverlayLayerIds.push(layerId);
+    if (this.map.getLayer(layerId)) {
+      this.map.removeLayer(layerId);
+      const idx = this.userOverlayLayerIds.indexOf(layerId);
+      if (idx >= 0) this.userOverlayLayerIds.splice(idx, 1);
     }
+    const geojsonLayerConfig = {
+      id: layerId,
+      type: type as any,
+      source: sourceId,
+      paint: layerPaint,
+    };
+    this.map.addLayer(geojsonLayerConfig);
+    this.stateManager.addLayer(layerId, geojsonLayerConfig as unknown as LayerConfig);
+    this.userOverlayLayerIds.push(layerId);
 
     if (fitBounds && kwargs.bounds) {
       const bounds = kwargs.bounds as [number, number, number, number];
@@ -869,31 +985,35 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const sourceId = `${name}-source`;
     const layerId = name;
 
+    const tileSourceConfig = {
+      type: 'raster' as const,
+      tiles: [url],
+      tileSize: 256,
+      attribution,
+      minzoom: minZoom,
+      maxzoom: maxZoom,
+    };
     if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'raster',
-        tiles: [url],
-        tileSize: 256,
-        attribution,
-        minzoom: minZoom,
-        maxzoom: maxZoom,
-      });
+      this.map.addSource(sourceId, tileSourceConfig);
+      this.stateManager.addSource(sourceId, tileSourceConfig as unknown as SourceConfig);
     }
 
     if (!this.map.getLayer(layerId)) {
-      this.map.addLayer({
+      const tileLayerConfig = {
         id: layerId,
-        type: 'raster',
+        type: 'raster' as const,
         source: sourceId,
         minzoom: minZoom,
         maxzoom: maxZoom,
-      });
+      };
+      this.map.addLayer(tileLayerConfig);
+      this.stateManager.addLayer(layerId, tileLayerConfig as unknown as LayerConfig);
     }
   }
 
   private handleAddImageLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
-    const id = (kwargs.id as string) || `image-${Date.now()}`;
+    const id = (kwargs.id as string) || `image-${++this.fallbackIdCounter}`;
     const url = kwargs.url as string;
     const coordinates = kwargs.coordinates as number[][];
     const opacity = (kwargs.opacity as number) ?? 1.0;
@@ -905,21 +1025,25 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     const sourceId = `${id}-source`;
 
+    const imageSourceConfig = {
+      type: 'image' as const,
+      url,
+      coordinates: coordinates as [[number, number], [number, number], [number, number], [number, number]],
+    };
     if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'image',
-        url,
-        coordinates: coordinates as [[number, number], [number, number], [number, number], [number, number]],
-      });
+      this.map.addSource(sourceId, imageSourceConfig);
+      this.stateManager.addSource(sourceId, imageSourceConfig as unknown as SourceConfig);
     }
 
     if (!this.map.getLayer(id)) {
-      this.map.addLayer({
+      const imageLayerConfig = {
         id,
-        type: 'raster',
+        type: 'raster' as const,
         source: sourceId,
         paint: { 'raster-opacity': opacity },
-      });
+      };
+      this.map.addLayer(imageLayerConfig);
+      this.stateManager.addLayer(id, imageLayerConfig as unknown as LayerConfig);
     }
   }
 
@@ -1059,6 +1183,17 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.map.on('draw.create', () => this.syncDrawData());
     this.map.on('draw.update', () => this.syncDrawData());
     this.map.on('draw.delete', () => this.syncDrawData());
+
+    // Restore any previously drawn features stored in _draw_data
+    const existingDrawData = this.model.get('_draw_data') as FeatureCollection | null | undefined;
+    if (
+      existingDrawData &&
+      existingDrawData.type === 'FeatureCollection' &&
+      Array.isArray(existingDrawData.features) &&
+      existingDrawData.features.length > 0
+    ) {
+      this.mapboxDraw.set(existingDrawData);
+    }
   }
 
   private syncDrawData(): void {
@@ -1070,8 +1205,6 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
   private handleGetDrawData(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapboxDraw) {
-      this.model.set('_draw_data', { type: 'FeatureCollection', features: [] });
-      this.model.save_changes();
       return;
     }
     const data = this.mapboxDraw.getAll();
@@ -1117,52 +1250,141 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     // Set terrain
     this.map.setTerrain({ source: sourceId, exaggeration });
+    this.currentTerrainConfig = { sourceId, exaggeration };
   }
 
   private handleRemoveTerrain(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.map.setTerrain(null);
+    this.currentTerrainConfig = null;
   }
 
   // -------------------------------------------------------------------------
   // Marker handlers
   // -------------------------------------------------------------------------
 
+  private attachMarkerTooltip(
+    marker: Marker,
+    lngLat: [number, number],
+    tooltip: string,
+    scale: number,
+    tooltipMaxWidth: string,
+  ): void {
+    if (!this.map) return;
+    const tooltipPopup = new this.gl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      maxWidth: tooltipMaxWidth,
+      offset: [0, -30 * scale],
+      anchor: 'bottom',
+    }).setHTML(tooltip);
+
+    const markerElement = marker.getElement();
+    markerElement.addEventListener('mouseenter', () => {
+      if (this.map) tooltipPopup.setLngLat(lngLat).addTo(this.map);
+    });
+    markerElement.addEventListener('mouseleave', (e: MouseEvent) => {
+      const relatedTarget = e.relatedTarget as HTMLElement | null;
+      if (relatedTarget?.closest('.mapboxgl-popup')) return;
+      tooltipPopup.remove();
+    });
+  }
+
   private handleAddMarker(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
-    const id = (kwargs.id as string) || `marker-${Date.now()}`;
+    const id = (kwargs.id as string) || `marker-${++this.fallbackIdCounter}`;
     const color = (kwargs.color as string) || '#3388ff';
     const popup = kwargs.popup as string | undefined;
+    const tooltip = kwargs.tooltip as string | undefined;
+    const scale = (kwargs.scale as number) ?? 1.0;
+    const popupMaxWidth = (kwargs.popupMaxWidth as string) || '240px';
+    const tooltipMaxWidth = (kwargs.tooltipMaxWidth as string) || '240px';
+    const draggable = (kwargs.draggable as boolean) || false;
 
-    const marker = new this.gl.Marker({ color }).setLngLat([lng, lat]);
+    if (this.markersMap.has(id) || this.markerGroupsMap.has(id)) {
+      this.handleRemoveMarker([id], {});
+    }
+
+    const marker = new this.gl.Marker({ color, scale, draggable }).setLngLat([lng, lat]);
 
     if (popup) {
-      marker.setPopup(new this.gl.Popup().setHTML(popup));
+      marker.setPopup(new this.gl.Popup({ maxWidth: popupMaxWidth }).setHTML(popup));
+    }
+    if (tooltip) {
+      this.attachMarkerTooltip(marker, [lng, lat], tooltip, scale, tooltipMaxWidth);
     }
 
     marker.addTo(this.map);
     this.markersMap.set(id, marker);
+    this.markerGroupsMap.set(id, [marker]);
   }
 
   private handleAddMarkers(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
-    const id = (kwargs.id as string) || `markers-${Date.now()}`;
-    const markers = kwargs.markers as Array<{ lngLat: [number, number]; popup?: string; tooltip?: string }>;
+    const id = (kwargs.id as string) || `markers-${++this.fallbackIdCounter}`;
+    const markers = kwargs.markers as Array<{
+      lngLat: [number, number];
+      popup?: string;
+      tooltip?: string;
+      scale?: number;
+      popupMaxWidth?: string;
+      tooltipMaxWidth?: string;
+    }>;
     const color = (kwargs.color as string) || '#3388ff';
+    const defaultScale = (kwargs.scale as number) ?? 1.0;
+    const defaultPopupMaxWidth = (kwargs.popupMaxWidth as string) || '240px';
+    const defaultTooltipMaxWidth = (kwargs.tooltipMaxWidth as string) || '240px';
+    const draggable = (kwargs.draggable as boolean) || false;
     if (!markers || !Array.isArray(markers)) return;
+
+    if (this.markersMap.has(id) || this.markerGroupsMap.has(id)) {
+      this.handleRemoveMarker([id], {});
+    }
+
+    const groupMarkers: Marker[] = [];
     for (let i = 0; i < markers.length; i++) {
       const m = markers[i];
       const markerId = `${id}-${i}`;
-      const marker = new this.gl.Marker({ color }).setLngLat(m.lngLat);
-      if (m.popup) marker.setPopup(new this.gl.Popup().setHTML(m.popup));
+      const scale = m.scale ?? defaultScale;
+      const popupMaxWidth = m.popupMaxWidth || defaultPopupMaxWidth;
+      const tooltipMaxWidth = m.tooltipMaxWidth || defaultTooltipMaxWidth;
+
+      const marker = new this.gl.Marker({ color, scale, draggable }).setLngLat(m.lngLat);
+      if (m.popup) {
+        marker.setPopup(new this.gl.Popup({ maxWidth: popupMaxWidth }).setHTML(m.popup));
+      }
+      if (m.tooltip) {
+        this.attachMarkerTooltip(marker, m.lngLat, m.tooltip, scale, tooltipMaxWidth);
+      }
       marker.addTo(this.map);
       this.markersMap.set(markerId, marker);
+      groupMarkers.push(marker);
     }
+    this.markerGroupsMap.set(id, groupMarkers);
   }
 
   private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
+    const group = this.markerGroupsMap.get(id);
+    if (group) {
+      for (const m of group) {
+        m.remove();
+      }
+      this.markerGroupsMap.delete(id);
+      if (this.markersMap.has(id)) {
+        this.markersMap.delete(id);
+      } else {
+        const prefix = `${id}-`;
+        const toDelete: string[] = [];
+        this.markersMap.forEach((_, key) => {
+          if (key.startsWith(prefix)) toDelete.push(key);
+        });
+        toDelete.forEach((key) => this.markersMap.delete(key));
+      }
+      return;
+    }
+
     const marker = this.markersMap.get(id);
     if (marker) {
       marker.remove();
@@ -1176,7 +1398,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const properties = kwargs.properties as string[] | undefined;
     const template = kwargs.template as string | undefined;
     if (!layerId) return;
-    this.map.on('click', layerId, (e) => {
+
+    this.removeLayerPopupHandlers?.(layerId);
+
+    const clickHandler = (e: mapboxgl.MapMouseEvent & { features?: GeoJSON.Feature[] }) => {
       if (!e.features || e.features.length === 0) return;
       const feature = e.features[0];
       const props = feature.properties || {};
@@ -1192,9 +1417,22 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
         content = Object.entries(props).map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`).join('<br>');
       }
       new this.gl.Popup().setLngLat(e.lngLat).setHTML(content).addTo(this.map!);
+    };
+    const mouseenterHandler = () => {
+      if (this.map) this.map.getCanvas().style.cursor = 'pointer';
+    };
+    const mouseleaveHandler = () => {
+      if (this.map) this.map.getCanvas().style.cursor = '';
+    };
+
+    this.map.on('click', layerId, clickHandler);
+    this.map.on('mouseenter', layerId, mouseenterHandler);
+    this.map.on('mouseleave', layerId, mouseleaveHandler);
+    this.popupLayerHandlers?.set(layerId, {
+      click: clickHandler,
+      mouseenter: mouseenterHandler,
+      mouseleave: mouseleaveHandler,
     });
-    this.map.on('mouseenter', layerId, () => { if (this.map) this.map.getCanvas().style.cursor = 'pointer'; });
-    this.map.on('mouseleave', layerId, () => { if (this.map) this.map.getCanvas().style.cursor = ''; });
   }
 
   private handleAddLegend(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1356,8 +1594,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       debug: kwargs.debug as boolean ?? false,
       debugOpacity: kwargs.debugOpacity as number ?? 0.25,
       maxError: kwargs.maxError as number ?? 0.125,
+      ...(kwargs.beforeId ? { beforeId: kwargs.beforeId as string } : {}),
       onSourceLoad: (source: COGSource) => {
-        if (fitBounds && this.map) {
+        if (fitBounds && !this.destroyed && this.map && this.deckLayers.has(id)) {
           const { west, south, east, north } = source.geographicBounds;
           this.map.fitBounds(
             [[west, south], [east, north]],
@@ -1431,39 +1670,31 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddArcLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
-    // Initialize deck.gl overlay if needed
     this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `arc-${Date.now()}`;
+    const id = (kwargs.id as string) || `arc-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-
-    // Helper to create accessor from string or use value directly
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const makeAccessor = (value: unknown, defaultProp: string, fallbackFn?: (d: unknown) => any): any => {
-      if (typeof value === 'string') {
-        return (d: unknown) => (d as Record<string, unknown>)[value];
-      }
-      if (typeof value === 'function') {
-        return value;
-      }
-      if (value !== undefined && value !== null) {
-        return value; // Return arrays/numbers directly
-      }
-      return fallbackFn || ((d: unknown) => (d as Record<string, unknown>)[defaultProp]);
-    };
 
     const layer = new ArcLayer({
       id,
       data,
       pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      getWidth: makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
-      getSourcePosition: makeAccessor(kwargs.getSourcePosition, 'source', (d: unknown) => (d as Record<string, unknown>).source || (d as Record<string, unknown>).from || (d as Record<string, unknown>).sourcePosition),
-      getTargetPosition: makeAccessor(kwargs.getTargetPosition, 'target', (d: unknown) => (d as Record<string, unknown>).target || (d as Record<string, unknown>).to || (d as Record<string, unknown>).targetPosition),
-      getSourceColor: makeAccessor(kwargs.getSourceColor ?? kwargs.sourceColor, 'sourceColor', () => [51, 136, 255, 255]),
-      getTargetColor: makeAccessor(kwargs.getTargetColor ?? kwargs.targetColor, 'targetColor', () => [255, 136, 51, 255]),
-      getHeight: makeAccessor(kwargs.getHeight ?? kwargs.height, 'height', () => 1),
-      greatCircle: kwargs.greatCircle as boolean ?? false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      getWidth: this.makeDeckAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
+      getSourcePosition: this.makeDeckAccessor(
+        kwargs.getSourcePosition,
+        'source',
+        (d: Record<string, unknown>) => d.source || d.from || d.sourcePosition,
+      ),
+      getTargetPosition: this.makeDeckAccessor(
+        kwargs.getTargetPosition,
+        'target',
+        (d: Record<string, unknown>) => d.target || d.to || d.targetPosition,
+      ),
+      getSourceColor: this.makeDeckAccessor(kwargs.getSourceColor ?? kwargs.sourceColor, 'sourceColor', () => [51, 136, 255, 255]),
+      getTargetColor: this.makeDeckAccessor(kwargs.getTargetColor ?? kwargs.targetColor, 'targetColor', () => [255, 136, 51, 255]),
+      getHeight: this.makeDeckAccessor(kwargs.getHeight ?? kwargs.height, 'height', () => 1),
+      greatCircle: (kwargs.greatCircle as boolean) ?? false,
     } as unknown as Record<string, unknown>);
 
     this.deckLayers.set(id, layer);
@@ -1483,39 +1714,27 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddPointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
-    // Initialize deck.gl overlay if needed
     this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `pointcloud-${Date.now()}`;
+    const id = (kwargs.id as string) || `pointcloud-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const makeAccessor = (value: unknown, defaultProp: string, fallbackFn?: (d: unknown) => any): any => {
-      if (typeof value === 'string') {
-        return (d: unknown) => (d as Record<string, unknown>)[value];
-      }
-      if (typeof value === 'function') {
-        return value;
-      }
-      if (value !== undefined && value !== null) {
-        return value; // Return arrays/numbers directly
-      }
-      return fallbackFn || ((d: unknown) => (d as Record<string, unknown>)[defaultProp]);
-    };
 
     const layerProps: Record<string, unknown> = {
       id,
       data,
       pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 1,
-      pointSize: kwargs.pointSize as number ?? 2,
-      getPosition: makeAccessor(kwargs.getPosition, 'position', (d: unknown) => (d as Record<string, unknown>).position || (d as Record<string, unknown>).coordinates || [(d as Record<string, unknown>).x, (d as Record<string, unknown>).y, (d as Record<string, unknown>).z]),
-      getNormal: makeAccessor(kwargs.getNormal, 'normal', () => [0, 0, 1]),
-      getColor: makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 255, 255, 255]),
-      sizeUnits: kwargs.sizeUnits as 'pixels' | 'meters' | 'common' ?? 'pixels',
+      opacity: (kwargs.opacity as number) ?? 1,
+      pointSize: (kwargs.pointSize as number) ?? 2,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'position',
+        (d: Record<string, unknown>) => d.position || d.coordinates || [d.x, d.y, d.z],
+      ),
+      getNormal: this.makeDeckAccessor(kwargs.getNormal, 'normal', () => [0, 0, 1]),
+      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 255, 255, 255]),
+      sizeUnits: (kwargs.sizeUnits as 'pixels' | 'meters' | 'common') ?? 'pixels',
     };
 
-    // Only add coordinate system props if explicitly provided
     if (kwargs.coordinateSystem !== undefined && kwargs.coordinateSystem !== null) {
       layerProps.coordinateSystem = kwargs.coordinateSystem as number;
     }
@@ -1550,16 +1769,27 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddScatterplotLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `scatterplot-${Date.now()}`;
+    const id = (kwargs.id as string) || `scatterplot-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new ScatterplotLayer({
       id,
       data,
       pickable: kwargs.pickable !== false,
       opacity: (kwargs.opacity as number) ?? 0.8,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude]),
-      getRadius: (kwargs.getRadius as number) ?? (kwargs.radius as number) ?? 5,
-      getFillColor: (kwargs.getFillColor as [number, number, number, number]) ?? [51, 136, 255, 200],
+      stroked: (kwargs.stroked as boolean) ?? true,
+      filled: kwargs.filled !== false,
+      radiusScale: (kwargs.radiusScale as number) ?? 1,
+      radiusMinPixels: (kwargs.radiusMinPixels as number) ?? 1,
+      radiusMaxPixels: (kwargs.radiusMaxPixels as number) ?? 100,
+      lineWidthMinPixels: (kwargs.lineWidthMinPixels as number) ?? 1,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getRadius: this.makeDeckAccessor(kwargs.getRadius ?? kwargs.radius, 'radius', () => 5),
+      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 200]),
+      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [255, 255, 255, 255]),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1568,14 +1798,18 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddPathLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `path-${Date.now()}`;
+    const id = (kwargs.id as string) || `path-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new PathLayer({
       id,
       data,
-      getPath: (kwargs.getPath as (d: unknown) => [number, number][]) ?? ((d: any) => d.path || d.coordinates),
-      getColor: (kwargs.getColor as [number, number, number, number]) ?? [51, 136, 255, 200],
-      getWidth: (kwargs.getWidth as number) ?? 1,
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      widthScale: (kwargs.widthScale as number) ?? 1,
+      widthMinPixels: (kwargs.widthMinPixels as number) ?? 1,
+      getPath: this.makeDeckAccessor(kwargs.getPath, 'path', (d: any) => d.path || d.coordinates),
+      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
+      getWidth: this.makeDeckAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1584,13 +1818,23 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `polygon-${Date.now()}`;
+    const id = (kwargs.id as string) || `polygon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new PolygonLayer({
       id,
       data,
-      getPolygon: (kwargs.getPolygon as (d: unknown) => number[][][]) ?? ((d: any) => d.polygon || d.coordinates),
-      getFillColor: (kwargs.getFillColor as [number, number, number, number]) ?? [51, 136, 255, 128],
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      stroked: (kwargs.stroked as boolean) ?? true,
+      filled: kwargs.filled !== false,
+      extruded: (kwargs.extruded as boolean) ?? false,
+      wireframe: (kwargs.wireframe as boolean) ?? false,
+      lineWidthMinPixels: (kwargs.lineWidthMinPixels as number) ?? 1,
+      getPolygon: this.makeDeckAccessor(kwargs.getPolygon, 'polygon', (d: any) => d.polygon || d.coordinates),
+      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
+      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 255, 255]),
+      getLineWidth: this.makeDeckAccessor(kwargs.getLineWidth ?? kwargs.lineWidth, 'lineWidth', () => 1),
+      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1599,15 +1843,24 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddHexagonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `hexagon-${Date.now()}`;
+    const id = (kwargs.id as string) || `hexagon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-    const layer = new HexagonLayer({
+    const layerProps: Record<string, unknown> = {
       id,
       data,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      extruded: kwargs.extruded !== false,
       radius: (kwargs.radius as number) ?? 1000,
       elevationScale: (kwargs.elevationScale as number) ?? 4,
-    } as any);
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+    };
+    if (kwargs.colorRange) layerProps.colorRange = kwargs.colorRange;
+    const layer = new HexagonLayer(layerProps as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
   }
@@ -1615,14 +1868,24 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddHeatmapLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `heatmap-${Date.now()}`;
+    const id = (kwargs.id as string) || `heatmap-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-    const layer = new HeatmapLayer({
+    const layerProps: Record<string, unknown> = {
       id,
       data,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
-      getWeight: (kwargs.getWeight as number) ?? 1,
-    } as any);
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      radiusPixels: (kwargs.radiusPixels as number) ?? 30,
+      intensity: (kwargs.intensity as number) ?? 1,
+      threshold: (kwargs.threshold as number) ?? 0.05,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getWeight: this.makeDeckAccessor(kwargs.getWeight, 'weight', () => 1),
+    };
+    if (kwargs.colorRange) layerProps.colorRange = kwargs.colorRange;
+    const layer = new HeatmapLayer(layerProps as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
   }
@@ -1630,14 +1893,24 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddGridLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `grid-${Date.now()}`;
+    const id = (kwargs.id as string) || `grid-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-    const layer = new GridLayer({
+    const layerProps: Record<string, unknown> = {
       id,
       data,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      extruded: kwargs.extruded !== false,
       cellSize: (kwargs.cellSize as number) ?? 200,
-    } as any);
+      elevationScale: (kwargs.elevationScale as number) ?? 4,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+    };
+    if (kwargs.colorRange) layerProps.colorRange = kwargs.colorRange;
+    const layer = new GridLayer(layerProps as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
   }
@@ -1645,15 +1918,23 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddIconLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `icon-${Date.now()}`;
+    const id = (kwargs.id as string) || `icon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new IconLayer({
       id,
       data,
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 1,
       iconAtlas: kwargs.iconAtlas as string,
       iconMapping: kwargs.iconMapping as Record<string, unknown>,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
-      getIcon: (kwargs.getIcon as (d: unknown) => string) ?? (() => 'marker'),
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getIcon: this.makeDeckAccessor(kwargs.getIcon, 'icon', () => 'marker'),
+      getSize: this.makeDeckAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 20),
+      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 255]),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1662,13 +1943,24 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddTextLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `text-${Date.now()}`;
+    const id = (kwargs.id as string) || `text-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new TextLayer({
       id,
       data,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
-      getText: (kwargs.getText as (d: unknown) => string) ?? ((d: any) => d.text || d.label || ''),
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 1,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getText: this.makeDeckAccessor(kwargs.getText, 'text', (d: any) => d.text || d.label || ''),
+      getSize: this.makeDeckAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 16),
+      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [0, 0, 0, 255]),
+      getAngle: this.makeDeckAccessor(kwargs.getAngle, 'angle', () => 0),
+      getTextAnchor: (kwargs.getTextAnchor as string) ?? 'middle',
+      getAlignmentBaseline: (kwargs.getAlignmentBaseline as string) ?? 'center',
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1677,12 +1969,24 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddGeoJsonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `geojson-${Date.now()}`;
+    const id = (kwargs.id as string) || `geojson-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown;
     const layer = new GeoJsonLayer({
       id,
       data,
-      getFillColor: (kwargs.getFillColor as [number, number, number, number]) ?? [51, 136, 255, 128],
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      stroked: kwargs.stroked !== false,
+      filled: kwargs.filled !== false,
+      extruded: (kwargs.extruded as boolean) ?? false,
+      wireframe: (kwargs.wireframe as boolean) ?? false,
+      lineWidthMinPixels: (kwargs.lineWidthMinPixels as number) ?? 1,
+      pointRadiusMinPixels: (kwargs.pointRadiusMinPixels as number) ?? 2,
+      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
+      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 255, 255]),
+      getLineWidth: this.makeDeckAccessor(kwargs.getLineWidth ?? kwargs.lineWidth, 'lineWidth', () => 1),
+      getPointRadius: this.makeDeckAccessor(kwargs.getPointRadius ?? kwargs.pointRadius, 'pointRadius', () => 100),
+      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1691,13 +1995,23 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddContourLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `contour-${Date.now()}`;
+    const id = (kwargs.id as string) || `contour-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-    const layer = new ContourLayer({
+    const layerProps: Record<string, unknown> = {
       id,
       data,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
-    } as any);
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      cellSize: (kwargs.cellSize as number) ?? 200,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getWeight: this.makeDeckAccessor(kwargs.getWeight, 'weight', () => 1),
+    };
+    if (kwargs.contours) layerProps.contours = kwargs.contours;
+    const layer = new ContourLayer(layerProps as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
   }
@@ -1705,13 +2019,23 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddScreenGridLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `screengrid-${Date.now()}`;
+    const id = (kwargs.id as string) || `screengrid-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
-    const layer = new ScreenGridLayer({
+    const layerProps: Record<string, unknown> = {
       id,
       data,
-      getPosition: (kwargs.getPosition as (d: unknown) => [number, number]) ?? ((d: any) => d.coordinates || [d.lng, d.lat]),
-    } as any);
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      cellSizePixels: (kwargs.cellSizePixels as number) ?? 50,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getWeight: this.makeDeckAccessor(kwargs.getWeight, 'weight', () => 1),
+    };
+    if (kwargs.colorRange) layerProps.colorRange = kwargs.colorRange;
+    const layer = new ScreenGridLayer(layerProps as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
   }
@@ -1719,13 +2043,22 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddTripsLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `trips-${Date.now()}`;
+    const id = (kwargs.id as string) || `trips-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new TripsLayer({
       id,
       data,
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      widthMinPixels: (kwargs.widthMinPixels as number) ?? 2,
+      trailLength: (kwargs.trailLength as number) ?? 180,
+      currentTime: (kwargs.currentTime as number) ?? 0,
+      fadeTrail: kwargs.fadeTrail !== false,
+      jointRounded: (kwargs.jointRounded as boolean) ?? true,
+      capRounded: (kwargs.capRounded as boolean) ?? true,
       getPath: this.makeDeckAccessor(kwargs.getPath, 'waypoints', (d: any) => d.waypoints || d.path),
       getTimestamps: this.makeDeckAccessor(kwargs.getTimestamps, 'timestamps', (d: any) => d.timestamps),
+      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [253, 128, 93]),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1734,14 +2067,18 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddLineLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `line-${Date.now()}`;
+    const id = (kwargs.id as string) || `line-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new LineLayer({
       id,
       data,
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      widthMinPixels: (kwargs.widthMinPixels as number) ?? 1,
       getSourcePosition: this.makeDeckAccessor(kwargs.getSourcePosition, 'source', (d: any) => d.source || d.from),
       getTargetPosition: this.makeDeckAccessor(kwargs.getTargetPosition, 'target', (d: any) => d.target || d.to),
-      getColor: this.makeDeckAccessor(kwargs.getColor, 'color', () => [51, 136, 255, 200]),
+      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
+      getWidth: this.makeDeckAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1796,11 +2133,17 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddBitmapLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `bitmap-${Date.now()}`;
+    const id = (kwargs.id as string) || `bitmap-${++this.fallbackIdCounter}`;
     const layer = new BitmapLayer({
       id,
       image: kwargs.image as string,
       bounds: kwargs.bounds as [number, number, number, number],
+      opacity: (kwargs.opacity as number) ?? 1,
+      visible: kwargs.visible !== false,
+      pickable: (kwargs.pickable as boolean) ?? false,
+      desaturate: (kwargs.desaturate as number) ?? 0,
+      transparentColor: (kwargs.transparentColor as [number, number, number, number]) ?? [0, 0, 0, 0],
+      tintColor: (kwargs.tintColor as [number, number, number]) ?? [255, 255, 255],
     });
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1809,13 +2152,29 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddColumnLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `column-${Date.now()}`;
+    const id = (kwargs.id as string) || `column-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new ColumnLayer({
       id,
       data,
-      getPosition: this.makeDeckAccessor(kwargs.getPosition, 'coordinates', (d: any) => d.coordinates || [d.lng, d.lat]),
-      getElevation: this.makeDeckAccessor(kwargs.getElevation, 'elevation', () => 1000),
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      radius: (kwargs.radius as number) ?? 1000,
+      diskResolution: (kwargs.diskResolution as number) ?? 20,
+      elevationScale: (kwargs.elevationScale as number) ?? 1,
+      coverage: (kwargs.coverage as number) ?? 1,
+      extruded: kwargs.extruded !== false,
+      filled: kwargs.filled !== false,
+      stroked: (kwargs.stroked as boolean) ?? false,
+      wireframe: (kwargs.wireframe as boolean) ?? false,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 1000),
+      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 200]),
+      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1824,12 +2183,24 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddGridCellLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `gridcell-${Date.now()}`;
+    const id = (kwargs.id as string) || `gridcell-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new GridCellLayer({
       id,
       data,
-      getPosition: this.makeDeckAccessor(kwargs.getPosition, 'coordinates', (d: any) => d.coordinates || [d.lng, d.lat]),
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      cellSize: (kwargs.cellSize as number) ?? 200,
+      coverage: (kwargs.coverage as number) ?? 1,
+      elevationScale: (kwargs.elevationScale as number) ?? 1,
+      extruded: kwargs.extruded !== false,
+      getPosition: this.makeDeckAccessor(
+        kwargs.getPosition,
+        'coordinates',
+        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+      ),
+      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 1000),
+      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1838,12 +2209,21 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddSolidPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.initializeDeckOverlay();
-    const id = (kwargs.id as string) || `solidpolygon-${Date.now()}`;
+    const id = (kwargs.id as string) || `solidpolygon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new SolidPolygonLayer({
       id,
       data,
+      pickable: kwargs.pickable !== false,
+      opacity: (kwargs.opacity as number) ?? 0.8,
+      filled: kwargs.filled !== false,
+      extruded: (kwargs.extruded as boolean) ?? false,
+      wireframe: (kwargs.wireframe as boolean) ?? false,
+      elevationScale: (kwargs.elevationScale as number) ?? 1,
       getPolygon: this.makeDeckAccessor(kwargs.getPolygon, 'polygon', (d: any) => d.polygon || d.coordinates),
+      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 180]),
+      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
+      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
     } as any);
     this.deckLayers.set(id, layer);
     this.updateDeckOverlay();
@@ -1858,6 +2238,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const projection = (kwargs.projection as string) || (args[0] as string) || 'mercator';
     try {
       this.map.setProjection({ type: projection } as unknown as mapboxgl.ProjectionSpecification);
+      this.currentProjection = projection;
     } catch {
       // Ignore
     }
@@ -2005,24 +2386,11 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   }
 
   private handleAddSwipeMap(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const leftLayer = kwargs.leftLayer as string;
-    const rightLayer = kwargs.rightLayer as string;
-    if (!leftLayer || !rightLayer) return;
-    this.handleRemoveSwipeMap([], {});
-
-    const container = this.map.getContainer();
-    const slider = document.createElement('div');
-    slider.style.cssText = 'position:absolute;top:0;bottom:0;width:4px;background:#fff;cursor:ew-resize;z-index:10;left:50%;';
-    container.appendChild(slider);
-    this.swipeContainer = slider;
+    this.handleAddSplitMap(args, kwargs);
   }
 
   private handleRemoveSwipeMap(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (this.swipeContainer) {
-      this.swipeContainer.remove();
-      this.swipeContainer = null;
-    }
+    this.handleRemoveSplitMap(args, kwargs);
   }
 
   private handleAddOpacitySlider(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -2085,7 +2453,11 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       opt.textContent = name;
       select.appendChild(opt);
     }
-    select.addEventListener('change', () => this.map!.setStyle(select.value));
+    select.addEventListener('change', () => {
+      this.applyStyleChange(select.value);
+      this.model.set('style', select.value);
+      this.model.save_changes();
+    });
     container.appendChild(select);
     this.map.getContainer().querySelector(`.mapboxgl-ctrl-${position}`)?.appendChild(container);
     this.styleSwitcherContainer = container;
@@ -2386,7 +2758,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     try {
       if (!this.map.getSource(sourceId)) {
-        this.map.addSource(sourceId, { type: sourceType as 'vector' | 'raster', url: pmtilesUrl });
+        const pmtilesSourceConfig = { type: sourceType as 'vector' | 'raster', url: pmtilesUrl };
+        this.map.addSource(sourceId, pmtilesSourceConfig);
+        this.stateManager.addSource(sourceId, pmtilesSourceConfig as unknown as SourceConfig);
       }
 
       const hasUserStyle = Object.keys(style).length > 0;
@@ -2395,7 +2769,8 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       if (sourceType === 'vector' && !hasUserStyle) {
         // Auto-discovery mode
         const prefix = (kwargs.prefix as string) ?? '';
-        await this.autoDiscoverPMTilesLayers(url, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig);
+        const opToken = this.beginAsyncLayerOp(layerId);
+        await this.autoDiscoverPMTilesLayers(url, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig, opToken);
       } else if (!this.map.getLayer(layerId)) {
         const layerType = sourceType === 'vector' ? ((style.type as string) || 'fill') : 'raster';
         const { paint: extractedPaint, layout: extractedLayout } = this.extractPaintAndLayoutFromStyle(style, layerType);
@@ -2556,12 +2931,16 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     fitBounds: boolean,
     prefix: string,
     popupConfig?: Record<string, unknown> | null,
+    opToken?: number,
   ): Promise<void> {
     if (!this.map) return;
 
     const pmtiles = new PMTiles(url);
     const header = await pmtiles.getHeader();
+    if (opToken !== undefined && !this.isAsyncLayerOpActive(layerId, opToken)) return;
     const metadata = await pmtiles.getMetadata() as Record<string, unknown>;
+    if (opToken !== undefined && !this.isAsyncLayerOpActive(layerId, opToken)) return;
+    if (!this.map || !this.map.getSource(sourceId)) return;
 
     const tilestats = metadata.tilestats as Record<string, unknown> | undefined;
     const vectorLayers = (
@@ -2601,7 +2980,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       const fieldNames = vlFields ? Object.keys(vlFields) : [];
 
       if (!this.map.getLayer(subLayerId)) {
-        this.map.addLayer({
+        const subLayerConfig = {
           id: subLayerId,
           type: mlType,
           source: sourceId,
@@ -2610,7 +2989,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
             ? this.buildPMTilesSymbolLayout(fieldNames, visible)
             : { visibility: visible ? 'visible' : 'none' },
           paint: this.buildPMTilesPaint(mlType, color, opacity),
-        } as mapboxgl.AnyLayer);
+        };
+        this.map.addLayer(subLayerConfig as mapboxgl.AnyLayer);
+        this.stateManager.addLayer(subLayerId, subLayerConfig as unknown as LayerConfig);
         subLayerIds.push(subLayerId);
       }
     }
@@ -2646,21 +3027,31 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   }
 
   private handleRemovePMTilesLayer(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId] = args as [string];
+    this.cancelAsyncLayerOp(layerId);
+    if (!this.map) return;
     const sourceId = `${layerId}-source`;
 
     const subLayerIds = this.pmtilesSubLayers.get(layerId);
     if (subLayerIds) {
       for (const subId of subLayerIds) {
-        if (this.map.getLayer(subId)) this.map.removeLayer(subId);
+        if (this.map.getLayer(subId)) {
+          this.map.removeLayer(subId);
+          this.stateManager.removeLayer(subId);
+        }
       }
       this.pmtilesSubLayers.delete(layerId);
     } else {
-      if (this.map.getLayer(layerId)) this.map.removeLayer(layerId);
+      if (this.map.getLayer(layerId)) {
+        this.map.removeLayer(layerId);
+        this.stateManager.removeLayer(layerId);
+      }
     }
 
-    if (this.map.getSource(sourceId)) this.map.removeSource(sourceId);
+    if (this.map.getSource(sourceId)) {
+      this.map.removeSource(sourceId);
+      this.stateManager.removeSource(sourceId);
+    }
   }
 
   /**
@@ -2836,43 +3227,131 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddClusterLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const geojson = kwargs.data as GeoJSON.FeatureCollection;
-    const name = (kwargs.name as string) || `cluster-${Date.now()}`;
-    const sourceId = `${name}-source`;
+    const name = (kwargs.name as string) || `cluster-${++this.fallbackIdCounter}`;
+    const clusterRadius = (kwargs.clusterRadius as number) ?? 50;
+    const clusterMaxZoom = (kwargs.clusterMaxZoom as number) ?? 14;
+    const clusterColors = (kwargs.clusterColors as string[]) || ['#51bbd6', '#f1f075', '#f28cb1'];
+    const clusterSteps = (kwargs.clusterSteps as number[]) || [100, 750];
+    const clusterMinRadius = (kwargs.clusterMinRadius as number) ?? 15;
+    const clusterMaxRadius = (kwargs.clusterMaxRadius as number) ?? 30;
+    const unclusteredColor = (kwargs.unclusteredColor as string) || '#11b4da';
+    const unclusteredRadius = (kwargs.unclusteredRadius as number) ?? 8;
+    const showClusterCount = kwargs.showClusterCount !== false;
+    const zoomOnClick = kwargs.zoomOnClick !== false;
+    const fitBounds = kwargs.fitBounds !== false;
 
-    if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'geojson',
-        data: geojson,
-        cluster: true,
-        clusterMaxZoom: (kwargs.clusterMaxZoom as number) || 14,
-        clusterRadius: (kwargs.clusterRadius as number) || 50,
-      });
-    }
+    const sourceId = `${name}-source`;
     const clusterLayerId = `${name}-clusters`;
+    const countLayerId = `${name}-cluster-count`;
+    const unclusteredId = `${name}-unclustered`;
+
+    const sourceConfig = {
+      type: 'geojson' as const,
+      data: geojson,
+      cluster: true,
+      clusterMaxZoom,
+      clusterRadius,
+    };
+    const existingSource = this.map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+    if (existingSource && typeof existingSource.setData === 'function') {
+      existingSource.setData(geojson);
+      this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
+    } else if (!existingSource) {
+      this.map.addSource(sourceId, sourceConfig);
+      this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
+    }
+
+    const colorExpr: unknown[] = ['step', ['get', 'point_count'], clusterColors[0] || '#51bbd6'];
+    const radiusStep = (clusterMaxRadius - clusterMinRadius) / Math.max(clusterSteps.length, 1);
+    const radiusExpr: unknown[] = ['step', ['get', 'point_count'], clusterMinRadius];
+    for (let i = 0; i < clusterSteps.length; i++) {
+      colorExpr.push(clusterSteps[i], clusterColors[i + 1] || clusterColors[clusterColors.length - 1]);
+      radiusExpr.push(clusterSteps[i], Math.round(clusterMinRadius + (i + 1) * radiusStep));
+    }
+
     if (!this.map.getLayer(clusterLayerId)) {
-      this.map.addLayer({
+      const clusterConfig = {
         id: clusterLayerId,
-        type: 'circle',
+        type: 'circle' as const,
         source: sourceId,
         filter: ['has', 'point_count'],
         paint: {
-          'circle-color': ['step', ['get', 'point_count'], '#51bbd6', 100, '#f1f075', 750, '#f28cb1'],
-          'circle-radius': ['step', ['get', 'point_count'], 15, 100, 20, 750, 25],
+          'circle-color': colorExpr as mapboxgl.ExpressionSpecification,
+          'circle-radius': radiusExpr as mapboxgl.ExpressionSpecification,
         },
-      });
+      };
+      this.map.addLayer(clusterConfig as mapboxgl.AnyLayer);
+      this.stateManager.addLayer(clusterLayerId, clusterConfig as unknown as LayerConfig);
     }
-    const unclusteredId = `${name}-unclustered`;
+
+    if (showClusterCount && !this.map.getLayer(countLayerId)) {
+      const countConfig = {
+        id: countLayerId,
+        type: 'symbol' as const,
+        source: sourceId,
+        filter: ['has', 'point_count'],
+        layout: {
+          'text-field': '{point_count_abbreviated}',
+          'text-size': 12,
+        },
+        paint: {
+          'text-color': '#ffffff',
+        },
+      };
+      this.map.addLayer(countConfig as mapboxgl.AnyLayer);
+      this.stateManager.addLayer(countLayerId, countConfig as unknown as LayerConfig);
+    }
+
     if (!this.map.getLayer(unclusteredId)) {
-      this.map.addLayer({
+      const unclusteredConfig = {
         id: unclusteredId,
-        type: 'circle',
+        type: 'circle' as const,
         source: sourceId,
         filter: ['!', ['has', 'point_count']],
         paint: {
-          'circle-color': (kwargs.unclusteredColor as string) || '#11b4da',
-          'circle-radius': (kwargs.unclusteredRadius as number) || 8,
+          'circle-color': unclusteredColor,
+          'circle-radius': unclusteredRadius,
+          'circle-stroke-width': 1,
+          'circle-stroke-color': '#fff',
         },
+      };
+      this.map.addLayer(unclusteredConfig as mapboxgl.AnyLayer);
+      this.stateManager.addLayer(unclusteredId, unclusteredConfig as unknown as LayerConfig);
+    }
+
+    if (zoomOnClick) {
+      this.map.on('click', clusterLayerId, (e) => {
+        if (!this.map || !e.features?.length) return;
+        const clusterId = e.features[0].properties?.cluster_id;
+        const source = this.map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+        if (source && typeof source.getClusterExpansionZoom === 'function') {
+          source.getClusterExpansionZoom(clusterId, (err, zoom) => {
+            if (err || zoom == null || !this.map) return;
+            const geom = e.features![0].geometry as GeoJSON.Point;
+            this.map.easeTo({
+              center: geom.coordinates as [number, number],
+              zoom,
+            });
+          });
+        }
       });
+      this.map.on('mouseenter', clusterLayerId, () => {
+        if (this.map) this.map.getCanvas().style.cursor = 'pointer';
+      });
+      this.map.on('mouseleave', clusterLayerId, () => {
+        if (this.map) this.map.getCanvas().style.cursor = '';
+      });
+    }
+
+    if (fitBounds && kwargs.bounds) {
+      const bounds = kwargs.bounds as [number, number, number, number];
+      this.map.fitBounds(
+        [
+          [bounds[0], bounds[1]],
+          [bounds[2], bounds[3]],
+        ],
+        { padding: 50 },
+      );
     }
   }
 
@@ -2880,65 +3359,165 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const [layerId] = args as [string];
     const sourceId = `${layerId}-source`;
     for (const id of [`${layerId}-clusters`, `${layerId}-cluster-count`, `${layerId}-unclustered`]) {
-      if (this.map?.getLayer(id)) this.map.removeLayer(id);
+      if (this.map?.getLayer(id)) {
+        this.map.removeLayer(id);
+        this.stateManager.removeLayer(id);
+      }
     }
-    if (this.map?.getSource(sourceId)) this.map.removeSource(sourceId);
+    if (this.map?.getSource(sourceId)) {
+      this.map.removeSource(sourceId);
+      this.stateManager.removeSource(sourceId);
+    }
+  }
+
+  private clearPreviousHoverState(): void {
+    if (!this.map) return;
+    if (this.hoveredFeatureId !== null && this.hoveredSourceId) {
+      if (this.map.getSource(this.hoveredSourceId)) {
+        this.map.setFeatureState(
+          { source: this.hoveredSourceId, id: this.hoveredFeatureId },
+          { hover: false },
+        );
+      }
+    }
+    this.hoveredFeatureId = null;
+    this.hoveredLayerId = null;
+    this.hoveredSourceId = null;
+  }
+
+  private setupHoverEffect(layerId: string, sourceId: string): void {
+    if (!this.map) return;
+    this.map.on('mousemove', layerId, (e) => {
+      if (!this.map || !e.features?.length) return;
+      this.clearPreviousHoverState();
+      const f = e.features[0];
+      this.hoveredFeatureId = (f as GeoJSON.Feature).id ?? null;
+      this.hoveredLayerId = layerId;
+      this.hoveredSourceId = sourceId;
+      if (this.hoveredFeatureId !== null && this.map.getSource(sourceId)) {
+        this.map.setFeatureState({ source: sourceId, id: this.hoveredFeatureId }, { hover: true });
+      }
+      this.map.getCanvas().style.cursor = 'pointer';
+    });
+    this.map.on('mouseleave', layerId, () => {
+      if (!this.map) return;
+      this.clearPreviousHoverState();
+      this.map.getCanvas().style.cursor = '';
+    });
   }
 
   private handleAddChoropleth(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const geojson = kwargs.data as GeoJSON.FeatureCollection;
-    const name = (kwargs.name as string) || `choropleth-${Date.now()}`;
+    const name = (kwargs.name as string) || `choropleth-${++this.fallbackIdCounter}`;
     const sourceId = `${name}-source`;
     const stepExpression = kwargs.stepExpression as unknown[];
+    const fillOpacity = (kwargs.fillOpacity as number) ?? 0.7;
+    const lineColor = (kwargs.lineColor as string) || '#ffffff';
+    const lineWidth = (kwargs.lineWidth as number) ?? 1;
+    const hover = kwargs.hover !== false;
+    const fitBounds = kwargs.fitBounds !== false;
 
-    if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, { type: 'geojson', data: geojson, generateId: true });
+    const sourceConfig = { type: 'geojson' as const, data: geojson, generateId: true };
+    const existingSource = this.map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+    if (existingSource && typeof existingSource.setData === 'function') {
+      existingSource.setData(geojson);
+      this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
+    } else if (!existingSource) {
+      this.map.addSource(sourceId, sourceConfig);
+      this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
     }
+
     if (!this.map.getLayer(name)) {
-      this.map.addLayer({
+      const fillConfig = {
         id: name,
-        type: 'fill',
+        type: 'fill' as const,
         source: sourceId,
         paint: {
           'fill-color': (stepExpression as mapboxgl.ExpressionSpecification) || '#3388ff',
-          'fill-opacity': (kwargs.fillOpacity as number) ?? 0.7,
+          'fill-opacity': hover
+            ? ['case', ['boolean', ['feature-state', 'hover'], false], Math.min(fillOpacity + 0.2, 1.0), fillOpacity]
+            : fillOpacity,
         },
-      } as mapboxgl.AnyLayer);
+      };
+      this.map.addLayer(fillConfig as mapboxgl.AnyLayer);
+      this.stateManager.addLayer(name, fillConfig as unknown as LayerConfig);
+    }
+
+    const outlineId = `${name}-outline`;
+    if (!this.map.getLayer(outlineId)) {
+      const outlineConfig = {
+        id: outlineId,
+        type: 'line' as const,
+        source: sourceId,
+        paint: {
+          'line-color': lineColor,
+          'line-width': hover
+            ? ['case', ['boolean', ['feature-state', 'hover'], false], lineWidth * 2, lineWidth]
+            : lineWidth,
+        },
+      };
+      this.map.addLayer(outlineConfig as mapboxgl.AnyLayer);
+      this.stateManager.addLayer(outlineId, outlineConfig as unknown as LayerConfig);
+    }
+
+    if (hover) {
+      this.setupHoverEffect(name, sourceId);
+    }
+
+    if (fitBounds && kwargs.bounds) {
+      const bounds = kwargs.bounds as [number, number, number, number];
+      this.map.fitBounds(
+        [
+          [bounds[0], bounds[1]],
+          [bounds[2], bounds[3]],
+        ],
+        { padding: 50 },
+      );
     }
   }
 
   private handleAdd3DBuildings(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const layerId = (kwargs.layerId as string) || '3d-buildings';
-    const style = this.map.getStyle();
-    let sourceId: string | null = null;
-    for (const [id, src] of Object.entries(style.sources || {})) {
-      if ((src as { type?: string }).type === 'vector') {
-        sourceId = id;
-        break;
+    const explicitSource = kwargs.source as string | undefined;
+    const heightProperty = (kwargs.heightProperty as string) || 'render_height';
+    const baseProperty = (kwargs.baseProperty as string) || 'render_min_height';
+
+    let sourceId: string | null = explicitSource || null;
+    if (!sourceId) {
+      const style = this.map.getStyle();
+      for (const [id, src] of Object.entries(style?.sources || {})) {
+        if ((src as { type?: string }).type === 'vector') {
+          sourceId = id;
+          break;
+        }
       }
     }
     if (!sourceId) {
       sourceId = 'buildings-source';
       if (!this.map.getSource(sourceId)) {
-        this.map.addSource(sourceId, { type: 'vector', url: 'https://tiles.openfreemap.org/planet' });
+        const bldgSrc = { type: 'vector' as const, url: 'https://tiles.openfreemap.org/planet' };
+        this.map.addSource(sourceId, bldgSrc);
+        this.stateManager.addSource(sourceId, bldgSrc as unknown as SourceConfig);
       }
     }
     if (!this.map.getLayer(layerId)) {
-      this.map.addLayer({
+      const bldgLayer = {
         id: layerId,
         source: sourceId,
         'source-layer': 'building',
-        type: 'fill-extrusion',
+        type: 'fill-extrusion' as const,
         minzoom: (kwargs.minZoom as number) ?? 14,
         paint: {
           'fill-extrusion-color': (kwargs.fillExtrusionColor as string) || '#aaa',
-          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], ['get', 'height'], 10],
-          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+          'fill-extrusion-height': ['coalesce', ['get', heightProperty], ['get', 'height'], 10],
+          'fill-extrusion-base': ['coalesce', ['get', baseProperty], ['get', 'min_height'], 0],
           'fill-extrusion-opacity': (kwargs.fillExtrusionOpacity as number) ?? 0.6,
         },
-      } as mapboxgl.AnyLayer);
+      };
+      this.map.addLayer(bldgLayer as mapboxgl.AnyLayer);
+      this.stateManager.addLayer(layerId, bldgLayer as unknown as LayerConfig);
     }
   }
 
@@ -3066,48 +3645,61 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleAddHoverEffect(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const layerId = kwargs.layerId as string;
+    const highlightColor = kwargs.highlightColor as string | undefined;
+    const highlightOpacity = kwargs.highlightOpacity as number | undefined;
+    const highlightOutlineWidth = (kwargs.highlightOutlineWidth as number) || 2;
     const layer = this.map.getLayer(layerId);
     if (!layer) return;
     const sourceId = (layer as { source?: string }).source;
     if (!sourceId) return;
 
-    this.map.on('mousemove', layerId, (e) => {
-      if (!this.map || !e.features?.length) return;
-      if (this.hoveredFeatureId !== null) {
-        this.map.setFeatureState({ source: sourceId, id: this.hoveredFeatureId }, { hover: false });
-      }
-      const f = e.features[0];
-      this.hoveredFeatureId = (f as GeoJSON.Feature).id ?? null;
-      this.hoveredLayerId = layerId;
-      if (this.hoveredFeatureId !== null) {
-        this.map.setFeatureState({ source: sourceId, id: this.hoveredFeatureId }, { hover: true });
-      }
-      this.map.getCanvas().style.cursor = 'pointer';
-    });
-    this.map.on('mouseleave', layerId, () => {
-      if (this.map && this.hoveredFeatureId !== null) {
-        this.map.setFeatureState({ source: sourceId, id: this.hoveredFeatureId }, { hover: false });
-      }
-      this.hoveredFeatureId = null;
-      this.hoveredLayerId = null;
-      if (this.map) this.map.getCanvas().style.cursor = '';
-    });
+    this.setupHoverEffect(layerId, sourceId);
+
+    const layerType = (layer as unknown as { type: string }).type;
+    const map = this.map;
+    const setHover = (property: string, hoverValue: unknown, fallback: unknown): void => {
+      const current = map.getPaintProperty(layerId, property as any);
+      const base =
+        current === undefined || current === null || current === '' || current === 0 || (typeof current === 'object' && !Array.isArray(current))
+          ? fallback
+          : current;
+      map.setPaintProperty(
+        layerId,
+        property as any,
+        ['case', ['boolean', ['feature-state', 'hover'], false], hoverValue, base] as any,
+      );
+    };
+
+    if (layerType === 'fill') {
+      if (highlightOpacity !== undefined) setHover('fill-opacity', highlightOpacity, 0.5);
+      if (highlightColor) setHover('fill-color', highlightColor, '#3388ff');
+    } else if (layerType === 'line') {
+      setHover('line-width', highlightOutlineWidth, 2);
+      if (highlightColor) setHover('line-color', highlightColor, '#3388ff');
+    } else if (layerType === 'circle') {
+      if (highlightOpacity !== undefined) setHover('circle-opacity', highlightOpacity, 0.8);
+      if (highlightColor) setHover('circle-color', highlightColor, '#3388ff');
+    }
   }
 
   private handleSetFog(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const fog: mapboxgl.FogSpecification = {
       range: (kwargs.range as [number, number]) || [0.5, 10],
-      color: (kwargs.color as string) || 'white',
+      color: (kwargs.color as string) || (kwargs.lowColor as string) || 'white',
       'high-color': (kwargs.highColor as string) || '#245cdf',
       'space-color': (kwargs.spaceColor as string) || '#000000',
+      ...(kwargs.horizonBlend !== undefined ? { 'horizon-blend': kwargs.horizonBlend as number } : {}),
+      ...(kwargs.starIntensity !== undefined ? { 'star-intensity': kwargs.starIntensity as number } : {}),
     };
     this.map.setFog(fog);
+    this.currentFogSpec = fog;
   }
 
   private handleRemoveFog(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.map.setFog(null);
+    this.currentFogSpec = null;
   }
 
   private handleSetFilter(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -3413,14 +4005,19 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     const sourceId = `${name}-source`;
     const layerId = name;
+    const opToken = this.beginAsyncLayerOp(layerId);
 
     try {
       const response = await fetch(url);
+      if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const features: Feature[] = [];
       for await (const f of flatgeobuf.deserialize(response.body as ReadableStream)) {
+        if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
         features.push(f as Feature);
       }
+      if (!this.isAsyncLayerOpActive(layerId, opToken) || !this.map) return;
+
       const fc: FeatureCollection = { type: 'FeatureCollection', features };
 
       let type = layerType;
@@ -3428,12 +4025,21 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       type = type || 'circle';
       const layerPaint = paint || this.getDefaultPaint(type);
 
-      if (!this.map.getSource(sourceId)) {
-        this.map.addSource(sourceId, { type: 'geojson', data: fc });
+      const srcConfig = { type: 'geojson' as const, data: fc };
+      const existingSrc = this.map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
+      if (existingSrc && typeof existingSrc.setData === 'function') {
+        existingSrc.setData(fc);
+        this.stateManager.addSource(sourceId, srcConfig as unknown as SourceConfig);
+      } else if (!existingSrc) {
+        this.map.addSource(sourceId, srcConfig);
+        this.stateManager.addSource(sourceId, srcConfig as unknown as SourceConfig);
       }
-      if (!this.map.getLayer(layerId)) {
-        this.map.addLayer({ id: layerId, type: type as any, source: sourceId, paint: layerPaint });
+      if (this.map.getLayer(layerId)) {
+        this.map.removeLayer(layerId);
       }
+      const fgbLayer = { id: layerId, type: type as any, source: sourceId, paint: layerPaint };
+      this.map.addLayer(fgbLayer);
+      this.stateManager.addLayer(layerId, fgbLayer as unknown as LayerConfig);
 
       if (fitBounds && features.length > 0) {
         const b = new this.gl.LngLatBounds();
@@ -3464,10 +4070,17 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   private handleRemoveFlatGeobuf(args: unknown[], kwargs: Record<string, unknown>): void {
     const name = (kwargs.name as string) || (args[0] as string);
     if (!name) return;
+    this.cancelAsyncLayerOp(name);
     const layerId = name;
     const sourceId = `${name}-source`;
-    if (this.map?.getLayer(layerId)) this.map.removeLayer(layerId);
-    if (this.map?.getSource(sourceId)) this.map.removeSource(sourceId);
+    if (this.map?.getLayer(layerId)) {
+      this.map.removeLayer(layerId);
+      this.stateManager.removeLayer(layerId);
+    }
+    if (this.map?.getSource(sourceId)) {
+      this.map.removeSource(sourceId);
+      this.stateManager.removeSource(sourceId);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -3491,7 +4104,100 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   protected onStyleChange(): void {
     if (this.map && this.isMapReady) {
       const style = this.model.get('style');
-      this.map.setStyle(typeof style === 'string' ? style : (style as mapboxgl.StyleSpecification));
+      this.applyStyleChange(style);
+    }
+  }
+
+  private applyStyleChange(style: string | Record<string, unknown>): void {
+    if (!this.map) return;
+    const token = ++this.styleChangeToken;
+    const map = this.map;
+    map.once('style.load', () => {
+      if (this.destroyed || this.map !== map || this.styleChangeToken !== token) return;
+      this.restoreUserLayersAfterStyleChange();
+    });
+    map.setStyle(typeof style === 'string' ? style : (style as mapboxgl.StyleSpecification));
+  }
+
+  private restoreUserLayersAfterStyleChange(): void {
+    if (!this.map) return;
+
+    const sources = this.stateManager.getSources();
+    for (const [sourceId, sourceConfig] of Object.entries(sources)) {
+      if (!this.map.getSource(sourceId)) {
+        try {
+          this.map.addSource(sourceId, sourceConfig as unknown as mapboxgl.AnySourceData);
+        } catch (err) {
+          console.warn(`Failed to restore source '${sourceId}' after style change:`, err);
+        }
+      }
+    }
+
+    const layers = this.stateManager.getLayers();
+    for (const [layerId, layerState] of Object.entries(layers)) {
+      if (this.deckLayers.has(layerId) || this.zarrLayers.has(layerId)) continue;
+      if (this.map.getLayer(layerId)) continue;
+      if (layerState.source && typeof layerState.source === 'string' && !this.map.getSource(layerState.source)) {
+        continue;
+      }
+      const { visible, opacity, ...spec } = layerState as unknown as Record<string, unknown>;
+      const layout = {
+        ...((spec.layout as Record<string, unknown>) || {}),
+        ...(visible === false ? { visibility: 'none' } : {}),
+      };
+      const layerSpec: Record<string, unknown> = { ...spec, id: layerId };
+      if (Object.keys(layout).length > 0) layerSpec.layout = layout;
+      try {
+        this.map.addLayer(layerSpec as unknown as mapboxgl.AnyLayer);
+        if (typeof opacity === 'number' && opacity !== 1) {
+          const opacityProp = this.getOpacityProperty(String(layerState.type));
+          if (opacityProp) {
+            this.map.setPaintProperty(layerId, opacityProp as any, opacity);
+          }
+        }
+        if (layerState.filter) {
+          this.map.setFilter(layerId, layerState.filter as mapboxgl.FilterSpecification);
+        }
+      } catch (err) {
+        console.warn(`Failed to restore layer '${layerId}' after style change:`, err);
+      }
+    }
+
+    for (const [id, zarrLayer] of this.zarrLayers.entries()) {
+      if (!this.map.getLayer(id)) {
+        try {
+          this.map.addLayer(zarrLayer as unknown as mapboxgl.CustomLayerInterface);
+        } catch (err) {
+          console.warn(`Failed to restore Zarr layer '${id}' after style change:`, err);
+        }
+      }
+    }
+
+    if (this.deckOverlay && this.deckLayers.size > 0) {
+      this.updateDeckOverlay();
+    }
+
+    if (this.currentTerrainConfig) {
+      const { sourceId, exaggeration } = this.currentTerrainConfig;
+      if (!this.map.getSource(sourceId)) {
+        this.map.addSource(sourceId, {
+          type: 'raster-dem',
+          url: 'mapbox://mapbox.mapbox-terrain-dem-v1',
+          tileSize: 512,
+          maxzoom: 14,
+        });
+      }
+      this.map.setTerrain({ source: sourceId, exaggeration });
+    }
+    if (this.currentFogSpec) {
+      this.map.setFog(this.currentFogSpec);
+    }
+    if (this.currentProjection) {
+      try {
+        this.map.setProjection({ type: this.currentProjection } as unknown as mapboxgl.ProjectionSpecification);
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -3501,6 +4207,11 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
   destroy(): void {
     this.destroyed = true;
+    this.pendingAsyncOps.clear();
+    this.styleChangeToken++;
+    for (const layerId of Array.from(this.popupLayerHandlers.keys())) {
+      this.removeLayerPopupHandlers(layerId);
+    }
     if (this.splitActive) this.handleRemoveSplitMap([], {});
     this.removeModelListeners();
 
@@ -3595,6 +4306,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     this.markersMap.forEach((marker) => marker.remove());
     this.markersMap.clear();
+    this.markerGroupsMap.clear();
     this.popupsMap.forEach((popup) => popup.remove());
     this.popupsMap.clear();
 

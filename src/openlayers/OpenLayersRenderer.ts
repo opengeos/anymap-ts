@@ -41,6 +41,8 @@ import Graticule from 'ol/layer/Graticule';
 import { getTopLeft, getWidth } from 'ol/extent';
 import { get as getProjection } from 'ol/proj';
 import { click, pointerMove } from 'ol/events/condition';
+import { unByKey } from 'ol/Observable';
+import type { EventsKey } from 'ol/events';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
@@ -59,6 +61,8 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private layersMap: globalThis.Map<string, TileLayer<any> | VectorLayer<any> | ImageLayer<any> | HeatmapLayer | VectorTileLayer | Graticule | LayerGroup> = new globalThis.Map();
   private controlsMap: globalThis.Map<string, any> = new globalThis.Map();
   private markersMap: globalThis.Map<string, VectorLayer<any>> = new globalThis.Map();
+  private markerResourcesMap: globalThis.Map<string, { clickKey?: EventsKey; modify?: Modify }> = new globalThis.Map();
+  private fallbackIdCounter: number = 0;
   private overlaysMap: globalThis.Map<string, Overlay> = new globalThis.Map();
   private interactionsMap: globalThis.Map<string, any> = new globalThis.Map();
   private resizeObserver: ResizeObserver | null = null;
@@ -1071,8 +1075,42 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
 
     if (control) {
+      // Remove previous control of the same type if replacing
+      const existing = this.controlsMap.get(controlType);
+      if (existing) {
+        this.map.removeControl(existing);
+      }
       this.map.addControl(control);
+      const position = kwargs.position as string | undefined;
+      if (position && control.element instanceof HTMLElement) {
+        this.applyControlPosition(control.element, position);
+      }
       this.controlsMap.set(controlType, control);
+    }
+  }
+
+  private applyControlPosition(element: HTMLElement, position: string): void {
+    element.style.top = 'auto';
+    element.style.bottom = 'auto';
+    element.style.left = 'auto';
+    element.style.right = 'auto';
+    switch (position) {
+      case 'top-left':
+        element.style.top = '0.5em';
+        element.style.left = '0.5em';
+        break;
+      case 'top-right':
+        element.style.top = '0.5em';
+        element.style.right = '0.5em';
+        break;
+      case 'bottom-left':
+        element.style.bottom = '0.5em';
+        element.style.left = '0.5em';
+        break;
+      case 'bottom-right':
+        element.style.bottom = '0.5em';
+        element.style.right = '0.5em';
+        break;
     }
   }
 
@@ -1243,11 +1281,19 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     if (!this.map) return;
 
     const [lng, lat] = args as [number, number];
-    const name = kwargs.id as string || kwargs.name as string || `marker-${this.markersMap.size}`;
+    const name =
+      (kwargs.id as string) ||
+      (kwargs.name as string) ||
+      `marker-${++this.fallbackIdCounter}`;
     const popup = kwargs.popup as string;
     const color = kwargs.color as string || '#3388ff';
     const radius = kwargs.radius as number ?? 8;
     const draggable = kwargs.draggable as boolean ?? false;
+
+    // Remove any existing marker with the same name so nothing is orphaned
+    if (this.markersMap.has(name) || this.markerResourcesMap.has(name)) {
+      this.handleRemoveMarker([name], {});
+    }
 
     const feature = new Feature({
       geometry: new Point(fromLonLat([lng, lat])),
@@ -1273,8 +1319,10 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.map.addLayer(vectorLayer);
     this.markersMap.set(name, vectorLayer);
 
+    const resources: { clickKey?: EventsKey; modify?: Modify } = {};
+
     if (popup) {
-      this.map.on('click', (evt) => {
+      resources.clickKey = this.map.on('click', (evt) => {
         this.map!.forEachFeatureAtPixel(evt.pixel, (f) => {
           if (f === feature && popup) {
             this.popupContent!.innerHTML = popup;
@@ -1292,12 +1340,28 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
         this.sendEvent('markerDrag', { id: name, lngLat: lonLat });
       });
       this.map.addInteraction(modify);
+      resources.modify = modify;
+    }
+
+    if (resources.clickKey || resources.modify) {
+      this.markerResourcesMap.set(name, resources);
     }
   }
 
   private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
+
+    const res = this.markerResourcesMap.get(name);
+    if (res) {
+      if (res.clickKey) {
+        unByKey(res.clickKey);
+      }
+      if (res.modify) {
+        this.map.removeInteraction(res.modify);
+      }
+      this.markerResourcesMap.delete(name);
+    }
 
     const layer = this.markersMap.get(name);
     if (layer) {
@@ -1351,6 +1415,24 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const drawType = kwargs.type as string || 'Polygon';
 
     this.drawSource = new VectorSource();
+
+    // Restore any previously drawn features stored in _draw_data
+    const existingDrawData = this.model.get('_draw_data') as { type?: string; features?: unknown[] } | null | undefined;
+    if (
+      existingDrawData &&
+      existingDrawData.type === 'FeatureCollection' &&
+      Array.isArray(existingDrawData.features) &&
+      existingDrawData.features.length > 0
+    ) {
+      try {
+        const features = new GeoJSON().readFeatures(existingDrawData, {
+          featureProjection: 'EPSG:3857',
+        });
+        this.drawSource.addFeatures(features);
+      } catch (err) {
+        console.warn('Failed to restore draw data:', err);
+      }
+    }
     this.drawLayer = new VectorLayer({
       source: this.drawSource,
       style: new Style({
@@ -1696,6 +1778,16 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       }
     });
     this.overlaysMap.clear();
+
+    this.markerResourcesMap.forEach((res) => {
+      if (res.clickKey) {
+        unByKey(res.clickKey);
+      }
+      if (res.modify && this.map) {
+        this.map.removeInteraction(res.modify);
+      }
+    });
+    this.markerResourcesMap.clear();
 
     this.markersMap.forEach((layer) => {
       if (this.map) {
