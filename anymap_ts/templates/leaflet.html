@@ -424,17 +424,17 @@
                 }
 
                 case 'flyTo':
-                    map.flyTo([args[1], args[0]], kwargs.zoom || map.getZoom(), {
-                        duration: (kwargs.duration || 2000) / 1000
+                    map.flyTo([args[1], args[0]], kwargs.zoom ?? map.getZoom(), {
+                        duration: (kwargs.duration ?? 2000) / 1000
                     });
                     break;
 
                 case 'fitBounds': {
                     const b = args[0];
                     map.fitBounds([[b[1], b[0]], [b[3], b[2]]], {
-                        padding: [kwargs.padding || 50, kwargs.padding || 50],
+                        padding: [kwargs.padding ?? 50, kwargs.padding ?? 50],
                         animate: true,
-                        duration: (kwargs.duration || 1000) / 1000
+                        duration: (kwargs.duration ?? 1000) / 1000
                     });
                     break;
                 }

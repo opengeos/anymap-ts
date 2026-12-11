@@ -155,10 +155,13 @@ class MapWidget(anywidget.AnyWidget):
         Args:
             lng: Longitude
             lat: Latitude
-            zoom: Optional zoom level
+            zoom: Optional zoom level. When omitted, the current zoom is kept.
             duration: Animation duration in milliseconds
         """
-        self.call_js_method("flyTo", lng, lat, zoom=zoom, duration=duration)
+        kwargs: Dict[str, Any] = {"duration": duration}
+        if zoom is not None:
+            kwargs["zoom"] = zoom
+        self.call_js_method("flyTo", lng, lat, **kwargs)
 
     def fit_bounds(
         self,

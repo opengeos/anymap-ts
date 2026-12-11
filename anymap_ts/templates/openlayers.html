@@ -229,8 +229,8 @@
                     const [lng, lat] = args;
                     map.getView().animate({
                         center: ol.proj.fromLonLat([lng, lat]),
-                        zoom: kwargs.zoom,
-                        duration: kwargs.duration || 2000
+                        zoom: kwargs.zoom ?? undefined,
+                        duration: kwargs.duration ?? 2000
                     });
                     break;
                 }
@@ -243,8 +243,8 @@
                         'EPSG:3857'
                     );
                     map.getView().fit(extent, {
-                        padding: [kwargs.padding || 50, kwargs.padding || 50, kwargs.padding || 50, kwargs.padding || 50],
-                        duration: kwargs.duration || 1000
+                        padding: [kwargs.padding ?? 50, kwargs.padding ?? 50, kwargs.padding ?? 50, kwargs.padding ?? 50],
+                        duration: kwargs.duration ?? 1000
                     });
                     break;
                 }

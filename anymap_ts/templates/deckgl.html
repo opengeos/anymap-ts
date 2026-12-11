@@ -329,8 +329,8 @@
                 case 'flyTo': {
                     map.flyTo({
                         center: [args[0], args[1]],
-                        zoom: kwargs.zoom,
-                        duration: kwargs.duration || 2000
+                        zoom: kwargs.zoom ?? undefined,
+                        duration: kwargs.duration ?? 2000
                     });
                     break;
                 }
@@ -341,8 +341,8 @@
                         [bounds[0], bounds[1]],
                         [bounds[2], bounds[3]]
                     ], {
-                        padding: kwargs.padding || 50,
-                        duration: kwargs.duration || 1000
+                        padding: kwargs.padding ?? 50,
+                        duration: kwargs.duration ?? 1000
                     });
                     break;
                 }

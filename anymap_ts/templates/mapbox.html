@@ -239,11 +239,14 @@
                 }
 
                 case 'flyTo': {
-                    map.flyTo({
+                    // mapbox-gl reads zoom whenever the key exists, so only set
+                    // it when given; otherwise the current zoom is kept.
+                    const flyOptions = {
                         center: [args[0], args[1]],
-                        zoom: kwargs.zoom,
-                        duration: kwargs.duration || 2000
-                    });
+                        duration: kwargs.duration ?? 2000
+                    };
+                    if (kwargs.zoom != null) flyOptions.zoom = kwargs.zoom;
+                    map.flyTo(flyOptions);
                     break;
                 }
 
@@ -253,8 +256,8 @@
                         [bounds[0], bounds[1]],
                         [bounds[2], bounds[3]]
                     ], {
-                        padding: kwargs.padding || 50,
-                        duration: kwargs.duration || 1000
+                        padding: kwargs.padding ?? 50,
+                        duration: kwargs.duration ?? 1000
                     });
                     break;
                 }

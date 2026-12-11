@@ -182,7 +182,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
 
   protected createMap(): OLMap {
     const center = this.model.get('center') as [number, number] || [0, 0];
-    const zoom = this.model.get('zoom') as number || 2;
+    const zoom = (this.model.get('zoom') as number | null | undefined) ?? 2;
 
     return new Map({
       target: this.mapContainer!,
@@ -1186,21 +1186,22 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
-    const zoom = kwargs.zoom as number;
-    const duration = kwargs.duration as number || 2000;
+    const duration = (kwargs.duration as number | null | undefined) ?? 2000;
 
-    this.map.getView().animate({
+    // A null or missing zoom keeps the current zoom.
+    const options: { center: number[]; duration: number; zoom?: number } = {
       center: fromLonLat([lng, lat]),
-      zoom: zoom,
-      duration: duration,
-    });
+      duration,
+    };
+    if (kwargs.zoom != null) options.zoom = kwargs.zoom as number;
+    this.map.getView().animate(options);
   }
 
   private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const bounds = args[0] as [number, number, number, number];
-    const padding = kwargs.padding as number || 50;
-    const duration = kwargs.duration as number || 1000;
+    const padding = (kwargs.padding as number | null | undefined) ?? 50;
+    const duration = (kwargs.duration as number | null | undefined) ?? 1000;
 
     const extent = transformExtent(
       [bounds[0], bounds[1], bounds[2], bounds[3]],
@@ -1217,8 +1218,8 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private handleFitExtent(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const extent = args[0] as [number, number, number, number];
-    const padding = kwargs.padding as number || 50;
-    const duration = kwargs.duration as number || 1000;
+    const padding = (kwargs.padding as number | null | undefined) ?? 50;
+    const duration = (kwargs.duration as number | null | undefined) ?? 1000;
 
     this.map.getView().fit(extent, {
       padding: [padding, padding, padding, padding],

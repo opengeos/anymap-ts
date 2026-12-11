@@ -29,6 +29,8 @@ export interface JsEvent {
   data: unknown;
   /** Event timestamp */
   timestamp: number;
+  /** Per-renderer sequence number, so identical events still sync */
+  seq?: number;
 }
 
 /**
