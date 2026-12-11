@@ -5,10 +5,10 @@
     <title>{{title}}</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <!-- MapLibre GL JS -->
-    <script src="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.js"></script>
-    <link href="https://unpkg.com/maplibre-gl@5/dist/maplibre-gl.css" rel="stylesheet" />
+    <script src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css" rel="stylesheet" />
     <!-- deck.gl -->
-    <script src="https://unpkg.com/deck.gl@9/dist.min.js"></script>
+    <script src="https://unpkg.com/deck.gl@9.4.2/dist.min.js"></script>
     <!-- maplibre-gl-layer-control CSS -->
     <link href="https://unpkg.com/maplibre-gl-layer-control@0.14.1/dist/maplibre-gl-layer-control.css" rel="stylesheet" />
     <!-- maplibre-gl-components CSS -->
@@ -34,17 +34,30 @@
         let layerControlInstance = null;
         let layerControlOrderSyncTimer = null;
 
+        // Must match the maplibre-gl <script> tag above. esm.sh resolves a plugin's
+        // open-ended maplibre-gl peer (e.g. >=5.16.0) to the newest release unless
+        // pinned, and MapLibre 6 dropped the default export these plugins import (#184).
+        const MAPLIBRE_VERSION = '5.24.1';
+        // Must match the deck.gl <script> tag above, which bundles luma.gl at the same
+        // version. luma.gl refuses to start when a plugin pulls in a second version.
+        const DECK_VERSION = '9.4.2';
+        const PLUGIN_DEPS = [
+            `maplibre-gl@${MAPLIBRE_VERSION}`,
+            ...['core', 'layers', 'geo-layers', 'mesh-layers', 'extensions', 'aggregation-layers', 'mapbox'].map((p) => `@deck.gl/${p}@${DECK_VERSION}`),
+            ...['core', 'engine', 'webgl', 'shadertools', 'gltf', 'gpgpu'].map((p) => `@luma.gl/${p}@${DECK_VERSION}`),
+        ].join(',');
+
         // Load optional dependencies in parallel (non-blocking)
         let LayerControl = null;
         let addControlGridFn = null;
 
-        const lcPromise = import('https://esm.sh/maplibre-gl-layer-control@0.14.1')
+        const lcPromise = import(`https://esm.sh/maplibre-gl-layer-control@0.14.1?deps=${PLUGIN_DEPS}`)
             .then(mod => { LayerControl = mod.LayerControl; })
-            .catch(() => console.warn('LayerControl library unavailable'));
+            .catch((error) => console.warn('LayerControl library unavailable', error));
 
-        const cgPromise = import('https://esm.sh/maplibre-gl-components@0.16.2')
+        const cgPromise = import(`https://esm.sh/maplibre-gl-components@0.16.2?deps=${PLUGIN_DEPS}`)
             .then(mod => { addControlGridFn = mod.addControlGrid; })
-            .catch(() => console.warn('ControlGrid library unavailable'));
+            .catch((error) => console.warn('ControlGrid library unavailable', error));
 
         // Create MapLibre map
         const map = new maplibregl.Map({
