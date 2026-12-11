@@ -1,4 +1,5 @@
-import maplibregl, { addProtocol, Popup } from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
+import { addProtocol, Popup } from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
 import { SwipeControl } from 'maplibre-gl-swipe';
 import 'maplibre-gl-swipe/style.css';

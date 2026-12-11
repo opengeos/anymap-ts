@@ -1,4 +1,4 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { LayerControl } from 'maplibre-gl-layer-control';
 import { GeoAgentControl } from 'maplibre-gl-geoagent';
 import 'maplibre-gl/dist/maplibre-gl.css';

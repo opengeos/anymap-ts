@@ -1,5 +1,5 @@
-import maplibregl from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
+import * as maplibregl from 'maplibre-gl';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
 import { ScatterplotLayer } from '@deck.gl/layers';
 import { HexagonLayer } from '@deck.gl/aggregation-layers';
 import type { PickingInfo } from '@deck.gl/core';
@@ -67,7 +67,7 @@ const layerState: Record<string, boolean> = {
 };
 
 // Create deck.gl overlay
-const deckOverlay = new MapboxOverlay({ layers: [] });
+const deckOverlay = new MapLibreOverlay({ layers: [] });
 
 map.on('load', () => {
   map.addControl(deckOverlay as unknown as maplibregl.IControl);

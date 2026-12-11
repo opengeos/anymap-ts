@@ -1,5 +1,5 @@
-import maplibregl from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
+import * as maplibregl from 'maplibre-gl';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
 import { ScatterplotLayer, ArcLayer } from '@deck.gl/layers';
 import { HexagonLayer, HeatmapLayer } from '@deck.gl/aggregation-layers';
 
@@ -53,7 +53,7 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
 // Create deck.gl overlay
-const deckOverlay = new MapboxOverlay({ layers: [] });
+const deckOverlay = new MapLibreOverlay({ layers: [] });
 
 map.on('load', () => {
   map.addControl(deckOverlay as unknown as maplibregl.IControl);

@@ -1,8 +1,9 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { addControlGrid } from 'maplibre-gl-components';
 import { LayerControl } from 'maplibre-gl-layer-control';
 import 'maplibre-gl-components/style.css';
 import 'maplibre-gl-layer-control/style.css';
+import { installLegacyTransformShim } from '../../src/maplibre/legacyTransformShim';
 
 // Plugin CSS imports
 import 'maplibre-gl-geo-editor/style.css';
@@ -22,6 +23,8 @@ const map = new maplibregl.Map({
   zoom: 3,
   maxPitch: 85,
 });
+// The grid's 3D controls use a three.js plugin that still needs MapLibre 5's transform.
+installLegacyTransformShim(map);
 
 map.once('load', () => {
   map.setProjection({ type: 'globe' });

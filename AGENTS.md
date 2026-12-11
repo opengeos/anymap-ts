@@ -91,6 +91,9 @@ anymap-ts/
   `new URL('./worker.js', import.meta.url)` breaks silently at runtime, not at build time.
   Inline the worker (as `src/core/maplibreWorker.ts` does for MapLibre) or run the work on
   the main thread (as `src/core/cogDecoderPool.ts` does for deck.gl-geotiff).
+  The Vite-built examples get MapLibre's worker through a `maplibre-gl` alias in
+  `vite.config.ts` (`examples/maplibre-gl-with-worker.ts`), and Vite bundles workers as ES
+  modules (`worker.format: 'es'`) because deck.gl-geotiff's uses top-level await.
 - **deck.gl and luma.gl move together.** They are pinned in both `dependencies` and
   `overrides` so plugins cannot pull in a second copy; bump every `@deck.gl/*` and
   `@luma.gl/*` entry at once, and check `npm ls @deck.gl/core @luma.gl/core` shows one version.
