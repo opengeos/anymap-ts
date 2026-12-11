@@ -105,7 +105,8 @@
     "@luma.gl/gpgpu": "9.4.3",
     "@luma.gl/shadertools": "9.4.3",
     "@luma.gl/webgl": "9.4.3",
-    "@luma.gl/gltf": "9.4.3"
+    "@luma.gl/gltf": "9.4.3",
+    "xmlhttprequest-ssl": "2.1.2"
   },
   "peerDependencies": {
     "maplibre-gl": "^6.0.0"

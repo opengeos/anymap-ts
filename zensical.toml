@@ -1,0 +1,214 @@
+[project]
+site_name = "anymap-ts"
+site_description = "A Python package for creating interactive maps with anywidget and TypeScript"
+site_author = "Qiusheng Wu"
+site_url = "https://ts.anymap.dev"
+repo_url = "https://github.com/opengeos/anymap-ts"
+copyright = "Copyright &copy; 2025 - 2026 Qiusheng Wu"
+extra_css = ["stylesheets/extra.css"]
+
+nav = [
+  { "Home" = "index.md" },
+  { "Installation" = "installation.md" },
+  { "Usage" = "usage.md" },
+  { "Contributing" = "contributing.md" },
+  { "Changelog" = "https://github.com/opengeos/anymap-ts/releases" },
+  { "Report Issues" = "https://github.com/opengeos/anymap-ts/issues" },
+  { "Live Examples" = "examples/index.html" },
+  { "TypeScript" = [
+    { "Overview" = "typescript/index.md" },
+    { "Examples" = [
+      { "MapLibre" = "typescript/examples/maplibre.md" },
+      { "Leaflet" = "typescript/examples/leaflet.md" },
+      { "Mapbox" = "typescript/examples/mapbox.md" },
+      { "Cesium" = "typescript/examples/cesium.md" },
+      { "DeckGL" = "typescript/examples/deckgl.md" },
+      { "OpenLayers" = "typescript/examples/openlayers.md" },
+      { "Potree" = "typescript/examples/potree.md" },
+      { "KeplerGL" = "typescript/examples/keplergl.md" },
+      { "COG Layer" = "typescript/examples/cog_layer.md" },
+      { "COG WASM Layer" = "typescript/examples/cog_wasm_layer.md" },
+      { "Zarr Layer" = "typescript/examples/zarr_layer.md" },
+    ] },
+  ] },
+  { "Cesium" = [
+    { "cesium" = "cesium/cesium.md" },
+  ] },
+  { "DeckGL" = [
+    { "deckgl" = "deckgl/deckgl.md" },
+    { "bitmap_layer" = "deckgl/bitmap_layer.md" },
+    { "column_layer" = "deckgl/column_layer.md" },
+    { "contour_layer" = "deckgl/contour_layer.md" },
+    { "geojson_layer" = "deckgl/geojson_layer.md" },
+    { "geohash_layer" = "deckgl/geohash_layer.md" },
+    { "great_circle_layer" = "deckgl/great_circle_layer.md" },
+    { "gridcell_layer" = "deckgl/gridcell_layer.md" },
+    { "h3_cluster_layer" = "deckgl/h3_cluster_layer.md" },
+    { "h3_hexagon_layer" = "deckgl/h3_hexagon_layer.md" },
+    { "heatmap_layer" = "deckgl/heatmap_layer.md" },
+    { "hexagon_layer" = "deckgl/hexagon_layer.md" },
+    { "icon_layer" = "deckgl/icon_layer.md" },
+    { "mvt_layer" = "deckgl/mvt_layer.md" },
+    { "polygon_layer" = "deckgl/polygon_layer.md" },
+    { "quadkey_layer" = "deckgl/quadkey_layer.md" },
+    { "s2_layer" = "deckgl/s2_layer.md" },
+    { "scatterplot_layer" = "deckgl/scatterplot_layer.md" },
+    { "scenegraph_layer" = "deckgl/scenegraph_layer.md" },
+    { "simplemesh_layer" = "deckgl/simplemesh_layer.md" },
+    { "solidpolygon_layer" = "deckgl/solidpolygon_layer.md" },
+    { "terrain_layer" = "deckgl/terrain_layer.md" },
+    { "text_layer" = "deckgl/text_layer.md" },
+    { "tile3d_layer" = "deckgl/tile3d_layer.md" },
+    { "tile_layer" = "deckgl/tile_layer.md" },
+    { "trips_layer" = "deckgl/trips_layer.md" },
+    { "wms_layer" = "deckgl/wms_layer.md" },
+  ] },
+  { "KeplerGL" = [
+    { "keplergl" = "keplergl/keplergl.md" },
+  ] },
+  { "Leaflet" = [
+    { "leaflet" = "leaflet/leaflet.md" },
+    { "choropleth" = "leaflet/choropleth.md" },
+    { "custom_markers" = "leaflet/custom_markers.md" },
+    { "geojson_interaction" = "leaflet/geojson_interaction.md" },
+    { "heatmap" = "leaflet/heatmap.md" },
+    { "image_video_overlay" = "leaflet/image_video_overlay.md" },
+    { "shapes" = "leaflet/shapes.md" },
+    { "wms_layer" = "leaflet/wms_layer.md" },
+  ] },
+  { "MapLibre" = [
+    { "maplibre" = "maplibre/maplibre.md" },
+    { "arc_layer" = "maplibre/arc_layer.md" },
+    { "buildings_3d" = "maplibre/buildings_3d.md" },
+    { "choropleth" = "maplibre/choropleth.md" },
+    { "clustering" = "maplibre/clustering.md" },
+    { "cog_layer" = "maplibre/cog_layer.md" },
+    { "cog_wasm_layer" = "maplibre/cog_wasm_layer.md" },
+    { "colorbar" = "maplibre/colorbar.md" },
+    { "control_grid" = "maplibre/control_grid.md" },
+    { "data_export" = "maplibre/data_export.md" },
+    { "deck_advanced_layers" = "maplibre/deck_advanced_layers.md" },
+    { "deck_layers" = "maplibre/deck_layers.md" },
+    { "feature_query_filter" = "maplibre/feature_query_filter.md" },
+    { "field_boundary" = "maplibre/field_boundary.md" },
+    { "flatgeobuf" = "maplibre/flatgeobuf.md" },
+    { "geoagent" = "maplibre/geoagent.md" },
+    { "geophoto" = "maplibre/geophoto.md" },
+    { "globe_projection" = "maplibre/globe_projection.md" },
+    { "image_overlay" = "maplibre/image_overlay.md" },
+    { "layer_management" = "maplibre/layer_management.md" },
+    { "lidar_layer" = "maplibre/lidar_layer.md" },
+    { "maplibre_heatmap" = "maplibre/maplibre_heatmap.md" },
+    { "markers" = "maplibre/markers.md" },
+    { "measure" = "maplibre/measure.md" },
+    { "pmtiles_layer" = "maplibre/pmtiles_layer.md" },
+    { "pointcloud_layer" = "maplibre/pointcloud_layer.md" },
+    { "popups" = "maplibre/popups.md" },
+    { "print_control" = "maplibre/print_control.md" },
+    { "private_plugins" = "maplibre/private_plugins.md" },
+    { "route_animation" = "maplibre/route_animation.md" },
+    { "search_control" = "maplibre/search_control.md" },
+    { "sky_fog" = "maplibre/sky_fog.md" },
+    { "solara" = "maplibre/solara.md" },
+    { "split_map" = "maplibre/split_map.md" },
+    { "style_switcher" = "maplibre/style_switcher.md" },
+    { "terrain_3d" = "maplibre/terrain_3d.md" },
+    { "time_slider" = "maplibre/time_slider.md" },
+    { "to_html" = "maplibre/to_html.md" },
+    { "tooltip" = "maplibre/tooltip.md" },
+    { "ui_controls" = "maplibre/ui_controls.md" },
+    { "video_layer" = "maplibre/video_layer.md" },
+    { "zarr_layer" = "maplibre/zarr_layer.md" },
+  ] },
+  { "Mapbox" = [
+    { "mapbox" = "mapbox/mapbox.md" },
+    { "choropleth" = "mapbox/choropleth.md" },
+    { "cog_layer" = "mapbox/cog_layer.md" },
+    { "deck_layers" = "mapbox/deck_layers.md" },
+    { "layer_management" = "mapbox/layer_management.md" },
+    { "markers" = "mapbox/markers.md" },
+    { "popups_tooltips" = "mapbox/popups_tooltips.md" },
+    { "terrain_3d" = "mapbox/terrain_3d.md" },
+    { "ui_controls" = "mapbox/ui_controls.md" },
+    { "vector_data" = "mapbox/vector_data.md" },
+  ] },
+  { "OpenLayers" = [
+    { "openlayers" = "openlayers/openlayers.md" },
+    { "choropleth" = "openlayers/choropleth.md" },
+    { "clustering" = "openlayers/clustering.md" },
+    { "draw_measure" = "openlayers/draw_measure.md" },
+    { "graticule_controls" = "openlayers/graticule_controls.md" },
+    { "heatmap" = "openlayers/heatmap.md" },
+    { "image_overlay" = "openlayers/image_overlay.md" },
+    { "wms_wmts" = "openlayers/wms_wmts.md" },
+  ] },
+  { "Potree" = [
+    { "potree" = "potree/potree.md" },
+    { "point_cloud_settings" = "potree/point_cloud_settings.md" },
+    { "camera_controls" = "potree/camera_controls.md" },
+    { "multiple_point_clouds" = "potree/multiple_point_clouds.md" },
+    { "sample_datasets" = "potree/sample_datasets.md" },
+  ] },
+  { "API Reference" = [
+    { "anymap_ts module" = "anymap_ts.md" },
+    { "base module" = "base.md" },
+    { "basemaps module" = "basemaps.md" },
+    { "maplibre module" = "maplibre.md" },
+    { "mapbox module" = "mapbox.md" },
+    { "leaflet module" = "leaflet.md" },
+    { "openlayers module" = "openlayers.md" },
+    { "deckgl module" = "deckgl.md" },
+    { "cesium module" = "cesium.md" },
+    { "keplergl module" = "keplergl.md" },
+    { "potree module" = "potree.md" },
+    { "utils module" = "utils.md" },
+  ] },
+]
+
+[project.theme]
+features = [
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  "search.share",
+]
+
+[project.theme.font]
+text = "Google Sans"
+code = "Roboto Mono"
+
+[project.theme.icon]
+repo = "fontawesome/brands/github"
+
+[[project.theme.palette]]
+scheme = "default"
+toggle.icon = "material/toggle-switch-off-outline"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "indigo"
+accent = "indigo"
+toggle.icon = "material/toggle-switch"
+toggle.name = "Switch to light mode"
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "google"
+show_root_heading = true
+show_source = false
+
+[project.markdown_extensions.abbr]
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.def_list]
+[project.markdown_extensions.footnotes]
+[project.markdown_extensions.meta]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.pymdownx.superfences]
+[project.markdown_extensions.pymdownx.highlight]
+linenums = true
+[project.markdown_extensions.toc]
+permalink = true

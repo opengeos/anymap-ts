@@ -168,7 +168,7 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
+# Zensical documentation
 /site
 
 # mypy
@@ -232,3 +232,20 @@ docs/leaflet/*.html
 docs/mapbox/*.html
 docs/openlayers/*.html
 docs/potree/*.html
+# Markdown pages generated from notebooks by scripts/convert_notebooks.py
+docs/cesium/*.md
+docs/cesium/*_files/
+docs/deckgl/*.md
+docs/deckgl/*_files/
+docs/keplergl/*.md
+docs/keplergl/*_files/
+docs/leaflet/*.md
+docs/leaflet/*_files/
+docs/mapbox/*.md
+docs/mapbox/*_files/
+docs/maplibre/*.md
+docs/maplibre/*_files/
+docs/openlayers/*.md
+docs/openlayers/*_files/
+docs/potree/*.md
+docs/potree/*_files/
