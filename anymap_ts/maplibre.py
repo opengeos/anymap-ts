@@ -15,6 +15,7 @@ import traitlets
 from .base import MapWidget
 from .basemaps import get_basemap_url, get_maplibre_style
 from .utils import (
+    gdf_to_geojson,
     to_geojson,
     get_bounds,
     infer_layer_type,
@@ -1132,9 +1133,10 @@ class MapLibreMap(MapWidget):
 
         layer_name = layer_id or f"stac-{len(self._layers)}"
 
-        # Add as tile layer
+        # Add as tile layer. The URL is positional because DeckGLMap overrides
+        # add_tile_layer with ``data`` as its first parameter.
         self.add_tile_layer(
-            url=tile_url,
+            tile_url,
             name=layer_name,
             attribution=attribution,
             **kwargs,
@@ -4049,9 +4051,12 @@ class MapLibreMap(MapWidget):
 
         self.call_js_method("updateColorbar", **js_kwargs)
 
+        config = dict(self._controls.get(colorbar_id, {}))
         for key, value in kwargs.items():
-            if key in self._controls.get(colorbar_id, {}):
-                self._controls[colorbar_id][key] = value
+            if key in config:
+                config[key] = value
+        # Reassign so traitlets syncs the change.
+        self._controls = {**self._controls, colorbar_id: config}
 
     # -------------------------------------------------------------------------
     # Search / Geocoder Control
@@ -4488,7 +4493,10 @@ class MapLibreMap(MapWidget):
         Returns:
             Processed data suitable for deck.gl layers.
         """
-        # Handle GeoDataFrame
+        # Handle GeoDataFrame (reprojected to EPSG:4326)
+        if hasattr(data, "to_crs") and hasattr(data, "to_json"):
+            return gdf_to_geojson(data)
+        # Handle other objects with a geo interface (e.g. shapely geometries)
         if hasattr(data, "__geo_interface__"):
             return data.__geo_interface__
 
@@ -4500,7 +4508,7 @@ class MapLibreMap(MapWidget):
                     import geopandas as gpd
 
                     gdf = gpd.read_file(path)
-                    return gdf.__geo_interface__
+                    return gdf_to_geojson(gdf)
                 except ImportError:
                     pass
 
@@ -5148,32 +5156,39 @@ class MapLibreMap(MapWidget):
         if legend_id not in self._controls:
             raise ValueError(f"Legend '{legend_id}' not found")
 
-        update_params = {"id": legend_id}
+        config = dict(self._controls[legend_id])
 
         if title is not None:
-            update_params["title"] = title
-            self._controls[legend_id]["title"] = title
+            config["title"] = title
 
         if labels is not None and colors is not None:
             if len(labels) != len(colors):
                 raise ValueError("Number of labels must match number of colors")
-
-            legend_items = [
-                {"label": label, "color": color} for label, color in zip(labels, colors)
-            ]
-            update_params["items"] = legend_items
-            self._controls[legend_id]["labels"] = labels
-            self._controls[legend_id]["colors"] = colors
-
+            config["labels"] = labels
+            config["colors"] = colors
         elif labels is not None or colors is not None:
             raise ValueError("Both labels and colors must be provided together")
 
         if opacity is not None:
-            update_params["opacity"] = opacity
-            self._controls[legend_id]["opacity"] = opacity
+            config["opacity"] = opacity
 
-        update_params.update(kwargs)
-        self.call_js_method("updateLegend", **update_params)
+        config.update(kwargs)
+
+        # The MapLibre frontend has no updateLegend handler; addLegend replaces
+        # a legend with the same id, so re-send the merged configuration.
+        js_kwargs = {
+            k: v for k, v in config.items() if k not in ("type", "labels", "colors")
+        }
+        js_kwargs["items"] = [
+            {"label": label, "color": color}
+            for label, color in zip(
+                config.get("labels") or [], config.get("colors") or []
+            )
+        ]
+        self.call_js_method("addLegend", id=legend_id, **js_kwargs)
+
+        # Reassign so traitlets syncs the change.
+        self._controls = {**self._controls, legend_id: config}
 
     # -------------------------------------------------------------------------
     # Drawing

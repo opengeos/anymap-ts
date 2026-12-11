@@ -13,6 +13,7 @@ import traitlets
 from .base import MapWidget
 from .basemaps import get_basemap_url
 from .utils import (
+    gdf_to_geojson,
     to_geojson,
     get_bounds,
     infer_layer_type,
@@ -1940,7 +1941,10 @@ class MapboxMap(MapWidget):
         Returns:
             Processed data suitable for deck.gl layers.
         """
-        # Handle GeoDataFrame
+        # Handle GeoDataFrame (reprojected to EPSG:4326)
+        if hasattr(data, "to_crs") and hasattr(data, "to_json"):
+            return gdf_to_geojson(data)
+        # Handle other objects with a geo interface (e.g. shapely geometries)
         if hasattr(data, "__geo_interface__"):
             return data.__geo_interface__
 
@@ -1952,7 +1956,7 @@ class MapboxMap(MapWidget):
                     import geopandas as gpd
 
                     gdf = gpd.read_file(path)
-                    return gdf.__geo_interface__
+                    return gdf_to_geojson(gdf)
                 except ImportError:
                     pass
 
@@ -2694,10 +2698,11 @@ class MapboxMap(MapWidget):
             raise ValueError(f"Legend '{legend_id}' not found")
 
         update_params = {"id": legend_id}
+        config = dict(self._controls[legend_id])
 
         if title is not None:
             update_params["title"] = title
-            self._controls[legend_id]["title"] = title
+            config["title"] = title
 
         if labels is not None and colors is not None:
             if len(labels) != len(colors):
@@ -2707,18 +2712,20 @@ class MapboxMap(MapWidget):
                 {"label": label, "color": color} for label, color in zip(labels, colors)
             ]
             update_params["items"] = legend_items
-            self._controls[legend_id]["labels"] = labels
-            self._controls[legend_id]["colors"] = colors
+            config["labels"] = labels
+            config["colors"] = colors
 
         elif labels is not None or colors is not None:
             raise ValueError("Both labels and colors must be provided together")
 
         if opacity is not None:
             update_params["opacity"] = opacity
-            self._controls[legend_id]["opacity"] = opacity
+            config["opacity"] = opacity
 
         update_params.update(kwargs)
         self.call_js_method("updateLegend", **update_params)
+        # Reassign so traitlets syncs the change.
+        self._controls = {**self._controls, legend_id: config}
 
     def add_tooltip(
         self,

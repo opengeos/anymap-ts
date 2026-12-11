@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import traitlets
 
 from .maplibre import MapLibreMap
+from .utils import gdf_to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -2213,9 +2214,12 @@ class DeckGLMap(MapLibreMap):
         Returns:
             Processed data suitable for deck.gl.
         """
-        # Handle GeoDataFrame
+        # Handle GeoDataFrame (reprojected to EPSG:4326)
+        if hasattr(data, "to_crs") and hasattr(data, "to_json"):
+            return gdf_to_geojson(data)
+        # Handle other objects with a geo interface (e.g. shapely geometries)
         if hasattr(data, "__geo_interface__"):
-            return json.loads(data.to_json())
+            return data.__geo_interface__
 
         # Handle file path
         if isinstance(data, (str, Path)):

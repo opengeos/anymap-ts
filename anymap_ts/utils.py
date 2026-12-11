@@ -24,6 +24,40 @@ except ImportError:
     HAS_SHAPELY = False
 
 
+def gdf_to_geojson(gdf: Any) -> Dict:
+    """Convert a GeoDataFrame to a GeoJSON dict in EPSG:4326.
+
+    Web maps expect longitude/latitude coordinates, so a GeoDataFrame in any
+    other CRS is reprojected first. One with no CRS is assumed to already be
+    in longitude/latitude. Values that JSON cannot represent, such as pandas
+    timestamps, are converted to strings so the result can always be sent to
+    the browser.
+
+    Args:
+        gdf: A GeoDataFrame.
+
+    Returns:
+        A GeoJSON FeatureCollection dict.
+    """
+    return json.loads(to_wgs84(gdf).to_json(default=str))
+
+
+def to_wgs84(gdf: Any) -> Any:
+    """Return a GeoDataFrame in EPSG:4326, reprojecting it if needed.
+
+    Args:
+        gdf: A GeoDataFrame.
+
+    Returns:
+        The same GeoDataFrame if it has no CRS or is already in EPSG:4326,
+        otherwise a reprojected copy.
+    """
+    crs = getattr(gdf, "crs", None)
+    if crs is None or crs.to_epsg() == 4326:
+        return gdf
+    return gdf.to_crs(epsg=4326)
+
+
 def to_geojson(data: Any) -> Dict:
     """Convert various data formats to GeoJSON.
 
@@ -43,7 +77,7 @@ def to_geojson(data: Any) -> Dict:
 
     # GeoDataFrame
     if HAS_GEOPANDAS and isinstance(data, gpd.GeoDataFrame):
-        return json.loads(data.to_json())
+        return gdf_to_geojson(data)
 
     # File path or URL
     if isinstance(data, (str, Path)):
@@ -61,7 +95,7 @@ def to_geojson(data: Any) -> Dict:
             )
 
         gdf = gpd.read_file(path_str)
-        return json.loads(gdf.to_json())
+        return gdf_to_geojson(gdf)
 
     # Has __geo_interface__ (shapely geometry, etc.)
     if hasattr(data, "__geo_interface__"):
@@ -116,7 +150,7 @@ def get_bounds(data: Any) -> Optional[List[float]]:
         [west, south, east, north] bounds or None
     """
     if HAS_GEOPANDAS and isinstance(data, gpd.GeoDataFrame):
-        bounds = data.total_bounds
+        bounds = to_wgs84(data).total_bounds
         return [bounds[0], bounds[1], bounds[2], bounds[3]]
 
     if isinstance(data, dict):
@@ -455,16 +489,27 @@ def build_step_expression(column: str, breaks: List[float], colors: List[str]) -
     """
     # MapLibre step expression format:
     # ["step", ["get", "property"], color0, break1, color1, break2, color2, ...]
-    expr = ["step", ["get", column], colors[0]]
+    stops: List[List[Any]] = []
 
     # Add breaks and colors (skip the first break which is the minimum)
     for i in range(1, len(breaks) - 1):
-        expr.append(breaks[i])
-        expr.append(colors[i])
+        stops.append([breaks[i], colors[i]])
 
     # Handle the last class
     if len(colors) > len(breaks) - 1:
-        expr.append(breaks[-1])
-        expr.append(colors[-1])
+        stops.append([breaks[-1], colors[-1]])
 
+    # Step stops must be strictly ascending, but quantile breaks repeat when
+    # many features share a value. A step expression picks the last stop that
+    # is <= the input, so for a repeated stop keep the color of the last one.
+    deduped: List[List[Any]] = []
+    for stop in stops:
+        if deduped and stop[0] <= deduped[-1][0]:
+            deduped[-1][1] = stop[1]
+        else:
+            deduped.append(stop)
+
+    expr: List[Any] = ["step", ["get", column], colors[0]]
+    for value, color in deduped:
+        expr.extend([value, color])
     return expr
