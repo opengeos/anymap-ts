@@ -507,5 +507,31 @@ describe('BaseMapRenderer', () => {
       await Promise.resolve();
       expect(order).toEqual(['fetch:start', 'cancel', 'fetch:end']);
     });
+
+    it('skips queued unstarted calls once destroy() removes model listeners', async () => {
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+
+      renderer.testRegisterMethod('inFlight', async () => {
+        order.push('inFlight:start');
+        await firstGate;
+        order.push('inFlight:end');
+      });
+      renderer.testRegisterMethod('queuedPlugin', () => {
+        order.push('queuedPlugin');
+      });
+
+      renderer.testExecuteMethod('inFlight', [], {});
+      renderer.testExecuteMethod('queuedPlugin', [], {});
+      renderer.destroy();
+
+      releaseFirst();
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual(['inFlight:start', 'inFlight:end']);
+    });
   });
 });

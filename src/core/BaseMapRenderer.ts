@@ -33,6 +33,8 @@ export abstract class BaseMapRenderer<TMap> {
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
   private callChain: Promise<void> | null = null;
+  /** Set when model listeners are torn down during destroy() to skip queued calls. */
+  private callQueueClosed: boolean = false;
   /** Warn if a queued async handler remains pending longer than this duration. */
   protected asyncCallWarnMs: number = 30_000;
 
@@ -108,6 +110,7 @@ export abstract class BaseMapRenderer<TMap> {
     const onStyleChange = () => this.onStyleChange();
 
     this.model.on('change:_js_calls', onJsCallsChange);
+    this.callQueueClosed = false;
     this.model.on('msg:custom', onCustomMessage);
     this.model.on('change:center', onCenterChange);
     this.model.on('change:zoom', onZoomChange);
@@ -175,9 +178,11 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
-   * Remove model trait listeners.
+   * Remove model trait listeners and close the async call queue so queued,
+   * unstarted calls do not run after destruction.
    */
   protected removeModelListeners(): void {
+    this.callQueueClosed = true;
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];
   }
@@ -196,8 +201,13 @@ export abstract class BaseMapRenderer<TMap> {
    * When a handler returns a Promise (for example while dynamically importing
    * an optional plugin chunk), subsequent calls are chained onto it in strict
    * FIFO order so mutations never race ahead of a pending creation call.
+   * Queued async handlers must always settle; long-running or cancellable
+   * network I/O should opt out via ``runDetached()``.
    */
   protected executeMethod(method: string, args: unknown[], kwargs: Record<string, unknown>): void {
+    if (this.callQueueClosed) {
+      return;
+    }
     const handler = this.methodHandlers.get(method);
     if (!handler) {
       console.warn(`Unknown method: ${method}`);
@@ -232,6 +242,9 @@ export abstract class BaseMapRenderer<TMap> {
 
     const chain: Promise<void> = this.callChain
       .then(() => {
+        if (this.callQueueClosed) {
+          return undefined;
+        }
         const result = invoke();
         if (result && typeof (result as Promise<void>).then === 'function') {
           return this.monitorSlowCall(Promise.resolve(result), method);

@@ -1900,29 +1900,38 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   protected attachDeckOverlay(overlay: MapLibreOverlay): void {
     if (this.deckOverlay || !this.map) return;
 
-    this.deckOverlay = overlay;
-    this.map.addControl(this.deckOverlay as unknown as maplibregl.IControl);
+    this.map.addControl(overlay as unknown as maplibregl.IControl);
 
-    // Add an invisible sentinel layer as an ordering anchor.
-    // Deck.gl layers use beforeId to render below this sentinel,
-    // and native MapLibre layers added afterwards render above it.
-    if (!this.map.getLayer(MapLibreRenderer.DECK_SENTINEL_ID)) {
-      const sentinelSourceId = `${MapLibreRenderer.DECK_SENTINEL_ID}-source`;
-      if (!this.map.getSource(sentinelSourceId)) {
-        this.map.addSource(sentinelSourceId, {
-          type: 'geojson',
-          data: { type: 'FeatureCollection', features: [] },
-        });
+    try {
+      // Add an invisible sentinel layer as an ordering anchor.
+      // Deck.gl layers use beforeId to render below this sentinel,
+      // and native MapLibre layers added afterwards render above it.
+      if (!this.map.getLayer(MapLibreRenderer.DECK_SENTINEL_ID)) {
+        const sentinelSourceId = `${MapLibreRenderer.DECK_SENTINEL_ID}-source`;
+        if (!this.map.getSource(sentinelSourceId)) {
+          this.map.addSource(sentinelSourceId, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          });
+        }
+        const insertBefore = this.userOverlayLayerIds.find(
+          (id) => this.map && this.map.getLayer(id)
+        );
+        this.map.addLayer({
+          id: MapLibreRenderer.DECK_SENTINEL_ID,
+          type: 'fill',
+          source: sentinelSourceId,
+          paint: { 'fill-opacity': 0 },
+        }, insertBefore);
       }
-      const insertBefore = this.userOverlayLayerIds.find(
-        (id) => this.map && this.map.getLayer(id)
-      );
-      this.map.addLayer({
-        id: MapLibreRenderer.DECK_SENTINEL_ID,
-        type: 'fill',
-        source: sentinelSourceId,
-        paint: { 'fill-opacity': 0 },
-      }, insertBefore);
+      this.deckOverlay = overlay;
+    } catch (error) {
+      try {
+        this.map.removeControl(overlay as unknown as maplibregl.IControl);
+      } catch {
+        // Ignore cleanup errors if the map/style is tearing down.
+      }
+      throw error;
     }
 
     this.registerDeckAdaptersWithLayerControl();
