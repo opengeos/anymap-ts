@@ -11,6 +11,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import anywidget
 import traitlets
 
+from .cdn import (
+    build_cdn_esm,
+    extract_static_filename,
+    resolve_cdn_settings,
+)
+
 # Characters that must not appear literally inside an inline <script> block.
 # "<" stops "</script>" and "<!--" from ending or altering the script element,
 # ">" and "&" are escaped for symmetry with HTML parsers, and U+2028/U+2029 are
@@ -91,17 +97,93 @@ class MapWidget(anywidget.AnyWidget):
     # Queried features (set by JS query methods)
     _queried_features = traitlets.Dict({}).tag(sync=True)
 
-    def __init__(self, **kwargs):
+    def __init__(
+        self,
+        use_cdn: Optional[bool] = None,
+        cdn_url: Optional[str] = None,
+        **kwargs,
+    ):
         """Initialize the MapWidget.
 
         Args:
-            **kwargs: Additional widget arguments
+            use_cdn: If ``True``, load the frontend JS/CSS bundle from a CDN
+                instead of inlining the local static files in ``_esm``/``_css``.
+                Keeps the WebSocket payload under ~1 KB for Panel, JupyterHub,
+                and other size-constrained hosts. Defaults to the global setting
+                (``anymap_ts.set_cdn`` / ``ANYMAP_USE_CDN`` env var, off by
+                default).
+            cdn_url: Optional base URL hosting the built static assets
+                (defaults to jsDelivr for the installed ``anymap-ts`` version).
+                Providing ``cdn_url`` enables CDN loading unless
+                ``use_cdn=False`` is explicitly passed.
+            **kwargs: Additional widget arguments.
         """
+        cdn_enabled, resolved_cdn_url = resolve_cdn_settings(
+            use_cdn=use_cdn, cdn_url=cdn_url
+        )
+        self._use_cdn: bool = False
+        self._cdn_url: str = resolved_cdn_url
+        self._html_export_cdn: Optional[bool] = None
+        self._html_export_cdn_url: Optional[str] = None
+
+        if cdn_enabled:
+            cdn_esm = self._build_cdn_loader(resolved_cdn_url)
+            if cdn_esm is not None:
+                self._use_cdn = True
+                # Register _esm/_css traits before AnyWidget.__init__ so
+                # anywidget does not read the multi-megabyte local files.
+                self.add_traits(
+                    _esm=traitlets.Unicode(cdn_esm).tag(sync=True),
+                    _css=traitlets.Unicode("").tag(sync=True),
+                )
+
         super().__init__(**kwargs)
         self._event_handlers: Dict[str, List[Callable]] = {}
         self._id_counter: int = 0
         self.observe(self._handle_js_events, names=["_js_events"])
-        self.on_msg(self._handle_custom_msg)
+        self.on_msg(self._on_custom_msg)
+
+    @classmethod
+    def _get_declared_asset(cls, attr: str) -> Any:
+        """Return the class-declared ``_esm``/``_css`` asset before traitlets wraps it.
+
+        ``HasTraits.add_traits()`` creates a dynamic per-instance subclass whose
+        ``_esm``/``_css`` attributes are ``traitlets.Unicode`` descriptors.
+        Walking ``__mro__`` recovers the original ``Path`` / ``FileContents`` /
+        string declaration on the widget class.
+        """
+        for base in cls.__mro__:
+            if attr in base.__dict__:
+                val = base.__dict__[attr]
+                if not isinstance(val, traitlets.TraitType):
+                    return val
+        return None
+
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        """Return relative ``(js_path, css_path, fallback_js_path)`` under CDN base URL.
+
+        Subclasses can override this (for example, to point CDN mode at a
+        code-split entry point while keeping local mode single-file and falling
+        back to the flat bundle if the split entry is absent).
+        """
+        js_name = extract_static_filename(cls._get_declared_asset("_esm"))
+        css_name = extract_static_filename(cls._get_declared_asset("_css"))
+        return js_name, css_name, None
+
+    @classmethod
+    def _build_cdn_loader(cls, base_url: str) -> Optional[str]:
+        """Build the tiny CDN ESM loader for this widget class, if file-backed."""
+        js_path, css_path, fallback_js_path = cls._cdn_asset_paths()
+        if not js_path:
+            return None
+        base = base_url.rstrip("/")
+        js_url = f"{base}/{js_path.lstrip('/')}"
+        css_url = f"{base}/{css_path.lstrip('/')}" if css_path else None
+        fallback_url = (
+            f"{base}/{fallback_js_path.lstrip('/')}" if fallback_js_path else None
+        )
+        return build_cdn_esm(js_url, css_url, fallback_js_url=fallback_url)
 
     def _next_id(self, prefix: str, sep: str = "-") -> str:
         """Return a unique per-instance identifier with the given prefix.
@@ -120,10 +202,13 @@ class MapWidget(anywidget.AnyWidget):
         self._id_counter += 1
         return generated
 
-    def _handle_custom_msg(
-        self, widget: Any, content: Any, buffers: Any = None
-    ) -> None:
-        """Handle custom messages sent from a mounted frontend view."""
+    def _on_custom_msg(self, widget: Any, content: Any, buffers: Any = None) -> None:
+        """Handle custom messages sent from a mounted frontend view.
+
+        Note: Must NOT be named ``_handle_custom_msg``, which is an internal
+        ``ipywidgets.Widget`` method with signature ``(content, buffers)`` that
+        dispatches to callbacks registered via ``on_msg()``.
+        """
         if not isinstance(content, dict):
             return
         msg_type = content.get("type")
@@ -286,6 +371,22 @@ class MapWidget(anywidget.AnyWidget):
         """
         raise NotImplementedError("Subclasses must implement _generate_html_template")
 
+    def _read_local_asset(self, attr: str) -> str:
+        """Read the class-level local static asset for offline HTML export."""
+        cls_val = self._get_declared_asset(attr)
+        if cls_val is not None:
+            if isinstance(cls_val, Path):
+                return cls_val.read_text(encoding="utf-8")
+            path = getattr(cls_val, "_path", None)
+            if isinstance(path, Path):
+                return path.read_text(encoding="utf-8")
+            if isinstance(cls_val, str):
+                return cls_val
+        inst_val = getattr(self, attr, "") or ""
+        if isinstance(inst_val, Path):
+            return inst_val.read_text(encoding="utf-8")
+        return str(inst_val)
+
     def _generate_bundle_html(self, state: Dict[str, Any]) -> str:
         """Build a standalone HTML page powered by this widget's built bundle.
 
@@ -299,12 +400,33 @@ class MapWidget(anywidget.AnyWidget):
         Returns:
             Complete HTML document string with ``{{title}}`` placeholder.
         """
-        esm_code = getattr(self, "_esm", "") or ""
-        if isinstance(esm_code, Path):
-            esm_code = esm_code.read_text(encoding="utf-8")
-        css_code = getattr(self, "_css", "") or ""
-        if isinstance(css_code, Path):
-            css_code = css_code.read_text(encoding="utf-8")
+        export_use_cdn = self._html_export_cdn
+        export_cdn_url = self._html_export_cdn_url
+        if export_use_cdn is True:
+            effective_url = (
+                export_cdn_url if export_cdn_url is not None else self._cdn_url
+            )
+            cdn_enabled, base = resolve_cdn_settings(
+                use_cdn=True,
+                cdn_url=effective_url,
+            )
+            cdn_esm = self._build_cdn_loader(base) if cdn_enabled else None
+            if cdn_esm is not None:
+                esm_code = cdn_esm
+                css_code = ""
+            else:
+                esm_code = self._read_local_asset("_esm")
+                css_code = self._read_local_asset("_css")
+        elif export_use_cdn is False:
+            esm_code = self._read_local_asset("_esm")
+            css_code = self._read_local_asset("_css")
+        else:
+            esm_code = getattr(self, "_esm", "") or ""
+            if isinstance(esm_code, Path):
+                esm_code = esm_code.read_text(encoding="utf-8")
+            css_code = getattr(self, "_css", "") or ""
+            if isinstance(css_code, Path):
+                css_code = css_code.read_text(encoding="utf-8")
 
         safe_esm = re.sub(
             r"</script", r"<\\/script", str(esm_code), flags=re.IGNORECASE
@@ -410,17 +532,45 @@ class MapWidget(anywidget.AnyWidget):
         self,
         filepath: Optional[Union[str, Path]] = None,
         title: str = "Interactive Map",
+        use_cdn: Optional[bool] = None,
+        cdn_url: Optional[str] = None,
     ) -> Optional[str]:
         """Export map to standalone HTML file.
 
         Args:
             filepath: Path to save the HTML file. If None, returns HTML string.
             title: Title for the HTML page.
+            use_cdn: Override whether the exported HTML loads the anymap-ts
+                JS/CSS bundle from CDN (``True``, small file) or embeds the
+                anymap-ts bundle inline (``False``). When ``None`` (default),
+                inherits the widget's own CDN mode (including global
+                ``set_cdn(True)`` or ``ANYMAP_USE_CDN``); pass ``use_cdn=False``
+                to embed the anymap-ts bundle inline regardless of global CDN
+                settings. Note that backend runtime dependencies (such as Mapbox
+                GL JS) and remote map tiles or data may still require network
+                access.
+            cdn_url: Optional custom CDN base URL for the export. Providing
+                ``cdn_url`` enables CDN export unless ``use_cdn=False``.
 
         Returns:
             HTML string if filepath is None, otherwise None.
         """
-        html = self._generate_html_template()
+        cleaned_cdn_url: Optional[str] = None
+        if cdn_url is not None:
+            stripped = cdn_url.strip()
+            if stripped:
+                cleaned_cdn_url = "/" if stripped == "/" else stripped.rstrip("/")
+        if use_cdn is None and cleaned_cdn_url is not None:
+            use_cdn = True
+        prev_cdn = self._html_export_cdn
+        prev_url = self._html_export_cdn_url
+        self._html_export_cdn = use_cdn
+        self._html_export_cdn_url = cleaned_cdn_url
+        try:
+            html = self._generate_html_template()
+        finally:
+            self._html_export_cdn = prev_cdn
+            self._html_export_cdn_url = prev_url
         html = html.replace("{{title}}", html_lib.escape(title), 1)
 
         if filepath:
