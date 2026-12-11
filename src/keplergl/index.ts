@@ -7,6 +7,7 @@
  */
 
 import type { AnyModel } from '@anywidget/types';
+import { escapeHtml } from '../utils/html';
 
 interface KeplerGLModel extends AnyModel {
   get(key: 'center'): [number, number];
@@ -56,7 +57,7 @@ function createWidgetContent(model: KeplerGLModel): HTMLElement {
     const rows = dataset?.data?.rows?.length || dataset?.data?.data?.features?.length || 0;
     return `
       <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.1);">
-        <span style="color: #4fc3f7;">${id}</span>
+        <span style="color: #4fc3f7;">${escapeHtml(id)}</span>
         <span style="color: #81c784;">${rows.toLocaleString()} rows</span>
       </div>
     `;

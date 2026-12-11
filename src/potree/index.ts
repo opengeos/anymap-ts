@@ -18,6 +18,7 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Potree, PointCloudOctree, PotreeRenderer } from 'potree-core';
+import { escapeHtml } from '../utils/html';
 
 interface PotreeModel extends AnyModel {
   get(key: 'width'): string;
@@ -461,7 +462,7 @@ async function render({ model, el }: { model: PotreeModel; el: HTMLElement }): P
         border-radius:8px;padding:24px;">
         <div style="text-align:center">
           <div style="font-size:20px;margin-bottom:12px;">Failed to initialize Potree viewer</div>
-          <div style="font-size:12px;color:#666;margin-top:12px;">${error}</div>
+          <div style="font-size:12px;color:#666;margin-top:12px;">${escapeHtml(error)}</div>
         </div>
       </div>
     `;

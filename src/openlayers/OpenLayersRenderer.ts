@@ -44,6 +44,7 @@ import { click, pointerMove } from 'ol/events/condition';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
+import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel, JsCall } from '../types/anywidget';
 
 import 'ol/ol.css';
@@ -502,20 +503,21 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
           if (popup) {
             content = popup;
             for (const [key, value] of Object.entries(props)) {
-              content = content.replace(`{${key}}`, String(value));
+              // Function replacer: a string replacement would expand `$&` etc.
+              content = content.replace(`{${key}}`, () => escapeHtml(value));
             }
           } else if (popupProperties) {
             content = '<table style="border-collapse:collapse;">';
             for (const key of popupProperties) {
               if (props[key] !== undefined) {
-                content += `<tr><td style="padding:2px 8px;font-weight:bold;">${key}</td><td style="padding:2px 8px;">${props[key]}</td></tr>`;
+                content += `<tr><td style="padding:2px 8px;font-weight:bold;">${escapeHtml(key)}</td><td style="padding:2px 8px;">${escapeHtml(props[key])}</td></tr>`;
               }
             }
             content += '</table>';
           } else {
             content = '<table style="border-collapse:collapse;">';
             for (const [key, value] of Object.entries(props)) {
-              content += `<tr><td style="padding:2px 8px;font-weight:bold;">${key}</td><td style="padding:2px 8px;">${value}</td></tr>`;
+              content += `<tr><td style="padding:2px 8px;font-weight:bold;">${escapeHtml(key)}</td><td style="padding:2px 8px;">${escapeHtml(value)}</td></tr>`;
             }
             content += '</table>';
           }
