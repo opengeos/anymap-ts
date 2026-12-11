@@ -5,17 +5,34 @@
  * Mapbox GL JS reads a property of the same name, so with both on one page every
  * Mapbox tile fails with "Cannot read properties of undefined (reading 'omit')".
  * A notebook can hold both, and mapbox.js itself bundles MapLibre through
- * maplibre-gl-components. Every bundle that carries MapLibre needs this step.
+ * maplibre-gl-components. Every bundle (or code-split directory) that carries
+ * MapLibre needs this step.
  *
- * Usage: node scripts/isolateMaplibreRegistry.mjs <bundle.js>...
+ * Usage: node scripts/isolateMaplibreRegistry.mjs <bundle.js|dir>...
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-for (const file of process.argv.slice(2)) {
-  const source = readFileSync(file, 'utf8');
-  if (!source.includes('_classRegistryKey')) {
-    console.warn(`${file}: no _classRegistryKey found; has MapLibre renamed it?`);
-    continue;
+function collectJsFiles(target) {
+  const stat = statSync(target);
+  if (stat.isDirectory()) {
+    return readdirSync(target)
+      .filter((name) => name.endsWith('.js'))
+      .map((name) => join(target, name));
   }
-  writeFileSync(file, source.replaceAll('_classRegistryKey', '_anymapMaplibreRegistryKey'));
+  return [target];
+}
+
+for (const target of process.argv.slice(2)) {
+  const files = collectJsFiles(target);
+  let patched = 0;
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    if (!source.includes('_classRegistryKey')) continue;
+    writeFileSync(file, source.replaceAll('_classRegistryKey', '_anymapMaplibreRegistryKey'));
+    patched += 1;
+  }
+  if (patched === 0) {
+    console.warn(`${target}: no _classRegistryKey found; has MapLibre renamed it?`);
+  }
 }

@@ -6,38 +6,13 @@
 import type mapboxgl from 'mapbox-gl';
 import type { Map as MapboxMap, Marker, Popup } from 'mapbox-gl';
 import { loadMapboxGl, type MapboxGl } from './mapboxGlLoader';
-import MapboxDraw from '@mapbox/mapbox-gl-draw';
-import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css';
-import { MapboxOverlay } from '@deck.gl/mapbox';
-import {
-  ArcLayer,
-  PointCloudLayer,
-  ScatterplotLayer,
-  PathLayer,
-  PolygonLayer,
-  IconLayer,
-  TextLayer,
-  GeoJsonLayer,
-  LineLayer,
-  BitmapLayer,
-  ColumnLayer,
-  GridCellLayer,
-  SolidPolygonLayer,
-} from '@deck.gl/layers';
-import {
-  HexagonLayer,
-  HeatmapLayer,
-  GridLayer,
-  ContourLayer,
-  ScreenGridLayer,
-} from '@deck.gl/aggregation-layers';
-import { TripsLayer } from '@deck.gl/geo-layers';
+import type MapboxDraw from '@mapbox/mapbox-gl-draw';
+import type { MapboxOverlay } from '@deck.gl/mapbox';
 import along from '@turf/along';
 import length from '@turf/length';
 import { lineString } from '@turf/helpers';
-import { COGLayer, type COGSource } from '../core/cogLayer';
-import { cogDecoderPool } from '../core/cogDecoderPool';
-import { ZarrLayer } from '@carbonplan/zarr-layer';
+import type { COGSource } from '../core/cogLayer';
+import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
 import { escapeHtml } from '../utils/html';
@@ -50,23 +25,20 @@ import type {
   SourceConfig,
 } from '../types/mapbox';
 import type { Feature, FeatureCollection } from 'geojson';
-import { LidarControl } from 'maplibre-gl-lidar';
+import type { LidarControl } from 'maplibre-gl-lidar';
 import type { LidarControlOptions, LidarColorScheme } from '../types/lidar';
-import {
+import type {
   PMTilesLayerControl,
   CogLayerControl,
   ZarrLayerControl,
   AddVectorControl,
-  addControlGrid,
   Colorbar,
   SearchControl,
   MeasureControl,
   PrintControl,
+  ControlGrid,
 } from 'maplibre-gl-components';
-import type { ControlGrid } from 'maplibre-gl-components';
-import 'maplibre-gl-components/style.css';
 import { PMTiles } from 'pmtiles';
-import { geojson as flatgeobuf } from 'flatgeobuf';
 
 /**
  * Mapbox GL JS map renderer.
@@ -82,6 +54,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
   // Deck.gl overlay for COG layers
   protected deckOverlay: MapboxOverlay | null = null;
+  private deckOverlayInitPromise: Promise<void> | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
 
   // Sentinel layer ID used as ordering anchor for deck.gl layers in interleaved mode.
@@ -1161,8 +1134,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleAddDrawControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddDrawControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { default: MapboxDraw } = await import('@mapbox/mapbox-gl-draw');
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
 
     if (this.mapboxDraw) {
@@ -1521,36 +1496,45 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // -------------------------------------------------------------------------
 
   /**
-   * Initialize deck.gl overlay if not already created.
+   * Initialize deck.gl overlay if not already created (lazy-loading @deck.gl/mapbox).
    */
-  private initializeDeckOverlay(): void {
+  private async initializeDeckOverlay(): Promise<void> {
     if (this.deckOverlay || !this.map) return;
+    if (!this.deckOverlayInitPromise) {
+      this.deckOverlayInitPromise = import('@deck.gl/mapbox')
+        .then(({ MapboxOverlay }) => {
+          if (this.destroyed || !this.map || this.deckOverlay) return;
+          this.deckOverlay = new MapboxOverlay({
+            interleaved: true,
+            layers: [],
+          });
+          this.map.addControl(this.deckOverlay as unknown as mapboxgl.IControl);
 
-    this.deckOverlay = new MapboxOverlay({
-      interleaved: true,
-      layers: [],
-    });
-    this.map.addControl(this.deckOverlay as unknown as mapboxgl.IControl);
-
-    // Add an invisible sentinel layer as an ordering anchor.
-    if (!this.map.getLayer(MapboxRenderer.DECK_SENTINEL_ID)) {
-      const sentinelSourceId = `${MapboxRenderer.DECK_SENTINEL_ID}-source`;
-      if (!this.map.getSource(sentinelSourceId)) {
-        this.map.addSource(sentinelSourceId, {
-          type: 'geojson',
-          data: { type: 'FeatureCollection', features: [] },
+          // Add an invisible sentinel layer as an ordering anchor.
+          if (!this.map.getLayer(MapboxRenderer.DECK_SENTINEL_ID)) {
+            const sentinelSourceId = `${MapboxRenderer.DECK_SENTINEL_ID}-source`;
+            if (!this.map.getSource(sentinelSourceId)) {
+              this.map.addSource(sentinelSourceId, {
+                type: 'geojson',
+                data: { type: 'FeatureCollection', features: [] },
+              });
+            }
+            const insertBefore = this.userOverlayLayerIds.find(
+              (id) => this.map?.getLayer(id)
+            );
+            this.map.addLayer({
+              id: MapboxRenderer.DECK_SENTINEL_ID,
+              type: 'fill',
+              source: sentinelSourceId,
+              paint: { 'fill-opacity': 0 },
+            } as mapboxgl.AnyLayer, insertBefore);
+          }
+        })
+        .finally(() => {
+          this.deckOverlayInitPromise = null;
         });
-      }
-      const insertBefore = this.userOverlayLayerIds.find(
-        (id) => this.map?.getLayer(id)
-      );
-      this.map.addLayer({
-        id: MapboxRenderer.DECK_SENTINEL_ID,
-        type: 'fill',
-        source: sentinelSourceId,
-        paint: { 'fill-opacity': 0 },
-      } as mapboxgl.AnyLayer, insertBefore);
     }
+    await this.deckOverlayInitPromise;
   }
 
   /**
@@ -1575,11 +1559,15 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.deckOverlay.setProps({ layers });
   }
 
-  private handleAddCOGLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddCOGLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
-    // Initialize deck.gl overlay if needed
-    this.initializeDeckOverlay();
+    const [, { COGLayer }, { cogDecoderPool }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('../core/cogLayer'),
+      import('../core/cogDecoderPool'),
+    ]);
+    if (this.destroyed || !this.map) return;
 
     const id = kwargs.id as string || `cog-${Date.now()}`;
     const geotiff = kwargs.geotiff as string;
@@ -1620,8 +1608,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Zarr layer handlers
   // -------------------------------------------------------------------------
 
-  private handleAddZarrLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddZarrLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { ZarrLayer } = await import('@carbonplan/zarr-layer');
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `zarr-${Date.now()}`;
     const source = kwargs.source as string;
     const variable = kwargs.variable as string;
@@ -1667,10 +1657,14 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Arc layer handlers (deck.gl)
   // -------------------------------------------------------------------------
 
-  private handleAddArcLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddArcLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
-    this.initializeDeckOverlay();
+    const [, { ArcLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
 
     const id = (kwargs.id as string) || `arc-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
@@ -1711,10 +1705,14 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // PointCloud layer handlers (deck.gl)
   // -------------------------------------------------------------------------
 
-  private handleAddPointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddPointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
-    this.initializeDeckOverlay();
+    const [, { PointCloudLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
 
     const id = (kwargs.id as string) || `pointcloud-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
@@ -1766,9 +1764,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     return fallbackFn || ((d: any) => d[defaultProp]);
   }
 
-  private handleAddScatterplotLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddScatterplotLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { ScatterplotLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `scatterplot-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new ScatterplotLayer({
@@ -1795,9 +1797,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddPathLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddPathLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { PathLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `path-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new PathLayer({
@@ -1815,9 +1821,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { PolygonLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `polygon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new PolygonLayer({
@@ -1840,9 +1850,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddHexagonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddHexagonLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { HexagonLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/aggregation-layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `hexagon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layerProps: Record<string, unknown> = {
@@ -1865,9 +1879,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddHeatmapLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddHeatmapLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { HeatmapLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/aggregation-layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `heatmap-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layerProps: Record<string, unknown> = {
@@ -1890,9 +1908,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddGridLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddGridLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { GridLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/aggregation-layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `grid-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layerProps: Record<string, unknown> = {
@@ -1915,9 +1937,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddIconLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddIconLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { IconLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `icon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new IconLayer({
@@ -1940,9 +1966,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddTextLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddTextLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { TextLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `text-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new TextLayer({
@@ -1966,9 +1996,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddGeoJsonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddGeoJsonLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { GeoJsonLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `geojson-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown;
     const layer = new GeoJsonLayer({
@@ -1992,9 +2026,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddContourLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddContourLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { ContourLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/aggregation-layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `contour-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layerProps: Record<string, unknown> = {
@@ -2016,9 +2054,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddScreenGridLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddScreenGridLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { ScreenGridLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/aggregation-layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `screengrid-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layerProps: Record<string, unknown> = {
@@ -2040,9 +2082,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddTripsLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddTripsLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { TripsLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/geo-layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `trips-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new TripsLayer({
@@ -2064,9 +2110,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddLineLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddLineLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { LineLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `line-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new LineLayer({
@@ -2084,9 +2134,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddDeckGLLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAddDeckGLLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     const layerType = kwargs.layerType as string;
-    const handlerMap: Record<string, (a: unknown[], k: Record<string, unknown>) => void> = {
+    const handlerMap: Record<string, (a: unknown[], k: Record<string, unknown>) => void | Promise<void>> = {
       ScatterplotLayer: this.handleAddScatterplotLayer.bind(this),
       ArcLayer: this.handleAddArcLayer.bind(this),
       PathLayer: this.handleAddPathLayer.bind(this),
@@ -2108,7 +2158,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       SolidPolygonLayer: this.handleAddSolidPolygonLayer.bind(this),
     };
     const handler = handlerMap[layerType];
-    if (handler) handler(args, kwargs);
+    if (handler) return handler(args, kwargs);
   }
 
   private handleRemoveDeckLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -2130,9 +2180,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleAddBitmapLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddBitmapLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { BitmapLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `bitmap-${++this.fallbackIdCounter}`;
     const layer = new BitmapLayer({
       id,
@@ -2149,9 +2203,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddColumnLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddColumnLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { ColumnLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `column-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new ColumnLayer({
@@ -2180,9 +2238,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddGridCellLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddGridCellLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { GridCellLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `gridcell-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new GridCellLayer({
@@ -2206,9 +2268,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleAddSolidPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddSolidPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
+    const [, { SolidPolygonLayer }] = await Promise.all([
+      this.initializeDeckOverlay(),
+      import('@deck.gl/layers'),
+    ]);
+    if (this.destroyed || !this.map) return;
     const id = (kwargs.id as string) || `solidpolygon-${++this.fallbackIdCounter}`;
     const data = kwargs.data as unknown[];
     const layer = new SolidPolygonLayer({
@@ -2514,13 +2580,16 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // LiDAR layer handlers (maplibre-gl-lidar)
   // -------------------------------------------------------------------------
 
-  private handleAddLidarControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddLidarControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
     if (this.lidarControl) {
       console.warn('LiDAR control already exists');
       return;
     }
+
+    const { LidarControl } = await import('maplibre-gl-lidar');
+    if (this.destroyed || !this.map || this.lidarControl) return;
 
     const options = {
       position: (kwargs.position as string) || 'top-right',
@@ -2563,7 +2632,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     });
   }
 
-  private handleAddLidarLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddLidarLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
     const source = kwargs.source as string;
@@ -2576,35 +2645,39 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
 
     if (!this.lidarControl) {
-      this.lidarControl = new LidarControl({
-        collapsed: true,
-        position: 'top-right',
-        pointSize: (kwargs.pointSize as number) || 2,
-        opacity: (kwargs.opacity as number | null | undefined) ?? 1.0,
-        colorScheme: (kwargs.colorScheme as string) || 'elevation',
-        usePercentile: kwargs.usePercentile !== false,
-        pointBudget: (kwargs.pointBudget as number) || 1000000,
-        pickable: kwargs.pickable !== false,
-        autoZoom: kwargs.autoZoom !== false,
-      } as LidarControlOptions);
+      const { LidarControl } = await import('maplibre-gl-lidar');
+      if (this.destroyed || !this.map) return;
+      if (!this.lidarControl) {
+        this.lidarControl = new LidarControl({
+          collapsed: true,
+          position: 'top-right',
+          pointSize: (kwargs.pointSize as number) || 2,
+          opacity: (kwargs.opacity as number | null | undefined) ?? 1.0,
+          colorScheme: (kwargs.colorScheme as string) || 'elevation',
+          usePercentile: kwargs.usePercentile !== false,
+          pointBudget: (kwargs.pointBudget as number) || 1000000,
+          pickable: kwargs.pickable !== false,
+          autoZoom: kwargs.autoZoom !== false,
+        } as LidarControlOptions);
 
-      this.map.addControl(this.lidarControl as unknown as mapboxgl.IControl, 'top-right');
+        this.map.addControl(this.lidarControl as unknown as mapboxgl.IControl, 'top-right');
 
-      this.lidarControl.on('load', (event) => {
-        const info = event.pointCloud as { id: string; name: string; pointCount: number; source?: string } | undefined;
-        if (info && 'name' in info) {
-          this.lidarLayers.set(info.id, info.source || '');
-          this.sendEvent('lidar:load', { id: info.id, name: info.name, pointCount: info.pointCount });
-        }
-      });
+        this.lidarControl.on('load', (event) => {
+          const info = event.pointCloud as { id: string; name: string; pointCount: number; source?: string } | undefined;
+          if (info && 'name' in info) {
+            this.lidarLayers.set(info.id, info.source || '');
+            this.sendEvent('lidar:load', { id: info.id, name: info.name, pointCount: info.pointCount });
+          }
+        });
 
-      this.lidarControl.on('unload', (event) => {
-        const pointCloud = event.pointCloud as { id: string } | undefined;
-        if (pointCloud) {
-          this.lidarLayers.delete(pointCloud.id);
-          this.sendEvent('lidar:unload', { id: pointCloud.id });
-        }
-      });
+        this.lidarControl.on('unload', (event) => {
+          const pointCloud = event.pointCloud as { id: string } | undefined;
+          if (pointCloud) {
+            this.lidarLayers.delete(pointCloud.id);
+            this.sendEvent('lidar:unload', { id: pointCloud.id });
+          }
+        });
+      }
     }
 
     if (kwargs.colorScheme) {
@@ -3185,40 +3258,58 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleAddPMTilesControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  /**
+   * Lazy-load maplibre-gl-components together with MapLibre's inlined worker.
+   */
+  private async loadMaplibreComponents(): Promise<typeof import('maplibre-gl-components')> {
+    await import('../core/maplibreWorker');
+    return import('maplibre-gl-components');
+  }
+
+  private async handleAddPMTilesControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { PMTilesLayerControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
     this.pmtilesLayerControl = new PMTilesLayerControl({ collapsed: kwargs.collapsed !== false } as any);
     this.map.addControl(this.pmtilesLayerControl as unknown as mapboxgl.IControl, position);
     this.controlsMap.set('pmtiles-control', this.pmtilesLayerControl as unknown as mapboxgl.IControl);
   }
 
-  private handleAddCogControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddCogControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { CogLayerControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
     this.cogLayerUiControl = new CogLayerControl({ collapsed: kwargs.collapsed !== false } as any);
     this.map.addControl(this.cogLayerUiControl as unknown as mapboxgl.IControl, position);
     this.controlsMap.set('cog-control', this.cogLayerUiControl as unknown as mapboxgl.IControl);
   }
 
-  private handleAddZarrControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddZarrControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { ZarrLayerControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
     this.zarrLayerUiControl = new ZarrLayerControl({ collapsed: kwargs.collapsed !== false } as any);
     this.map.addControl(this.zarrLayerUiControl as unknown as mapboxgl.IControl, position);
     this.controlsMap.set('zarr-control', this.zarrLayerUiControl as unknown as mapboxgl.IControl);
   }
 
-  private handleAddVectorControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddVectorControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { AddVectorControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
     this.addVectorControl = new AddVectorControl({ collapsed: kwargs.collapsed !== false } as any);
     this.map.addControl(this.addVectorControl as unknown as mapboxgl.IControl, position);
     this.controlsMap.set('vector-control', this.addVectorControl as unknown as mapboxgl.IControl);
   }
 
-  private handleAddControlGrid(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddControlGrid(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { addControlGrid } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as string) || 'top-right';
     this.controlGrid = addControlGrid(this.map as any, { position } as any);
     this.controlsMap.set('control-grid', this.controlGrid as unknown as mapboxgl.IControl);
@@ -3893,8 +3984,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Colorbar, Search, Measure, Print
   // -------------------------------------------------------------------------
 
-  private handleAddColorbar(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddColorbar(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { Colorbar } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const colorbarId = (kwargs.colorbarId as string) || `colorbar-${Date.now()}`;
     const position = (kwargs.position as ControlPosition) || 'bottom-right';
     const colorbar = new Colorbar({
@@ -3931,8 +4024,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     if (colorbar?.update) colorbar.update(kwargs as any);
   }
 
-  private handleAddSearchControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddSearchControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { SearchControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-left';
     if (this.searchControl) {
       this.map.removeControl(this.searchControl as unknown as mapboxgl.IControl);
@@ -3951,8 +4046,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleAddMeasureControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddMeasureControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { MeasureControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
     if (this.measureControl) {
       this.map.removeControl(this.measureControl as unknown as mapboxgl.IControl);
@@ -3971,8 +4068,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleAddPrintControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddPrintControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+    const { PrintControl } = await this.loadMaplibreComponents();
+    if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
     if (this.printControl) {
       this.map.removeControl(this.printControl as unknown as mapboxgl.IControl);
@@ -4011,6 +4110,8 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       const response = await fetch(url);
       if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { geojson: flatgeobuf } = await import('flatgeobuf');
+      if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
       const features: Feature[] = [];
       for await (const f of flatgeobuf.deserialize(response.body as ReadableStream)) {
         if (!this.isAsyncLayerOpActive(layerId, opToken)) return;

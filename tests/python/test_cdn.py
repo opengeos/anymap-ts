@@ -25,14 +25,14 @@ from anymap_ts.base import MapWidget
 from anymap_ts.cdn import build_cdn_esm, extract_static_filename
 
 ALL_BACKENDS = [
-    (MapLibreMap, "maplibre.js", "maplibre.css"),
-    (DeckGLMap, "deckgl.js", "maplibre.css"),
-    (MapboxMap, "mapbox.js", "mapbox.css"),
-    (LeafletMap, "leaflet.js", "leaflet.css"),
-    (OpenLayersMap, "openlayers.js", "openlayers.css"),
-    (CesiumMap, "cesium.js", "cesium.css"),
-    (KeplerGLMap, "keplergl.js", None),
-    (PotreeViewer, "potree.js", None),
+    (MapLibreMap, "cdn/maplibre.js", "maplibre.css", "maplibre.js"),
+    (DeckGLMap, "cdn/deckgl.js", "maplibre.css", "deckgl.js"),
+    (MapboxMap, "cdn/mapbox.js", "mapbox.css", "mapbox.js"),
+    (LeafletMap, "leaflet.js", "leaflet.css", None),
+    (OpenLayersMap, "openlayers.js", "openlayers.css", None),
+    (CesiumMap, "cesium.js", "cesium.css", None),
+    (KeplerGLMap, "keplergl.js", None, None),
+    (PotreeViewer, "potree.js", None, None),
 ]
 
 
@@ -95,14 +95,21 @@ class TestCdnConfiguration:
 class TestCdnWidgetPayload:
     """Tests that CDN mode replaces multi-MB _esm/_css with a tiny loader."""
 
-    @pytest.mark.parametrize("map_cls,js_name,css_name", ALL_BACKENDS)
-    def test_use_cdn_produces_small_esm_and_empty_css(self, map_cls, js_name, css_name):
+    @pytest.mark.parametrize("map_cls,js_name,css_name,fallback_js", ALL_BACKENDS)
+    def test_use_cdn_produces_small_esm_and_empty_css(
+        self, map_cls, js_name, css_name, fallback_js
+    ):
         m = map_cls(use_cdn=True)
         assert m._use_cdn is True
         assert len(m._esm) < 2500
         assert m._css == ""
         assert js_name in m._esm
         assert DEFAULT_CDN_BASE_URL in m._esm
+        if fallback_js:
+            assert "_fallbackJsUrl" in m._esm
+            assert f"/{fallback_js}" in m._esm
+        else:
+            assert "_fallbackJsUrl" not in m._esm
         if css_name:
             assert css_name in m._esm
         else:

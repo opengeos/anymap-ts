@@ -57,8 +57,12 @@ class TestRenderer extends BaseMapRenderer<Record<string, unknown>> {
     return this.createMapContainer();
   }
 
-  public testRegisterMethod(name: string, handler: (args: unknown[], kwargs: Record<string, unknown>) => void) {
+  public testRegisterMethod(name: string, handler: (args: unknown[], kwargs: Record<string, unknown>) => void | Promise<void>) {
     this.registerMethod(name, handler);
+  }
+
+  public testFlushCallQueue() {
+    return this.flushCallQueue();
   }
 
   public testExecuteMethod(method: string, args: unknown[], kwargs: Record<string, unknown>) {
@@ -336,6 +340,82 @@ describe('BaseMapRenderer', () => {
 
     it('getModel returns the model', () => {
       expect(renderer.getModel()).toBe(model);
+    });
+  });
+
+  describe('async method call serialization', () => {
+    it('serializes subsequent sync and async calls behind an in-flight async handler', async () => {
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+
+      renderer.testRegisterMethod('addPlugin', async () => {
+        order.push('addPlugin:start');
+        await firstGate;
+        order.push('addPlugin:end');
+      });
+      renderer.testRegisterMethod('updatePlugin', () => {
+        order.push('updatePlugin');
+      });
+      renderer.testRegisterMethod('removePlugin', async () => {
+        order.push('removePlugin:start');
+        await Promise.resolve();
+        order.push('removePlugin:end');
+      });
+
+      renderer.testExecuteMethod('addPlugin', [], {});
+      renderer.testExecuteMethod('updatePlugin', [], {});
+      renderer.testExecuteMethod('removePlugin', [], {});
+
+      // While addPlugin is pending, updatePlugin and removePlugin must wait
+      expect(order).toEqual(['addPlugin:start']);
+
+      releaseFirst();
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual([
+        'addPlugin:start',
+        'addPlugin:end',
+        'updatePlugin',
+        'removePlugin:start',
+        'removePlugin:end',
+      ]);
+    });
+
+    it('continues processing subsequent calls after an async handler rejects', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const order: string[] = [];
+
+      renderer.testRegisterMethod('failing', async () => {
+        order.push('failing');
+        throw new Error('chunk load failed');
+      });
+      renderer.testRegisterMethod('after', () => {
+        order.push('after');
+      });
+
+      renderer.testExecuteMethod('failing', [], {});
+      renderer.testExecuteMethod('after', [], {});
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual(['failing', 'after']);
+      expect(consoleSpy).toHaveBeenCalledWith(
+        'Error executing method failing:',
+        expect.any(Error),
+      );
+      consoleSpy.mockRestore();
+    });
+
+    it('keeps synchronous handlers synchronous when the queue is idle', () => {
+      const order: string[] = [];
+      renderer.testRegisterMethod('syncMethod', () => {
+        order.push('sync');
+      });
+
+      renderer.testExecuteMethod('syncMethod', [], {});
+      expect(order).toEqual(['sync']);
     });
   });
 });

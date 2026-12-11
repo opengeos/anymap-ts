@@ -8,7 +8,10 @@ import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
 /**
  * Method handler function type.
  */
-export type MethodHandler = (args: unknown[], kwargs: Record<string, unknown>) => void;
+export type MethodHandler = (
+  args: unknown[],
+  kwargs: Record<string, unknown>,
+) => void | Promise<void>;
 
 /**
  * Abstract base class for map renderers.
@@ -28,6 +31,8 @@ export abstract class BaseMapRenderer<TMap> {
   protected methodHandlers: Map<string, MethodHandler> = new Map();
   protected modelListeners: Array<() => void> = [];
   protected replayRequested: boolean = false;
+  /** Tail of the serialized async handler chain, or null when idle. */
+  private callChain: Promise<void> | null = null;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     this.model = model;
@@ -184,17 +189,66 @@ export abstract class BaseMapRenderer<TMap> {
 
   /**
    * Execute a method by name.
+   *
+   * Synchronous handlers run immediately when no async call is in flight.
+   * When a handler returns a Promise (for example while dynamically importing
+   * an optional plugin chunk), subsequent calls are chained onto it in strict
+   * FIFO order so mutations never race ahead of a pending creation call.
    */
   protected executeMethod(method: string, args: unknown[], kwargs: Record<string, unknown>): void {
     const handler = this.methodHandlers.get(method);
-    if (handler) {
+    if (!handler) {
+      console.warn(`Unknown method: ${method}`);
+      return;
+    }
+
+    const invoke = (): void | Promise<void> => {
       try {
-        handler(args, kwargs);
+        return handler(args, kwargs);
       } catch (error) {
         console.error(`Error executing method ${method}:`, error);
+        return undefined;
       }
-    } else {
-      console.warn(`Unknown method: ${method}`);
+    };
+
+    if (this.callChain === null) {
+      const result = invoke();
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        let chain!: Promise<void>;
+        chain = Promise.resolve(result)
+          .catch((error) => {
+            console.error(`Error executing method ${method}:`, error);
+          })
+          .finally(() => {
+            if (this.callChain === chain) {
+              this.callChain = null;
+            }
+          });
+        this.callChain = chain;
+      }
+      return;
+    }
+
+    let chain!: Promise<void>;
+    chain = this.callChain
+      .then(() => invoke())
+      .catch((error) => {
+        console.error(`Error executing method ${method}:`, error);
+      })
+      .finally(() => {
+        if (this.callChain === chain) {
+          this.callChain = null;
+        }
+      });
+    this.callChain = chain;
+  }
+
+  /**
+   * Wait until all queued async method handlers have settled.
+   */
+  protected async flushCallQueue(): Promise<void> {
+    while (this.callChain !== null) {
+      await this.callChain;
     }
   }
 

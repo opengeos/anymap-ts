@@ -2,11 +2,11 @@
  * Mapbox module entry point for anywidget.
  */
 
-// maplibre-gl-components bundles MapLibre, which needs its worker URL set.
-import '../core/maplibreWorker';
 import { MapboxRenderer } from './MapboxRenderer';
 import type { AnyModel } from '@anywidget/types';
 
+// Import Mapbox Draw CSS
+import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css';
 // Import LiDAR Control CSS
 import 'maplibre-gl-lidar/style.css';
 // Import maplibre-gl-components CSS (works with Mapbox too)

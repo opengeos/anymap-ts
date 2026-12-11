@@ -40,6 +40,11 @@ class DeckGLMap(MapLibreMap):
     # ESM module for frontend (uses DeckGL-enabled version)
     _esm = STATIC_DIR / "deckgl.js"
 
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        """Use the code-split DeckGL CDN entry with flat-bundle fallback."""
+        return ("cdn/deckgl.js", "maplibre.css", "deckgl.js")
+
     # DeckGL layer tracking
     _deck_layers = traitlets.Dict({}).tag(sync=True)
 

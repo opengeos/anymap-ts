@@ -12,6 +12,7 @@ yarn.lock
 anymap_ts/static/*.js
 anymap_ts/static/*.css
 anymap_ts/static/*.map
+anymap_ts/static/cdn/
 dist/
 docs/examples/
 

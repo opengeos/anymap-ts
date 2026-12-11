@@ -212,6 +212,11 @@ class MapLibreMap(MapWidget):
     _esm = STATIC_DIR / "maplibre.js"
     _css = STATIC_DIR / "maplibre.css"
 
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        """Use the code-split MapLibre CDN entry with flat-bundle fallback."""
+        return ("cdn/maplibre.js", "maplibre.css", "maplibre.js")
+
     # MapLibre-specific traits
     bearing = traitlets.Float(0.0).tag(sync=True)
     pitch = traitlets.Float(0.0).tag(sync=True)

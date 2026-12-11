@@ -22,6 +22,8 @@ import 'maplibre-gl-lidar/style.css';
 import 'maplibre-gl-geophoto/style.css';
 // Import GeoAgent Control CSS
 import 'maplibre-gl-geoagent/style.css';
+// Import maplibre-gl-components CSS
+import 'maplibre-gl-components/style.css';
 // Import custom anymap-ts styles (dark mode overrides, tooltip, controls)
 import '../styles/maplibre.css';
 
