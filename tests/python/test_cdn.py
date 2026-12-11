@@ -9,6 +9,7 @@ from anymap_ts import (
     DEFAULT_CDN_BASE_URL,
     CesiumMap,
     DeckGLMap,
+    GeoLibreMap,
     KeplerGLMap,
     LeafletMap,
     MapboxMap,
@@ -33,6 +34,7 @@ ALL_BACKENDS = [
     (CesiumMap, "cesium.js", "cesium.css", None),
     (KeplerGLMap, "keplergl.js", None, None),
     (PotreeViewer, "potree.js", None, None),
+    (GeoLibreMap, "geolibre.js", None, None),
 ]
 
 

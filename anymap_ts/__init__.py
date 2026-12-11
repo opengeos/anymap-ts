@@ -16,6 +16,7 @@ from anymap_ts.openlayers import OpenLayersMap
 from anymap_ts.cesium import CesiumMap
 from anymap_ts.keplergl import KeplerGLMap
 from anymap_ts.potree import PotreeViewer
+from anymap_ts.geolibre import GeoLibreMap
 
 # Default Map class is MapLibreMap
 Map = MapLibreMap
@@ -36,4 +37,5 @@ __all__ = [
     "CesiumMap",
     "KeplerGLMap",
     "PotreeViewer",
+    "GeoLibreMap",
 ]
