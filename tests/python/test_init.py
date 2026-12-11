@@ -11,6 +11,7 @@ from anymap_ts import (
     CesiumMap,
     KeplerGLMap,
     PotreeViewer,
+    GeoLibreMap,
 )
 
 
@@ -35,6 +36,7 @@ class TestPackageExports:
         assert "CesiumMap" in anymap_ts.__all__
         assert "KeplerGLMap" in anymap_ts.__all__
         assert "PotreeViewer" in anymap_ts.__all__
+        assert "GeoLibreMap" in anymap_ts.__all__
 
 
 class TestWidgetImports:
@@ -72,6 +74,10 @@ class TestWidgetImports:
         m = MapboxMap(access_token="test", controls={})
         assert isinstance(m, MapboxMap)
 
+    def test_geolibre_map(self):
+        m = GeoLibreMap()
+        assert isinstance(m, GeoLibreMap)
+
 
 class TestWidgetInheritance:
     """Tests that widget classes have proper inheritance."""
@@ -96,6 +102,7 @@ class TestWidgetInheritance:
             CesiumMap(),
             KeplerGLMap(),
             PotreeViewer(),
+            GeoLibreMap(),
         ]
         for w in widgets:
             assert hasattr(w, "call_js_method")

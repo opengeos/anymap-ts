@@ -18,6 +18,7 @@ This document provides essential information for AI coding agents working on the
 | Cesium | `CesiumMap` | 3D globe, terrain, 3D Tiles |
 | KeplerGL | `KeplerGLMap` | Data exploration UI |
 | Potree | `PotreeViewer` | LiDAR point cloud visualization |
+| GeoLibre | `GeoLibreMap` | Full GIS web app embedded via iframe postMessage bridge |
 
 ### Architecture
 
@@ -140,6 +141,7 @@ npm run build:openlayers
 npm run build:cesium
 npm run build:keplergl
 npm run build:potree
+npm run build:geolibre
 
 # Build all including examples
 npm run build:all
