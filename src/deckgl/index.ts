@@ -8,6 +8,7 @@ import '../core/maplibreWorker';
 import { addProtocol } from 'maplibre-gl';
 import { Protocol } from 'pmtiles';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import 'maplibre-gl-components/style.css';
 import { DeckGLRenderer } from './DeckGLRenderer';
 import type { RenderContext } from '../types/anywidget';
 
