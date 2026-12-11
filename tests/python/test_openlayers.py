@@ -135,6 +135,12 @@ class TestOpenLayersNavigation:
         calls = [c for c in m._js_calls if c["method"] == "flyTo"]
         assert len(calls) >= 1
 
+    def test_fly_to_without_zoom_keeps_current_zoom(self):
+        m = OpenLayersMap(controls={})
+        m.fly_to(-122.4, 37.8)
+        call = [c for c in m._js_calls if c["method"] == "flyTo"][-1]
+        assert "zoom" not in call["kwargs"]
+
     def test_fit_bounds(self):
         m = OpenLayersMap(controls={})
         m.fit_bounds([-122.5, 37.7, -122.3, 37.9])

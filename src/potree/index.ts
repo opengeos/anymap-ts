@@ -41,6 +41,13 @@ interface PotreeModel extends AnyModel {
   get(key: '_js_calls'): Array<{ id: number; method: string; args: unknown[]; kwargs: Record<string, unknown> }>;
 }
 
+/** Where a named point cloud is loaded from and how it should look. */
+interface PointCloudSource {
+  url: string;
+  material?: Record<string, unknown>;
+  visible?: boolean;
+}
+
 /**
  * Potree point cloud viewer widget using potree-core + Three.js.
  */
@@ -58,6 +65,8 @@ class PotreeWidget {
   private potreeRenderer: PotreeRenderer | null = null;
 
   private pointClouds: Map<string, PointCloudOctree> = new Map();
+  /** URL and latest config of each named cloud, set when its load starts. */
+  private pointCloudSources: Map<string, PointCloudSource> = new Map();
   private pointCloudList: PointCloudOctree[] = [];
   private lastProcessedCallId: number = 0;
   private animationId: number = 0;
@@ -232,6 +241,25 @@ class PotreeWidget {
   ): Promise<void> {
     if (!this.potree || !this.scene) return;
 
+    // Point clouds in the `point_clouds` trait are loaded on initialize, and
+    // the same clouds then arrive again as replayed `loadPointCloud` calls.
+    // A cloud already loaded (or loading) from the same URL is not fetched a
+    // second time; only its material and visibility are updated.
+    const current = this.pointCloudSources.get(name);
+    if (current && current.url === url) {
+      current.material = material;
+      current.visible = visible;
+      const existing = this.pointClouds.get(name);
+      if (existing) this.applyPointCloudConfig(existing, material, visible);
+      return;
+    }
+
+    // Same name, different URL: replace the old cloud cleanly.
+    if (current) this.removePointCloud(name);
+
+    const source: PointCloudSource = { url, material, visible };
+    this.pointCloudSources.set(name, source);
+
     try {
       // Split URL into baseUrl + filename for potree-core API
       const lastSlash = url.lastIndexOf('/');
@@ -240,30 +268,25 @@ class PotreeWidget {
 
       const pco = await this.potree.loadPointCloud(filename, baseUrl);
 
+      // Removed, replaced, or the viewer was destroyed while loading.
+      if (this.pointCloudSources.get(name) !== source || !this.scene) {
+        pco.dispose();
+        return;
+      }
+
       // Point clouds typically need rotation to align Y-up to Z-up
       pco.rotation.copy(new Euler(-Math.PI / 2, 0, 0));
 
       // Apply material settings
       pco.material.inputColorEncoding = 1;
       pco.material.outputColorEncoding = 1;
-
-      if (material) {
-        if (material.size !== undefined) pco.material.size = material.size as number;
-        if (material.pointSizeType) {
-          const types: Record<string, number> = { fixed: 0, attenuated: 1, adaptive: 2 };
-          pco.material.pointSizeType = types[material.pointSizeType as string] ?? 2;
-        }
-        if (material.shape) {
-          const shapes: Record<string, number> = { square: 0, circle: 1, paraboloid: 2 };
-          pco.material.shape = shapes[material.shape as string] ?? 1;
-        }
-      } else {
+      if (!source.material) {
         pco.material.size = this.model.get('point_size') || 1.0;
         pco.material.shape = 1; // circle
         pco.material.pointSizeType = 2; // adaptive
       }
-
-      pco.visible = visible !== false;
+      // Use the latest config, which may have changed while loading.
+      this.applyPointCloudConfig(pco, source.material, source.visible);
 
       this.scene.add(pco);
       this.pointClouds.set(name, pco);
@@ -272,7 +295,46 @@ class PotreeWidget {
       // Fit camera to show the point cloud
       this.fitToPointClouds();
     } catch (error) {
+      if (this.pointCloudSources.get(name) === source) {
+        this.pointCloudSources.delete(name);
+      }
       console.error('Error loading point cloud:', error);
+    }
+  }
+
+  /**
+   * Apply material options and visibility to a loaded point cloud.
+   */
+  private applyPointCloudConfig(
+    pco: PointCloudOctree,
+    material?: Record<string, unknown>,
+    visible?: boolean
+  ): void {
+    if (material) {
+      if (material.size !== undefined) pco.material.size = material.size as number;
+      if (material.pointSizeType) {
+        const types: Record<string, number> = { fixed: 0, attenuated: 1, adaptive: 2 };
+        pco.material.pointSizeType = types[material.pointSizeType as string] ?? 2;
+      }
+      if (material.shape) {
+        const shapes: Record<string, number> = { square: 0, circle: 1, paraboloid: 2 };
+        pco.material.shape = shapes[material.shape as string] ?? 1;
+      }
+    }
+    pco.visible = visible !== false;
+  }
+
+  /**
+   * Remove a point cloud (loaded or still loading) by name.
+   */
+  private removePointCloud(name: string): void {
+    this.pointCloudSources.delete(name);
+    const pco = this.pointClouds.get(name);
+    if (pco) {
+      this.scene?.remove(pco);
+      pco.dispose();
+      this.pointClouds.delete(name);
+      this.pointCloudList = Array.from(this.pointClouds.values());
     }
   }
 
@@ -309,14 +371,7 @@ class PotreeWidget {
   }
 
   private handleRemovePointCloud(_args: unknown[], kwargs: Record<string, unknown>): void {
-    const name = kwargs.name as string;
-    const pco = this.pointClouds.get(name);
-    if (pco && this.scene) {
-      this.scene.remove(pco);
-      pco.dispose();
-      this.pointClouds.delete(name);
-      this.pointCloudList = Array.from(this.pointClouds.values());
-    }
+    this.removePointCloud(kwargs.name as string);
   }
 
   private handleSetPointCloudVisibility(_args: unknown[], kwargs: Record<string, unknown>): void {
@@ -423,6 +478,7 @@ class PotreeWidget {
 
     this.pointClouds.forEach(pco => pco.dispose());
     this.pointClouds.clear();
+    this.pointCloudSources.clear();
     this.pointCloudList = [];
 
     this.potreeRenderer?.dispose();

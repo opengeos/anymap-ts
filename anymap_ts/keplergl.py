@@ -358,7 +358,7 @@ class KeplerGLMap(MapWidget):
         self.center = [lng, lat]
         if zoom is not None:
             self.zoom = zoom
-        self.call_js_method("flyTo", lng=lng, lat=lat, zoom=zoom or self.zoom)
+        self.call_js_method("flyTo", lng=lng, lat=lat, zoom=self.zoom)
 
     # -------------------------------------------------------------------------
     # HTML Export

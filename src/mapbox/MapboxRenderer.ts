@@ -543,11 +543,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const [lng, lat] = args as [number, number];
     const options: FlyToOptions = {
       center: [lng, lat],
-      zoom: kwargs.zoom as number | undefined,
-      bearing: kwargs.bearing as number | undefined,
-      pitch: kwargs.pitch as number | undefined,
-      duration: (kwargs.duration as number) || 2000,
+      duration: (kwargs.duration as number | null | undefined) ?? 2000,
     };
+    // A null zoom/bearing/pitch means "keep the current value"; passing null
+    // through would be coerced to 0 by the camera code.
+    if (kwargs.zoom != null) options.zoom = kwargs.zoom as number;
+    if (kwargs.bearing != null) options.bearing = kwargs.bearing as number;
+    if (kwargs.pitch != null) options.pitch = kwargs.pitch as number;
     this.map.flyTo(options);
   }
 
@@ -555,9 +557,9 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     if (!this.map) return;
     const [bounds] = args as [[number, number, number, number]];
     const options: FitBoundsOptions = {
-      padding: (kwargs.padding as number) || 50,
-      duration: (kwargs.duration as number) || 1000,
-      maxZoom: kwargs.maxZoom as number | undefined,
+      padding: (kwargs.padding as number | null | undefined) ?? 50,
+      duration: (kwargs.duration as number | null | undefined) ?? 1000,
+      maxZoom: (kwargs.maxZoom as number | null | undefined) ?? undefined,
     };
     this.map.fitBounds(
       [
@@ -2155,7 +2157,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       panelWidth: (kwargs.panelWidth as number) || 365,
       panelMaxHeight: (kwargs.panelMaxHeight as number) || 600,
       pointSize: (kwargs.pointSize as number) || 2,
-      opacity: (kwargs.opacity as number) || 1.0,
+      opacity: (kwargs.opacity as number | null | undefined) ?? 1.0,
       colorScheme: (kwargs.colorScheme as string) || 'elevation',
       usePercentile: kwargs.usePercentile !== false,
       pointBudget: (kwargs.pointBudget as number) || 1000000,
@@ -2206,7 +2208,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
         collapsed: true,
         position: 'top-right',
         pointSize: (kwargs.pointSize as number) || 2,
-        opacity: (kwargs.opacity as number) || 1.0,
+        opacity: (kwargs.opacity as number | null | undefined) ?? 1.0,
         colorScheme: (kwargs.colorScheme as string) || 'elevation',
         usePercentile: kwargs.usePercentile !== false,
         pointBudget: (kwargs.pointBudget as number) || 1000000,

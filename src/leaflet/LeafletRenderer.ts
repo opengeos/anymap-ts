@@ -217,23 +217,18 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
-    const zoom = kwargs.zoom as number | undefined;
-    const duration = (kwargs.duration as number) || 2000;
+    // A null or missing zoom keeps the current zoom.
+    const zoom = (kwargs.zoom as number | null | undefined) ?? this.map.getZoom();
+    const duration = (kwargs.duration as number | null | undefined) ?? 2000;
 
-    const options = { duration: duration / 1000 };
-
-    if (zoom !== undefined) {
-      this.map.flyTo([lat, lng], zoom, options);
-    } else {
-      this.map.flyTo([lat, lng], this.map.getZoom(), options);
-    }
+    this.map.flyTo([lat, lng], zoom, { duration: duration / 1000 });
   }
 
   private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [bounds] = args as [[number, number, number, number]];
-    const padding = (kwargs.padding as number) || 50;
-    const duration = (kwargs.duration as number) || 1000;
+    const padding = (kwargs.padding as number | null | undefined) ?? 50;
+    const duration = (kwargs.duration as number | null | undefined) ?? 1000;
 
     const leafletBounds = L.latLngBounds(
       [bounds[1], bounds[0]],
@@ -891,7 +886,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const blur = (kwargs.blur as number) || 15;
     const maxZoom = (kwargs.maxZoom as number) || 18;
     const max = (kwargs.max as number) || 1.0;
-    const minOpacity = (kwargs.minOpacity as number) || 0.05;
+    const minOpacity = (kwargs.minOpacity as number | null | undefined) ?? 0.05;
     const gradient = kwargs.gradient as Record<string, string> | undefined;
 
     // leaflet.heat expects [lat, lng, intensity] arrays

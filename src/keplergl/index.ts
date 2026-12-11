@@ -45,7 +45,7 @@ function createWidgetContent(model: KeplerGLModel): HTMLElement {
   `;
 
   const center = model.get('center') || [-122.4, 37.8];
-  const zoom = model.get('zoom') || 10;
+  const zoom = model.get('zoom') ?? 10;
   const datasets = model.get('datasets') || {};
   const readOnly = model.get('read_only') || false;
 

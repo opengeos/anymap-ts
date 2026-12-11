@@ -176,15 +176,15 @@
 
                 case 'flyTo': {
                     const [lng, lat] = args;
-                    const height = kwargs.height || zoomToHeight(kwargs.zoom || 10);
+                    const height = kwargs.height ?? zoomToHeight(kwargs.zoom ?? 10);
                     viewer.camera.flyTo({
                         destination: Cesium.Cartesian3.fromDegrees(lng, lat, height),
                         orientation: {
-                            heading: Cesium.Math.toRadians(kwargs.heading || 0),
-                            pitch: Cesium.Math.toRadians(kwargs.pitch || -90),
-                            roll: Cesium.Math.toRadians(kwargs.roll || 0)
+                            heading: Cesium.Math.toRadians(kwargs.heading ?? 0),
+                            pitch: Cesium.Math.toRadians(kwargs.pitch ?? -90),
+                            roll: Cesium.Math.toRadians(kwargs.roll ?? 0)
                         },
-                        duration: kwargs.duration || 2
+                        duration: kwargs.duration ?? 2
                     });
                     break;
                 }

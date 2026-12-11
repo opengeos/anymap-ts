@@ -48,6 +48,8 @@ class CesiumWidget {
   private tilesets: Map<string, any> = new Map();
   private dataSources: Map<string, any> = new Map();
   private lastProcessedCallId: number = 0;
+  private readonly onJsCallsChange = (): void => this.processJsCalls();
+  private readonly onCenterChangeListener = (): void => this.onCenterChange();
 
   constructor(model: CesiumModel, el: HTMLElement) {
     this.model = model;
@@ -57,7 +59,7 @@ class CesiumWidget {
   async initialize(): Promise<void> {
     const accessToken = this.model.get('access_token') || '';
     const center = this.model.get('center') || [0, 0];
-    const zoom = this.model.get('zoom') || 2;
+    const zoom = this.model.get('zoom') ?? 2;
 
     // Set access token
     if (accessToken) {
@@ -112,8 +114,8 @@ class CesiumWidget {
     this.processJsCalls();
 
     // Listen for model changes
-    this.model.on('change:_js_calls', () => this.processJsCalls());
-    this.model.on('change:center', () => this.onCenterChange());
+    this.model.on('change:_js_calls', this.onJsCallsChange);
+    this.model.on('change:center', this.onCenterChangeListener);
   }
 
   private processJsCalls(): void {
@@ -181,17 +183,18 @@ class CesiumWidget {
 
     const lng = args[0] as number;
     const lat = args[1] as number;
-    const height = kwargs.height as number || zoomToHeight(kwargs.zoom as number || 10);
-    const heading = kwargs.heading as number || 0;
-    const pitch = kwargs.pitch as number || -90;
-    const duration = kwargs.duration as number ?? 2;
+    const height = (kwargs.height as number | null | undefined) ?? zoomToHeight((kwargs.zoom as number | null | undefined) ?? 10);
+    const heading = (kwargs.heading as number | null | undefined) ?? 0;
+    const pitch = (kwargs.pitch as number | null | undefined) ?? -90;
+    const roll = (kwargs.roll as number | null | undefined) ?? 0;
+    const duration = (kwargs.duration as number | null | undefined) ?? 2;
 
     this.viewer.camera.flyTo({
       destination: Cartesian3.fromDegrees(lng, lat, height),
       orientation: {
         heading: CesiumMath.toRadians(heading),
         pitch: CesiumMath.toRadians(pitch),
-        roll: 0,
+        roll: CesiumMath.toRadians(roll),
       },
       duration: duration,
     });
@@ -229,6 +232,8 @@ class CesiumWidget {
   }
 
   destroy(): void {
+    this.model.off('change:_js_calls', this.onJsCallsChange);
+    this.model.off('change:center', this.onCenterChangeListener);
     if (this.viewer) {
       this.viewer.destroy();
       this.viewer = null;
@@ -242,14 +247,14 @@ class CesiumWidget {
   }
 }
 
-let widget: CesiumWidget | null = null;
-
 /**
  * anywidget render function.
+ *
+ * Each call keeps its own widget, so displaying the same model in several
+ * cells and closing one of them only destroys that view's viewer.
  */
 async function render({ model, el }: { model: CesiumModel; el: HTMLElement }): Promise<() => void> {
-  // Create widget
-  widget = new CesiumWidget(model as CesiumModel, el);
+  let widget: CesiumWidget | null = new CesiumWidget(model as CesiumModel, el);
 
   // Initialize
   try {

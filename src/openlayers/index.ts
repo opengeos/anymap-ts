@@ -7,10 +7,14 @@ import '../styles/openlayers.css';
 import { OpenLayersRenderer } from './OpenLayersRenderer';
 import type { MapWidgetModel, RenderContext } from '../types/anywidget';
 
-let renderer: OpenLayersRenderer | null = null;
-
+/**
+ * anywidget render function.
+ *
+ * Each call keeps its own renderer, so displaying the same model in several
+ * cells and closing one of them only destroys that view's map.
+ */
 export function render({ model, el }: RenderContext): () => void {
-  renderer = new OpenLayersRenderer(model, el);
+  let renderer: OpenLayersRenderer | null = new OpenLayersRenderer(model, el);
 
   // Initialize the map
   renderer.initialize().catch((error) => {

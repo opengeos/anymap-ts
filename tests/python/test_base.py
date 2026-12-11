@@ -122,7 +122,20 @@ class TestFlyTo:
         assert call["method"] == "flyTo"
         assert call["args"] == [-122.4, 37.8]
         assert call["kwargs"]["duration"] == 2000
-        assert call["kwargs"]["zoom"] is None
+
+    def test_fly_to_without_zoom_sends_no_zoom(self):
+        w = _TestWidget()
+        w.fly_to(-122.4, 37.8)
+        call = w._js_calls[0]
+        # A null zoom makes MapLibre/Mapbox zoom to 0 and breaks Leaflet,
+        # so an omitted zoom must not be sent at all.
+        assert "zoom" not in call["kwargs"]
+
+    def test_fly_to_with_zero_zoom(self):
+        w = _TestWidget()
+        w.fly_to(-122.4, 37.8, zoom=0)
+        call = w._js_calls[0]
+        assert call["kwargs"]["zoom"] == 0
 
     def test_fly_to_with_zoom(self):
         w = _TestWidget()

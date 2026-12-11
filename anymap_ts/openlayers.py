@@ -884,12 +884,14 @@ class OpenLayersMap(MapWidget):
         Args:
             lng: Target longitude.
             lat: Target latitude.
-            zoom: Target zoom level (optional).
+            zoom: Target zoom level (optional). When omitted, the current
+                zoom is kept.
             duration: Animation duration in milliseconds.
         """
-        self.call_js_method(
-            "flyTo", lng, lat, zoom=zoom or self.zoom, duration=duration
-        )
+        kwargs: Dict[str, Any] = {"duration": duration}
+        if zoom is not None:
+            kwargs["zoom"] = zoom
+        self.call_js_method("flyTo", lng, lat, **kwargs)
 
     def fit_bounds(
         self,

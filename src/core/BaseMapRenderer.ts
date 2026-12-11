@@ -21,6 +21,8 @@ export abstract class BaseMapRenderer<TMap> {
   protected lastProcessedCallId: number = 0;
   protected pendingCalls: JsCall[] = [];
   protected eventQueue: JsEvent[] = [];
+  /** Monotonic counter that makes every sent event unique. */
+  protected eventSeq: number = 0;
   protected isMapReady: boolean = false;
   protected methodHandlers: Map<string, MethodHandler> = new Map();
   protected modelListeners: Array<() => void> = [];
@@ -168,15 +170,24 @@ export abstract class BaseMapRenderer<TMap> {
 
   /**
    * Send an event to Python.
+   *
+   * Python runs its handlers for every event in each `_js_events` update, so
+   * only events that have not been sent yet are synced and the queue is
+   * cleared afterwards; resending earlier events would fire their handlers
+   * again. Each event carries a sequence number so two otherwise identical
+   * events in the same millisecond still produce a changed trait value.
    */
   protected sendEvent(type: string, data: unknown): void {
     const event: JsEvent = {
       type,
       data,
       timestamp: Date.now(),
+      seq: ++this.eventSeq,
     };
     this.eventQueue.push(event);
-    this.model.set('_js_events', [...this.eventQueue]);
+    const pending = this.eventQueue;
+    this.eventQueue = [];
+    this.model.set('_js_events', pending);
     this.model.save_changes();
   }
 

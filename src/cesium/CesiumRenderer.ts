@@ -105,7 +105,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   async initialize(): Promise<void> {
     const accessToken = this.model.get('access_token') as string || '';
     const center = this.model.get('center') as [number, number] || [0, 0];
-    const zoom = this.model.get('zoom') as number || 2;
+    const zoom = (this.model.get('zoom') as number | null | undefined) ?? 2;
 
     // Set Cesium Ion access token
     if (accessToken) {
@@ -411,11 +411,11 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
 
     const lng = args[0] as number;
     const lat = args[1] as number;
-    const height = kwargs.height as number || this.zoomToHeight(kwargs.zoom as number || 10);
-    const heading = kwargs.heading as number || 0;
-    const pitch = kwargs.pitch as number || -90;
-    const roll = kwargs.roll as number || 0;
-    const duration = kwargs.duration as number ?? 2;
+    const height = (kwargs.height as number | null | undefined) ?? this.zoomToHeight((kwargs.zoom as number | null | undefined) ?? 10);
+    const heading = (kwargs.heading as number | null | undefined) ?? 0;
+    const pitch = (kwargs.pitch as number | null | undefined) ?? -90;
+    const roll = (kwargs.roll as number | null | undefined) ?? 0;
+    const duration = (kwargs.duration as number | null | undefined) ?? 2;
 
     this.viewer.camera.flyTo({
       destination: Cesium.Cartesian3.fromDegrees(lng, lat, height),
@@ -451,12 +451,12 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private handleSetCamera(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.viewer) return;
 
-    const lng = kwargs.longitude as number || 0;
-    const lat = kwargs.latitude as number || 0;
-    const height = kwargs.height as number || 10000000;
-    const heading = kwargs.heading as number || 0;
-    const pitch = kwargs.pitch as number || -90;
-    const roll = kwargs.roll as number || 0;
+    const lng = (kwargs.longitude as number | null | undefined) ?? 0;
+    const lat = (kwargs.latitude as number | null | undefined) ?? 0;
+    const height = (kwargs.height as number | null | undefined) ?? 10000000;
+    const heading = (kwargs.heading as number | null | undefined) ?? 0;
+    const pitch = (kwargs.pitch as number | null | undefined) ?? -90;
+    const roll = (kwargs.roll as number | null | undefined) ?? 0;
 
     this.viewer.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(lng, lat, height),

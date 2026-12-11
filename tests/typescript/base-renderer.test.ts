@@ -231,12 +231,45 @@ describe('BaseMapRenderer', () => {
       expect(model.save_changes).toHaveBeenCalled();
     });
 
-    it('accumulates events in the queue', () => {
+    it('sends each event exactly once', () => {
+      // Record every payload synced to Python, as the kernel would see it.
+      const sent: Array<Array<{ type: string; data: unknown }>> = [];
+      const originalSet = model.set.bind(model);
+      model.set = ((key: string, value: unknown) => {
+        if (key === '_js_events') {
+          sent.push(value as Array<{ type: string; data: unknown }>);
+        }
+        originalSet(key, value);
+      }) as typeof model.set;
+
       renderer.testSendEvent('click', { x: 1 });
       renderer.testSendEvent('moveend', { x: 2 });
+      renderer.testSendEvent('zoomend', { x: 3 });
 
-      const events = model.get('_js_events');
-      expect(events).toHaveLength(2);
+      expect(sent).toHaveLength(3);
+      // Each sync carries only the new event, so Python never replays the
+      // earlier click when later events arrive.
+      expect(sent.map((batch) => batch.map((e) => e.type))).toEqual([
+        ['click'],
+        ['moveend'],
+        ['zoomend'],
+      ]);
+      const delivered = sent.flat();
+      expect(delivered.filter((e) => e.type === 'click')).toHaveLength(1);
+      expect(model.get('_js_events')).toHaveLength(1);
+    });
+
+    it('gives identical events distinct payloads so both sync', () => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+      try {
+        renderer.testSendEvent('click', { x: 1 });
+        const first = model.get('_js_events');
+        renderer.testSendEvent('click', { x: 1 });
+        const second = model.get('_js_events');
+        expect(second).not.toEqual(first);
+      } finally {
+        now.mockRestore();
+      }
     });
   });
 
