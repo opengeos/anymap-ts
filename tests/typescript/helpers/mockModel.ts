@@ -64,6 +64,7 @@ export function createMockModel(options: MockModelOptions = {}): MockModel {
     },
 
     save_changes: vi.fn(),
+    send: vi.fn(),
 
     on(event: string, callback: (...args: any[]) => void): void {
       if (!listeners.has(event)) {

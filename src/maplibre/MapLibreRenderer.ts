@@ -208,6 +208,34 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Feature hover state tracking
   protected hoveredFeatureId: string | number | null = null;
   protected hoveredLayerId: string | null = null;
+  protected hoveredSourceId: string | null = null;
+
+  // Monotonic fallback ID counter and async layer-op cancellation tracking
+  private fallbackIdCounter: number = 0;
+  private asyncOpSeq: number = 0;
+  private pendingAsyncOps: globalThis.Map<string, number> = new globalThis.Map();
+  protected isDestroyed: boolean = false;
+
+  // Popup event handlers per layer for de-duplication and cleanup
+  private popupLayerHandlers: globalThis.Map<string, {
+    click: (e: maplibregl.MapLayerMouseEvent) => void;
+    mouseenter: () => void;
+    mouseleave: () => void;
+  }> = new globalThis.Map();
+
+  // Time slider autoplay timer
+  private timeSliderTimer: number | null = null;
+
+  // Style change tracking (preserves user layers/terrain/sky/projection across setStyle)
+  private styleChangeToken: number = 0;
+  private currentTerrainConfig: {
+    sourceId: string;
+    url: string;
+    encoding: 'mapbox' | 'terrarium';
+    exaggeration: number;
+  } | null = null;
+  private currentSkySpec: SkySpecification | null = null;
+  private currentProjection: string | null = null;
 
   // Video sources tracking (layer id -> source id)
   protected videoSources: globalThis.Map<string, string> = new globalThis.Map();
@@ -727,9 +755,50 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.stateManager.addLayer(config.id, config);
   }
 
+  protected beginAsyncLayerOp(id: string): number {
+    const token = ++this.asyncOpSeq;
+    this.pendingAsyncOps.set(id, token);
+    return token;
+  }
+
+  protected isAsyncLayerOpActive(id: string, token: number): boolean {
+    return !this.isDestroyed && this.map !== null && this.pendingAsyncOps.get(id) === token;
+  }
+
+  protected cancelAsyncLayerOp(id: string): void {
+    this.pendingAsyncOps.delete(id);
+  }
+
+  private removeLayerPopupHandlers(layerId: string): void {
+    const existing = this.popupLayerHandlers.get(layerId);
+    if (existing && this.map) {
+      this.map.off('click', layerId, existing.click);
+      this.map.off('mouseenter', layerId, existing.mouseenter);
+      this.map.off('mouseleave', layerId, existing.mouseleave);
+    }
+    this.popupLayerHandlers.delete(layerId);
+  }
+
+  private removeSourceIfUnused(sourceId: string | undefined): void {
+    if (!this.map || !sourceId) return;
+    if (!this.map.getSource(sourceId)) return;
+    const styleLayers = this.map.getStyle()?.layers || [];
+    const stillUsed = styleLayers.some(
+      (l) => (l as { source?: string }).source === sourceId,
+    );
+    if (!stillUsed && this.stateManager.getSource(sourceId)) {
+      this.map.removeSource(sourceId);
+      this.stateManager.removeSource(sourceId);
+    }
+  }
+
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId] = args as [string];
+
+    // Cancel any in-flight async add for this layer ID
+    this.cancelAsyncLayerOp(layerId);
+    this.removeLayerPopupHandlers(layerId);
 
     if (this.cogWasmManager?.hasLayer(layerId)) {
       this.cogWasmManager.removeLayer(layerId);
@@ -737,17 +806,59 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       return;
     }
 
-    if (!this.map.getLayer(layerId)) {
+    if (this.deckLayers.has(layerId)) {
+      if (this.cogAdapter) {
+        this.cogAdapter.notifyLayerRemoved(layerId);
+      }
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerRemoved(layerId);
+      }
+      this.deckLayers.delete(layerId);
+      this.updateDeckOverlay();
+      this.stateManager.removeLayer(layerId);
       return;
     }
 
+    const layer = this.map.getLayer(layerId);
+    if (!layer) {
+      return;
+    }
+
+    const sourceId = (layer as { source?: string }).source;
     this.map.removeLayer(layerId);
     this.stateManager.removeLayer(layerId);
+
+    if (this.zarrLayers.has(layerId)) {
+      this.zarrLayers.delete(layerId);
+    }
+
+    const overlayIdx = this.userOverlayLayerIds.indexOf(layerId);
+    if (overlayIdx >= 0) {
+      this.userOverlayLayerIds.splice(overlayIdx, 1);
+    }
+
+    this.removeSourceIfUnused(sourceId);
   }
 
   private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, visible] = args as [string, boolean];
+
+    // Handle deck.gl and deck.gl-based COG layers
+    if (this.deckLayers.has(layerId)) {
+      const deckLayer = this.deckLayers.get(layerId) as { clone?: (props: Record<string, unknown>) => unknown } | undefined;
+      if (deckLayer && typeof deckLayer.clone === 'function') {
+        this.deckLayers.set(layerId, deckLayer.clone({ visible }));
+        this.updateDeckOverlay();
+        this.map.triggerRepaint();
+      }
+      this.stateManager.setLayerVisibility(layerId, visible);
+      return;
+    }
+
+    if (this.cogWasmManager?.hasLayer(layerId)) {
+      this.cogWasmManager.setLayerVisibility(layerId, visible);
+    }
 
     if (!this.map.getLayer(layerId)) {
       return;
@@ -760,6 +871,31 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, opacity] = args as [string, number];
+
+    // Handle deck.gl and deck.gl-based COG layers
+    if (this.deckLayers.has(layerId)) {
+      const deckLayer = this.deckLayers.get(layerId) as { clone?: (props: Record<string, unknown>) => unknown } | undefined;
+      if (deckLayer && typeof deckLayer.clone === 'function') {
+        this.deckLayers.set(layerId, deckLayer.clone({ opacity }));
+        this.updateDeckOverlay();
+        this.map.triggerRepaint();
+      }
+      this.stateManager.setLayerOpacity(layerId, opacity);
+      return;
+    }
+
+    // Handle Zarr custom layers
+    const zarrLayer = this.zarrLayers.get(layerId) as { setOpacity?: (o: number) => void } | undefined;
+    if (zarrLayer && typeof zarrLayer.setOpacity === 'function') {
+      zarrLayer.setOpacity(opacity);
+      this.map.triggerRepaint();
+      this.stateManager.setLayerOpacity(layerId, opacity);
+      return;
+    }
+
+    if (this.cogWasmManager?.hasLayer(layerId)) {
+      this.cogWasmManager.setLayerOpacity(layerId, opacity);
+    }
 
     if (!this.map.getLayer(layerId)) {
       return;
@@ -908,31 +1044,35 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const defaultPaint = this.getDefaultPaint(type);
     const layerPaint = paint || defaultPaint;
 
-    // Add source
-    if (!this.map.getSource(sourceId)) {
-      const sourceConfig = {
-        type: 'geojson' as const,
-        data: geojson,
-      };
+    // Add or update GeoJSON source
+    const sourceConfig = {
+      type: 'geojson' as const,
+      data: geojson,
+    };
+    const existingSource = this.map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
+    if (existingSource && typeof existingSource.setData === 'function') {
+      existingSource.setData(geojson);
+      this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
+    } else if (!existingSource) {
       this.map.addSource(sourceId, sourceConfig);
-      // Persist source state for multi-cell rendering
       this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
     }
 
-    // Add layer
-    if (!this.map.getLayer(layerId)) {
-      const layerConfig = {
-        id: layerId,
-        type: type as maplibregl.LayerSpecification['type'],
-        source: sourceId,
-        paint: layerPaint,
-      };
-      this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
-      // Persist layer state for multi-cell rendering
-      this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig);
-      // Track as user overlay layer for deck.gl ordering
-      this.userOverlayLayerIds.push(layerId);
+    // Add or replace layer
+    if (this.map.getLayer(layerId)) {
+      this.map.removeLayer(layerId);
+      const idx = this.userOverlayLayerIds.indexOf(layerId);
+      if (idx >= 0) this.userOverlayLayerIds.splice(idx, 1);
     }
+    const layerConfig = {
+      id: layerId,
+      type: type as maplibregl.LayerSpecification['type'],
+      source: sourceId,
+      paint: layerPaint,
+    };
+    this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
+    this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig);
+    this.userOverlayLayerIds.push(layerId);
 
     // Fit bounds
     if (fitBounds && kwargs.bounds) {
@@ -1048,25 +1188,29 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const sourceId = `${id}-source`;
 
-    // Add image source
+    // Add image source (persist in local state for style switches)
+    const imageSourceConfig = {
+      type: 'image' as const,
+      url: url,
+      coordinates: coordinates as [[number, number], [number, number], [number, number], [number, number]],
+    };
     if (!this.map.getSource(sourceId)) {
-      this.map.addSource(sourceId, {
-        type: 'image',
-        url: url,
-        coordinates: coordinates as [[number, number], [number, number], [number, number], [number, number]],
-      });
+      this.map.addSource(sourceId, imageSourceConfig);
+      this.stateManager.addSource(sourceId, imageSourceConfig as unknown as SourceConfig);
     }
 
     // Add raster layer
     if (!this.map.getLayer(id)) {
-      this.map.addLayer({
+      const imageLayerConfig = {
         id: id,
-        type: 'raster',
+        type: 'raster' as const,
         source: sourceId,
         paint: {
           'raster-opacity': opacity,
         },
-      });
+      };
+      this.map.addLayer(imageLayerConfig);
+      this.stateManager.addLayer(id, imageLayerConfig as unknown as LayerConfig);
     }
   }
 
@@ -1262,13 +1406,24 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       }
     );
 
+    // Restore any previously drawn/loaded features stored in _draw_data
+    const existingDrawData = this.model.get('_draw_data') as FeatureCollection | null | undefined;
+    if (
+      existingDrawData &&
+      existingDrawData.type === 'FeatureCollection' &&
+      Array.isArray(existingDrawData.features) &&
+      existingDrawData.features.length > 0
+    ) {
+      this.geoEditorPlugin.loadFeatures(existingDrawData);
+    }
+
     this.stateManager.addControl('draw-control', 'draw-control', position, kwargs);
   }
 
   private handleGetDrawData(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.geoEditorPlugin) {
-      this.model.set('_draw_data', { type: 'FeatureCollection', features: [] });
-      this.model.save_changes();
+    // Only overwrite _draw_data when the editor has finished initializing so a
+    // premature or replayed getDrawData call never wipes existing features.
+    if (!this.geoEditorPlugin || !this.geoEditorPlugin.isReady()) {
       return;
     }
 
@@ -1309,7 +1464,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private handleAddMarker(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
-    const id = (kwargs.id as string) || `marker-${Date.now()}`;
+    const id = (kwargs.id as string) || `marker-${++this.fallbackIdCounter}`;
+    if (this.markersMap.has(id) || this.markerGroupsMap.has(id)) {
+      this.handleRemoveMarker([id], {});
+    }
     const color = (kwargs.color as string) || '#3388ff';
     const popup = kwargs.popup as string | undefined;
     const tooltip = kwargs.tooltip as string | undefined;
@@ -1404,7 +1562,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
   private handleAddMarkers(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
-    const id = (kwargs.id as string) || `markers-${Date.now()}`;
+    const id = (kwargs.id as string) || `markers-${++this.fallbackIdCounter}`;
+    if (this.markersMap.has(id) || this.markerGroupsMap.has(id)) {
+      this.handleRemoveMarker([id], {});
+    }
     const markers = kwargs.markers as Array<{
       lngLat: [number, number];
       popup?: string;
@@ -1497,8 +1658,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       return;
     }
 
-    // Add click handler for the layer
-    this.map.on('click', layerId, (e) => {
+    // Replace any existing popup listeners for this layer so repeated add_popup calls do not stack
+    this.removeLayerPopupHandlers?.(layerId);
+
+    const clickHandler = (e: maplibregl.MapLayerMouseEvent) => {
       if (!e.features || e.features.length === 0) return;
       const feature = e.features[0];
       const props = feature.properties || {};
@@ -1553,14 +1716,22 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         .setLngLat(e.lngLat)
         .setHTML(content)
         .addTo(this.map!);
-    });
+    };
 
-    // Change cursor on hover
-    this.map.on('mouseenter', layerId, () => {
+    const mouseenterHandler = () => {
       if (this.map) this.map.getCanvas().style.cursor = 'pointer';
-    });
-    this.map.on('mouseleave', layerId, () => {
+    };
+    const mouseleaveHandler = () => {
       if (this.map) this.map.getCanvas().style.cursor = '';
+    };
+
+    this.map.on('click', layerId, clickHandler);
+    this.map.on('mouseenter', layerId, mouseenterHandler);
+    this.map.on('mouseleave', layerId, mouseleaveHandler);
+    this.popupLayerHandlers?.set(layerId, {
+      click: clickHandler,
+      mouseenter: mouseenterHandler,
+      mouseleave: mouseleaveHandler,
     });
   }
 
@@ -1675,6 +1846,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     }
 
     const sourceId = 'terrain-dem';
+    const encoding = source.encoding === 'mapbox' ? 'mapbox' : 'terrarium';
 
     // Add terrain source
     if (!this.map.getSource(sourceId)) {
@@ -1682,7 +1854,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         type: 'raster-dem',
         tiles: [source.url],
         tileSize: 256,
-        encoding: source.encoding === 'mapbox' ? 'mapbox' : 'terrarium',
+        encoding,
       });
     }
 
@@ -1691,6 +1863,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       source: sourceId,
       exaggeration: exaggeration,
     });
+    this.currentTerrainConfig = {
+      sourceId,
+      url: source.url,
+      encoding,
+      exaggeration,
+    };
   }
 
   private handleMoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1967,8 +2145,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       debug: kwargs.debug as boolean ?? false,
       debugOpacity: kwargs.debugOpacity as number ?? 0.25,
       maxError: kwargs.maxError as number ?? 0.125,
+      ...(kwargs.beforeId ? { beforeId: kwargs.beforeId as string } : {}),
       onSourceLoad: (source: COGSource) => {
-        if (fitBounds && this.map) {
+        if (fitBounds && !this.isDestroyed && this.map && this.deckLayers.has(id)) {
           const { west, south, east, north } = source.geographicBounds;
           this.map.fitBounds(
             [[west, south], [east, north]],
@@ -2046,6 +2225,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     manager
       .addLayer(opts)
       .then((result) => {
+        if (!result || this.isDestroyed) return;
         this.stateManager.addLayer(id, {
           id,
           type: 'raster',
@@ -2967,6 +3147,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const projection = (kwargs.projection as string) || (args[0] as string) || 'mercator';
     try {
       this.map.setProjection({ type: projection } as maplibregl.ProjectionSpecification);
+      this.currentProjection = projection;
     } catch (err) {
       console.error('setProjection error:', err);
     }
@@ -3165,8 +3346,6 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     playBtn.textContent = '\u25B6';
     playBtn.style.cssText = 'margin-top:5px;padding:2px 8px;cursor:pointer;border:1px solid #ccc;border-radius:3px;background:#fff;';
 
-    let animTimer: number | null = null;
-
     const updateFilter = (value: number) => {
       labelEl.textContent = `${label}: ${value}`;
       if (this.map && layerId && property) {
@@ -3179,19 +3358,19 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     });
 
     const stopAnim = () => {
-      if (animTimer !== null) {
-        clearInterval(animTimer);
-        animTimer = null;
+      if (this.timeSliderTimer !== null) {
+        clearInterval(this.timeSliderTimer);
+        this.timeSliderTimer = null;
         playBtn.textContent = '\u25B6';
       }
     };
 
     playBtn.addEventListener('click', () => {
-      if (animTimer !== null) {
+      if (this.timeSliderTimer !== null) {
         stopAnim();
       } else {
         playBtn.textContent = '\u23F8';
-        animTimer = window.setInterval(() => {
+        this.timeSliderTimer = window.setInterval(() => {
           let val = Number(slider.value) + step;
           if (val > max) val = min;
           slider.value = String(val);
@@ -3218,6 +3397,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   protected handleRemoveTimeSlider(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (this.timeSliderTimer !== null) {
+      clearInterval(this.timeSliderTimer);
+      this.timeSliderTimer = null;
+    }
     if (this.timeSliderContainer) {
       this.timeSliderContainer.remove();
       this.timeSliderContainer = null;
@@ -3228,93 +3411,14 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // UI Enhancement handlers (Section 6)
   // -------------------------------------------------------------------------
 
-  private swipeContainer: HTMLDivElement | null = null;
-  private swipeHandler: (() => void) | null = null;
-
   protected handleAddSwipeMap(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const leftLayer = kwargs.leftLayer as string;
-    const rightLayer = kwargs.rightLayer as string;
-    if (!leftLayer || !rightLayer) return;
-
-    // Remove existing
-    this.handleRemoveSwipeMap(args, kwargs);
-
-    const container = this.map.getContainer();
-    const slider = document.createElement('div');
-    slider.className = 'anymap-swipe-slider';
-    slider.style.cssText = 'position:absolute;top:0;bottom:0;width:4px;background:#fff;cursor:ew-resize;z-index:10;left:50%;box-shadow:0 0 4px rgba(0,0,0,0.3);';
-
-    const handle = document.createElement('div');
-    handle.style.cssText = 'position:absolute;top:50%;left:-10px;width:24px;height:24px;background:#fff;border-radius:50%;border:2px solid #333;transform:translateY(-50%);cursor:ew-resize;';
-    slider.appendChild(handle);
-    container.appendChild(slider);
-
-    let isDragging = false;
-
-    const updateClip = () => {
-      const rect = container.getBoundingClientRect();
-      const sliderLeft = slider.offsetLeft;
-      const clipRight = rect.width - sliderLeft;
-
-      // Clip the right layer to show only on the right side of the slider
-      this.map!.getContainer();
-      // Use clip-path on canvas layers
-      const mapCanvas = this.map!.getCanvas();
-      if (mapCanvas) {
-        // Set the left layer to show fully, clip the right layer
-        if (this.map!.getLayer(leftLayer)) {
-          // Left layer is fully visible
-        }
-        if (this.map!.getLayer(rightLayer)) {
-          this.map!.setPaintProperty(rightLayer, 'raster-opacity', 1);
-        }
-      }
-    };
-
-    const onMouseDown = (e: MouseEvent) => {
-      isDragging = true;
-      e.preventDefault();
-    };
-
-    const onMouseMove = (e: MouseEvent) => {
-      if (!isDragging) return;
-      const rect = container.getBoundingClientRect();
-      const x = Math.max(0, Math.min(e.clientX - rect.left, rect.width));
-      slider.style.left = `${x}px`;
-
-      // Clip left layer
-      if (this.map!.getLayer(leftLayer)) {
-        (this.map! as any).setLayerClipBounds?.(leftLayer, [[0, 0], [x, rect.height]]);
-      }
-      if (this.map!.getLayer(rightLayer)) {
-        (this.map! as any).setLayerClipBounds?.(rightLayer, [[x, 0], [rect.width, rect.height]]);
-      }
-    };
-
-    const onMouseUp = () => { isDragging = false; };
-
-    slider.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-
-    this.swipeContainer = slider;
-    this.swipeHandler = () => {
-      slider.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-    };
+    // MapLibre 6 has no setLayerClipBounds API; delegate to the dual-map
+    // CSS clip-path split comparison implementation.
+    this.handleAddSplitMap(args, kwargs);
   }
 
   protected handleRemoveSwipeMap(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (this.swipeContainer) {
-      this.swipeContainer.remove();
-      this.swipeContainer = null;
-    }
-    if (this.swipeHandler) {
-      this.swipeHandler();
-      this.swipeHandler = null;
-    }
+    this.handleRemoveSplitMap(args, kwargs);
   }
 
   private opacitySliderContainer: Map<string, HTMLDivElement> = new Map();
@@ -3431,7 +3535,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     }
 
     select.addEventListener('change', () => {
-      this.map!.setStyle(select.value);
+      this.applyStyleChange(select.value);
+      this.model.set('style', select.value);
+      this.model.save_changes();
     });
 
     container.appendChild(select);
@@ -4048,7 +4154,122 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   protected onStyleChange(): void {
     if (this.map && this.isMapReady) {
       const style = this.model.get('style');
-      this.map.setStyle(typeof style === 'string' ? style : (style as maplibregl.StyleSpecification));
+      this.applyStyleChange(style);
+    }
+  }
+
+  /**
+   * Switch the base style while preserving user-added sources, native layers,
+   * WASM COG layers, Zarr layers, deck.gl overlay, terrain, sky, and projection.
+   */
+  protected applyStyleChange(style: string | Record<string, unknown>): void {
+    if (!this.map) return;
+    const token = ++this.styleChangeToken;
+    const map = this.map;
+
+    map.once('style.load', () => {
+      if (this.isDestroyed || this.map !== map || this.styleChangeToken !== token) {
+        return;
+      }
+      this.restoreUserLayersAfterStyleChange();
+    });
+
+    map.setStyle(typeof style === 'string' ? style : (style as maplibregl.StyleSpecification));
+  }
+
+  private restoreUserLayersAfterStyleChange(): void {
+    if (!this.map) return;
+
+    // 1. Re-add user sources tracked in local state (skipping cog-wasm sources
+    //    which CogWasmLayerManager.reattachAll() re-adds).
+    const sources = this.stateManager.getSources();
+    for (const [sourceId, sourceConfig] of Object.entries(sources)) {
+      if (sourceId.endsWith('-cog-wasm-source')) continue;
+      if (!this.map.getSource(sourceId)) {
+        try {
+          this.map.addSource(sourceId, sourceConfig as unknown as maplibregl.SourceSpecification);
+        } catch (err) {
+          console.warn(`Failed to restore source '${sourceId}' after style change:`, err);
+        }
+      }
+    }
+
+    // 2. Re-add user native layers in insertion order, preserving visibility/opacity/filter.
+    const layers = this.stateManager.getLayers();
+    for (const [layerId, layerState] of Object.entries(layers)) {
+      if (this.cogWasmManager?.hasLayer(layerId)) continue;
+      if (this.deckLayers.has(layerId) || this.zarrLayers.has(layerId)) continue;
+      if (this.map.getLayer(layerId)) continue;
+      if (layerState.source && typeof layerState.source === 'string' && !this.map.getSource(layerState.source)) {
+        continue;
+      }
+
+      const { visible, opacity, ...spec } = layerState as unknown as Record<string, unknown>;
+      const layout = {
+        ...((spec.layout as Record<string, unknown>) || {}),
+        ...(visible === false ? { visibility: 'none' } : {}),
+      };
+      const layerSpec: Record<string, unknown> = { ...spec, id: layerId };
+      if (Object.keys(layout).length > 0) {
+        layerSpec.layout = layout;
+      }
+      try {
+        this.map.addLayer(layerSpec as unknown as maplibregl.AddLayerObject);
+        if (typeof opacity === 'number' && opacity !== 1) {
+          const opacityProp = this.getOpacityProperty(String(layerState.type));
+          if (opacityProp) {
+            this.map.setPaintProperty(layerId, opacityProp, opacity);
+          }
+        }
+        if (layerState.filter) {
+          this.map.setFilter(layerId, layerState.filter as maplibregl.FilterSpecification);
+        }
+      } catch (err) {
+        console.warn(`Failed to restore layer '${layerId}' after style change:`, err);
+      }
+    }
+
+    // 3. Re-attach open COG-WASM layers.
+    this.cogWasmManager?.reattachAll();
+
+    // 4. Re-add Zarr custom layers.
+    for (const [id, zarrLayer] of this.zarrLayers.entries()) {
+      if (!this.map.getLayer(id)) {
+        try {
+          this.map.addLayer(zarrLayer as unknown as maplibregl.CustomLayerInterface);
+        } catch (err) {
+          console.warn(`Failed to restore Zarr layer '${id}' after style change:`, err);
+        }
+      }
+    }
+
+    // 5. Re-anchor deck.gl overlay & sentinel.
+    if (this.deckOverlay && this.deckLayers.size > 0) {
+      this.updateDeckOverlay();
+    }
+
+    // 6. Restore terrain, sky, and projection.
+    if (this.currentTerrainConfig) {
+      const { sourceId, url, encoding, exaggeration } = this.currentTerrainConfig;
+      if (!this.map.getSource(sourceId)) {
+        this.map.addSource(sourceId, {
+          type: 'raster-dem',
+          tiles: [url],
+          tileSize: 256,
+          encoding,
+        });
+      }
+      this.map.setTerrain({ source: sourceId, exaggeration });
+    }
+    if (this.currentSkySpec) {
+      (this.map as unknown as { setSky: (spec: SkySpecification) => void }).setSky(this.currentSkySpec);
+    }
+    if (this.currentProjection) {
+      try {
+        this.map.setProjection({ type: this.currentProjection } as maplibregl.ProjectionSpecification);
+      } catch {
+        // Projection may not be supported by style
+      }
     }
   }
 
@@ -4148,7 +4369,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       if (sourceType === 'vector' && !hasUserStyle) {
         // Auto-discovery mode: fetch metadata and add layers for each source layer
         const prefix = (kwargs.prefix as string) ?? '';
-        await this.autoDiscoverPMTilesLayers(archiveUrl, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig);
+        const opToken = this.beginAsyncLayerOp(layerId);
+        await this.autoDiscoverPMTilesLayers(archiveUrl, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig, opToken);
       } else if (hasLayersArray && sourceType === 'vector') {
         // MapLibre-native style with a "layers" array
         const layerDefs = style.layers as Array<Record<string, unknown>>;
@@ -4189,9 +4411,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
         // Fit bounds if requested
         if (fitBounds) {
+          const opToken = this.beginAsyncLayerOp(layerId);
           const pmtiles = new PMTiles(archiveUrl);
           pmtiles.getHeader().then(header => {
-            if (this.map) {
+            if (this.isAsyncLayerOpActive(layerId, opToken) && this.map) {
               this.map.fitBounds(
                 [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
                 { padding: 50, duration: 1000 },
@@ -4324,9 +4547,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
         // Fit bounds if requested
         if (fitBounds) {
+          const opToken = this.beginAsyncLayerOp(layerId);
           const pmtiles = new PMTiles(archiveUrl);
           pmtiles.getHeader().then(header => {
-            if (this.map) {
+            if (this.isAsyncLayerOpActive(layerId, opToken) && this.map) {
               this.map.fitBounds(
                 [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
                 { padding: 50, duration: 1000 },
@@ -4404,12 +4628,16 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     fitBounds: boolean,
     prefix: string,
     popupConfig?: Record<string, unknown> | null,
+    opToken?: number,
   ): Promise<void> {
     if (!this.map) return;
 
     const pmtiles = new PMTiles(url);
     const header = await pmtiles.getHeader();
+    if (opToken !== undefined && !this.isAsyncLayerOpActive(layerId, opToken)) return;
     const metadata = await pmtiles.getMetadata() as Record<string, unknown>;
+    if (opToken !== undefined && !this.isAsyncLayerOpActive(layerId, opToken)) return;
+    if (!this.map || !this.map.getSource(sourceId)) return;
 
     // Extract vector_layers from TileJSON metadata
     const tilestats = metadata.tilestats as Record<string, unknown> | undefined;
@@ -4504,8 +4732,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   private handleRemovePMTilesLayer(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId] = args as [string];
+    this.cancelAsyncLayerOp(layerId);
+    if (!this.map) return;
     const sourceId = `${layerId}-source`;
 
     // Unregister popup event handlers to prevent accumulation
@@ -5031,25 +5260,36 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     }
   }
 
+  private clearPreviousHoverState(): void {
+    if (!this.map) return;
+    if (this.hoveredFeatureId !== null && this.hoveredSourceId) {
+      if (this.map.getSource(this.hoveredSourceId)) {
+        this.map.setFeatureState(
+          { source: this.hoveredSourceId, id: this.hoveredFeatureId },
+          { hover: false }
+        );
+      }
+    }
+    this.hoveredFeatureId = null;
+    this.hoveredLayerId = null;
+    this.hoveredSourceId = null;
+  }
+
   private setupHoverEffect(layerId: string, sourceId: string): void {
     if (!this.map) return;
 
     this.map.on('mousemove', layerId, (e) => {
-      if (!this.map || e.features?.length === 0) return;
+      if (!this.map || !e.features?.length) return;
 
-      // Clear previous hover state
-      if (this.hoveredFeatureId !== null && this.hoveredLayerId) {
-        this.map.setFeatureState(
-          { source: sourceId, id: this.hoveredFeatureId },
-          { hover: false }
-        );
-      }
+      // Clear previous hover state on whichever source was previously hovered
+      this.clearPreviousHoverState();
 
-      const feature = e.features![0];
+      const feature = e.features[0];
       this.hoveredFeatureId = feature.id ?? null;
       this.hoveredLayerId = layerId;
+      this.hoveredSourceId = sourceId;
 
-      if (this.hoveredFeatureId !== null) {
+      if (this.hoveredFeatureId !== null && this.map.getSource(sourceId)) {
         this.map.setFeatureState(
           { source: sourceId, id: this.hoveredFeatureId },
           { hover: true }
@@ -5062,14 +5302,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.map.on('mouseleave', layerId, () => {
       if (!this.map) return;
 
-      if (this.hoveredFeatureId !== null) {
-        this.map.setFeatureState(
-          { source: sourceId, id: this.hoveredFeatureId },
-          { hover: false }
-        );
-      }
-      this.hoveredFeatureId = null;
-      this.hoveredLayerId = null;
+      this.clearPreviousHoverState();
       this.map.getCanvas().style.cursor = '';
     });
   }
@@ -5375,19 +5608,15 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.map.on('mousemove', layerId, (e) => {
       if (!this.map || !e.features?.length) return;
 
-      // Clear previous hover state
-      if (this.hoveredFeatureId !== null) {
-        this.map.setFeatureState(
-          { source: sourceId, id: this.hoveredFeatureId },
-          { hover: false }
-        );
-      }
+      // Clear previous hover state on whichever source was previously hovered
+      this.clearPreviousHoverState();
 
       const feature = e.features[0];
       this.hoveredFeatureId = feature.id ?? null;
       this.hoveredLayerId = layerId;
+      this.hoveredSourceId = sourceId;
 
-      if (this.hoveredFeatureId !== null) {
+      if (this.hoveredFeatureId !== null && this.map.getSource(sourceId)) {
         this.map.setFeatureState(
           { source: sourceId, id: this.hoveredFeatureId },
           { hover: true }
@@ -5400,14 +5629,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.map.on('mouseleave', layerId, () => {
       if (!this.map) return;
 
-      if (this.hoveredFeatureId !== null) {
-        this.map.setFeatureState(
-          { source: sourceId, id: this.hoveredFeatureId },
-          { hover: false }
-        );
-      }
-      this.hoveredFeatureId = null;
-      this.hoveredLayerId = null;
+      this.clearPreviousHoverState();
       this.map.getCanvas().style.cursor = '';
     });
 
@@ -5456,11 +5678,13 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     if (kwargs.fogGroundBlend !== undefined) spec['fog-ground-blend'] = kwargs.fogGroundBlend as number;
     if (kwargs.atmosphereBlend !== undefined) spec['atmosphere-blend'] = kwargs.atmosphereBlend as number;
     (this.map as unknown as { setSky: (spec: SkySpecification) => void }).setSky(spec);
+    this.currentSkySpec = spec;
   }
 
   private handleRemoveSky(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     (this.map as unknown as { setSky: (spec: undefined) => void }).setSky(undefined);
+    this.currentSkySpec = null;
   }
 
   // -------------------------------------------------------------------------
@@ -5709,8 +5933,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         rightMap.setLayoutProperty(leftLayer, 'visibility', 'none');
       }
 
-      // Replay sources and layers from state on right map
-      const sources = this.model.get('_sources') || {};
+      // Replay sources and layers from local state on right map
+      const sources = this.stateManager.getSources();
       for (const [sourceId, sourceConfig] of Object.entries(sources)) {
         if (!rightMap.getSource(sourceId)) {
           try {
@@ -5721,7 +5945,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         }
       }
 
-      const layers = this.model.get('_layers') || {};
+      const layers = this.stateManager.getLayers();
       for (const [layerId, layerConfig] of Object.entries(layers)) {
         const config = layerConfig as unknown as LayerConfig;
         if (!rightMap.getLayer(layerId)) {
@@ -5860,7 +6084,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     // Restore all layer visibility on primary map
     if (this.map) {
-      const layers = this.model.get('_layers') || {};
+      const layers = this.stateManager.getLayers();
       for (const [layerId, layerConfig] of Object.entries(layers)) {
         const config = layerConfig as { visible?: boolean };
         if (config.visible !== false && this.map.getLayer(layerId)) {
@@ -6373,19 +6597,23 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const sourceId = `${name}-source`;
     const layerId = name;
+    const opToken = this.beginAsyncLayerOp(layerId);
 
     try {
       // Fetch the FlatGeobuf file and stream features via ReadableStream.
       // Using fetch+ReadableStream avoids the `deserializeFiltered` path
       // which requires a bounding-box Rect parameter.
       const response = await fetch(url);
+      if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
       const features: Feature[] = [];
       for await (const feature of flatgeobuf.deserialize(response.body as ReadableStream)) {
+        if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
         features.push(feature as Feature);
       }
+      if (!this.isAsyncLayerOpActive(layerId, opToken) || !this.map) return;
 
       const featureCollection: FeatureCollection = {
         type: 'FeatureCollection',
@@ -6402,29 +6630,35 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       // Get default paint if not provided
       const layerPaint = paint || this.getDefaultPaint(type);
 
-      // Add source
-      if (!this.map.getSource(sourceId)) {
-        const sourceConfig = {
-          type: 'geojson' as const,
-          data: featureCollection,
-        };
+      // Add or update GeoJSON source
+      const sourceConfig = {
+        type: 'geojson' as const,
+        data: featureCollection,
+      };
+      const existingSource = this.map.getSource(sourceId) as maplibregl.GeoJSONSource | undefined;
+      if (existingSource && typeof existingSource.setData === 'function') {
+        existingSource.setData(featureCollection);
+        this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
+      } else if (!existingSource) {
         this.map.addSource(sourceId, sourceConfig);
         this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
       }
 
-      // Add layer
-      if (!this.map.getLayer(layerId)) {
-        const layerConfig = {
-          id: layerId,
-          type: type as maplibregl.LayerSpecification['type'],
-          source: sourceId,
-          paint: layerPaint,
-        };
-        this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
-        this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig);
-        // Track as user overlay layer for deck.gl ordering
-        this.userOverlayLayerIds.push(layerId);
+      // Add or replace layer
+      if (this.map.getLayer(layerId)) {
+        this.map.removeLayer(layerId);
+        const idx = this.userOverlayLayerIds.indexOf(layerId);
+        if (idx >= 0) this.userOverlayLayerIds.splice(idx, 1);
       }
+      const layerConfig = {
+        id: layerId,
+        type: type as maplibregl.LayerSpecification['type'],
+        source: sourceId,
+        paint: layerPaint,
+      };
+      this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
+      this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig);
+      this.userOverlayLayerIds.push(layerId);
 
       // Fit bounds
       if (fitBounds && features.length > 0) {
@@ -6463,10 +6697,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   private handleRemoveFlatGeobuf(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-
     const name = (kwargs.name as string) || (args[0] as string);
     if (!name) return;
+
+    this.cancelAsyncLayerOp(name);
+    if (!this.map) return;
 
     const layerId = name;
     const sourceId = `${name}-source`;
@@ -6475,6 +6710,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       this.map.removeLayer(layerId);
       this.stateManager.removeLayer(layerId);
     }
+
+    const idx = this.userOverlayLayerIds.indexOf(layerId);
+    if (idx >= 0) this.userOverlayLayerIds.splice(idx, 1);
 
     if (this.map.getSource(sourceId)) {
       this.map.removeSource(sourceId);
@@ -6632,11 +6870,27 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   destroy(): void {
+    this.isDestroyed = true;
+    this.pendingAsyncOps.clear();
+    this.styleChangeToken++;
+
     // Clean up plugins
     this.pluginInstances.forEach((_instance, name) => {
       this.handleRemovePlugin([name], {});
     });
     this.pluginInstances.clear();
+
+    // Clean up UI enhancement controls & timers (swipe/split, time slider, coordinates, sliders, style switcher)
+    this.handleRemoveTimeSlider([], {});
+    this.handleRemoveSwipeMap([], {});
+    this.handleRemoveCoordinatesControl([], {});
+    this.handleRemoveStyleSwitcher([], {});
+    for (const layerId of Array.from(this.opacitySliderContainer.keys())) {
+      this.removeOpacitySliderForLayer(layerId);
+    }
+    for (const layerId of Array.from(this.popupLayerHandlers.keys())) {
+      this.removeLayerPopupHandlers(layerId);
+    }
 
     // Clean up split map
     if (this.splitActive) {

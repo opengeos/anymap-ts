@@ -569,18 +569,13 @@ class TestMapLibreHtmlExport:
         m.to_html(filepath=str(fpath))
         assert fpath.exists()
 
-    def test_to_html_includes_deck_layer_control_order_sync(self):
+    def test_to_html_embeds_real_bundle_and_mock_model(self):
         m = MapLibreMap(controls={})
+        m.add_basemap("OpenStreetMap")
         html = m.to_html()
-        assert "function handleLayerControlReorder(layerOrder)" in html
-        assert "function syncLayerControlOrder()" in html
-        assert "scheduleLayerControlOrderSync();" in html
-
-    def test_to_html_uses_friendly_basemap_layer_id(self):
-        m = MapLibreMap(controls={})
-        html = m.to_html()
-        assert "const layerId = name;" in html
-        assert "addedLayers.push({ id: layerId, name: name, type: 'raster' });" in html
+        assert 'id="anymap-bundle"' in html
+        assert "function createStandaloneModel(" in html
+        assert "OpenStreetMap" in html
 
 
 class TestPrivatePlugins:

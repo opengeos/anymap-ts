@@ -5,9 +5,14 @@
 
 // Must run before any map is created: MapLibre 6 needs its worker URL set.
 import '../core/maplibreWorker';
+import { addProtocol } from 'maplibre-gl';
+import { Protocol } from 'pmtiles';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { DeckGLRenderer } from './DeckGLRenderer';
 import type { RenderContext } from '../types/anywidget';
+
+const pmtilesProtocol = new Protocol();
+addProtocol('pmtiles', pmtilesProtocol.tile);
 
 /**
  * Store renderer reference on element for cleanup and multi-cell support.

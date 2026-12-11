@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .basemaps import get_basemap_url
 from .utils import (
     to_geojson,
@@ -156,7 +156,7 @@ class OpenLayersMap(MapWidget):
             opacity: Layer opacity.
             **kwargs: Additional options.
         """
-        layer_id = name or f"tiles-{len(self._layers)}"
+        layer_id = name or self._next_id("tiles")
 
         self.call_js_method(
             "addTileLayer",
@@ -212,7 +212,7 @@ class OpenLayersMap(MapWidget):
             )
             return
 
-        layer_id = name or f"vector-{len(self._layers)}"
+        layer_id = name or self._next_id("vector")
 
         if style is None:
             style = self._get_default_style(geojson)
@@ -281,7 +281,7 @@ class OpenLayersMap(MapWidget):
             fit_bounds: Whether to fit map to data bounds.
             **kwargs: Additional options.
         """
-        layer_id = name or f"geojson-url-{len(self._layers)}"
+        layer_id = name or self._next_id("geojson-url")
 
         if style is None:
             style = {
@@ -368,7 +368,7 @@ class OpenLayersMap(MapWidget):
             **kwargs: Additional options.
         """
         geojson = to_geojson(data)
-        layer_id = name or f"heatmap-{len(self._layers)}"
+        layer_id = name or self._next_id("heatmap")
 
         self.call_js_method(
             "addHeatmap",
@@ -418,7 +418,7 @@ class OpenLayersMap(MapWidget):
             **kwargs: Additional options.
         """
         geojson = to_geojson(data)
-        layer_id = name or f"cluster-{len(self._layers)}"
+        layer_id = name or self._next_id("cluster")
 
         self.call_js_method(
             "addClusterLayer",
@@ -485,7 +485,7 @@ class OpenLayersMap(MapWidget):
             **kwargs: Additional options.
         """
         geojson = to_geojson(data)
-        layer_id = name or f"choropleth-{len(self._layers)}"
+        layer_id = name or self._next_id("choropleth")
 
         features = geojson.get("features", [])
         values = []
@@ -550,7 +550,7 @@ class OpenLayersMap(MapWidget):
             attribution: Attribution text.
             **kwargs: Additional WMS parameters.
         """
-        layer_id = name or f"wms-{len(self._layers)}"
+        layer_id = name or self._next_id("wms")
 
         self.call_js_method(
             "addWMSLayer",
@@ -592,7 +592,7 @@ class OpenLayersMap(MapWidget):
             attribution: Attribution text.
             **kwargs: Additional WMS parameters.
         """
-        layer_id = name or f"imagewms-{len(self._layers)}"
+        layer_id = name or self._next_id("imagewms")
 
         self.call_js_method(
             "addImageWMSLayer",
@@ -639,7 +639,7 @@ class OpenLayersMap(MapWidget):
             opacity: Layer opacity.
             **kwargs: Additional options.
         """
-        layer_id = name or f"wmts-{len(self._layers)}"
+        layer_id = name or self._next_id("wmts")
 
         self.call_js_method(
             "addWMTSLayer",
@@ -684,7 +684,7 @@ class OpenLayersMap(MapWidget):
             max_zoom: Maximum zoom level.
             **kwargs: Additional options.
         """
-        layer_id = name or f"vectortile-{len(self._layers)}"
+        layer_id = name or self._next_id("vectortile")
 
         self.call_js_method(
             "addVectorTileLayer",
@@ -723,7 +723,7 @@ class OpenLayersMap(MapWidget):
             opacity: Layer opacity.
             **kwargs: Additional options.
         """
-        layer_id = name or f"image-{len(self._layers)}"
+        layer_id = name or self._next_id("image")
 
         self.call_js_method(
             "addImageLayer",
@@ -959,7 +959,7 @@ class OpenLayersMap(MapWidget):
             draggable: Whether the marker can be dragged.
             **kwargs: Additional options.
         """
-        marker_id = name or f"marker-{len(self._layers)}"
+        marker_id = name or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             lng,
@@ -1030,7 +1030,8 @@ class OpenLayersMap(MapWidget):
 
     def clear_draw_data(self) -> None:
         """Clear all drawn features."""
-        self.call_js_method("clearDrawData")
+        self._draw_data = {"type": "FeatureCollection", "features": []}
+        self._call_js_method_ephemeral("clearDrawData")
 
     @property
     def draw_data(self) -> Dict:
@@ -1114,14 +1115,7 @@ class OpenLayersMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for the map."""
-        template_path = Path(__file__).parent / "templates" / "openlayers.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
+        """Generate standalone HTML for the map using the built OpenLayers bundle."""
         state = {
             "center": self.center,
             "zoom": self.zoom,
@@ -1130,49 +1124,9 @@ class OpenLayersMap(MapWidget):
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
+            "sources": self._sources,
             "controls": self._controls,
+            "draw_data": self._draw_data,
             "js_calls": self._js_calls,
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
-
-    def _get_default_template(self) -> str:
-        """Get default HTML template."""
-        return """<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>OpenLayers Map</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.0.0/ol.css">
-    <script src="https://cdn.jsdelivr.net/npm/ol@v10.0.0/dist/ol.js"></script>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { height: 100%; }
-        #map { position: absolute; top: 0; bottom: 0; width: 100%; }
-    </style>
-</head>
-<body>
-    <div id="map"></div>
-    <script>
-        const state = {{state}};
-
-        const map = new ol.Map({
-            target: 'map',
-            view: new ol.View({
-                center: ol.proj.fromLonLat(state.center),
-                zoom: state.zoom
-            })
-        });
-
-        for (const call of state.js_calls || []) {
-            executeMethod(call.method, call.args, call.kwargs);
-        }
-
-        function executeMethod(method, args, kwargs) {
-            console.log('Executing:', method, args, kwargs);
-        }
-    </script>
-</body>
-</html>"""
+        return self._generate_bundle_html(state)

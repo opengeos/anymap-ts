@@ -1,57 +1,60 @@
 /**
- * State manager for tracking layers, sources, and controls.
+ * Local in-memory state manager for tracking layers, sources, and controls.
+ *
+ * Python owns the synced ``_layers``, ``_sources``, and ``_controls`` traits.
+ * Keeping StateManager local to the frontend renderer prevents GeoJSON/FlatGeobuf
+ * data from being serialized back to the kernel, eliminates O(N²) redisplay
+ * round-trips, and avoids frontend writes racing with busy Python cells.
  */
 
 import type { MapWidgetModel, LayerState, SourceState, ControlState } from '../types/anywidget';
 import type { LayerConfig, SourceConfig } from '../types/maplibre';
 
 /**
- * Manages map state for persistence across cells and HTML export.
+ * Manages frontend map state locally (for style switches, split maps, and
+ * layer/control tracking) without writing back to Python-owned traits.
  */
 export class StateManager {
-  private model: MapWidgetModel;
+  private layers: Map<string, LayerState> = new Map();
+  private sources: Map<string, SourceState> = new Map();
+  private controls: Map<string, ControlState> = new Map();
 
-  constructor(model: MapWidgetModel) {
-    this.model = model;
+  constructor(_model: MapWidgetModel) {
+    // Model parameter kept for API compatibility; Python owns synced state dicts.
   }
 
   /**
-   * Add a layer to the state.
+   * Add or update a layer in local state.
    */
-  addLayer(layerId: string, config: LayerConfig): void {
-    const layers = this.model.get('_layers') || {};
+  addLayer(layerId: string, config: LayerConfig | { id?: string; type: string; source?: string }): void {
+    const extra = config as unknown as Record<string, unknown>;
     const layerState: LayerState = {
-      id: config.id,
-      type: config.type,
-      source: config.source,
-      paint: config.paint,
-      layout: config.layout,
-      visible: true,
-      opacity: 1,
+      ...extra,
+      id: (extra.id as string) || layerId,
+      type: String(extra.type ?? ''),
+      source: String(extra.source ?? ''),
+      paint: extra.paint as Record<string, unknown> | undefined,
+      layout: extra.layout as Record<string, unknown> | undefined,
+      visible: extra.visible !== false,
+      opacity: typeof extra.opacity === 'number' ? extra.opacity : 1,
     };
-    this.model.set('_layers', { ...layers, [layerId]: layerState });
-    this.model.save_changes();
+    this.layers.set(layerId, layerState);
   }
 
   /**
-   * Remove a layer from the state.
+   * Remove a layer from local state.
    */
   removeLayer(layerId: string): void {
-    const layers = { ...this.model.get('_layers') };
-    delete layers[layerId];
-    this.model.set('_layers', layers);
-    this.model.save_changes();
+    this.layers.delete(layerId);
   }
 
   /**
    * Update layer visibility.
    */
   setLayerVisibility(layerId: string, visible: boolean): void {
-    const layers = { ...this.model.get('_layers') };
-    if (layers[layerId]) {
-      layers[layerId] = { ...layers[layerId], visible };
-      this.model.set('_layers', layers);
-      this.model.save_changes();
+    const existing = this.layers.get(layerId);
+    if (existing) {
+      this.layers.set(layerId, { ...existing, visible });
     }
   }
 
@@ -59,11 +62,9 @@ export class StateManager {
    * Update layer opacity.
    */
   setLayerOpacity(layerId: string, opacity: number): void {
-    const layers = { ...this.model.get('_layers') };
-    if (layers[layerId]) {
-      layers[layerId] = { ...layers[layerId], opacity };
-      this.model.set('_layers', layers);
-      this.model.save_changes();
+    const existing = this.layers.get(layerId);
+    if (existing) {
+      this.layers.set(layerId, { ...existing, opacity });
     }
   }
 
@@ -71,12 +72,10 @@ export class StateManager {
    * Update layer filter.
    */
   setLayerFilter(layerId: string, filter: unknown[] | null): void {
-    const layers = { ...this.model.get('_layers') };
-    if (layers[layerId]) {
-      const { filter: _oldFilter, ...rest } = layers[layerId];
-      layers[layerId] = filter ? { ...rest, filter } : { ...rest };
-      this.model.set('_layers', layers);
-      this.model.save_changes();
+    const existing = this.layers.get(layerId);
+    if (existing) {
+      const { filter: _oldFilter, ...rest } = existing;
+      this.layers.set(layerId, filter ? { ...rest, filter } : { ...rest });
     }
   }
 
@@ -84,94 +83,90 @@ export class StateManager {
    * Get layer state.
    */
   getLayer(layerId: string): LayerState | undefined {
-    return this.model.get('_layers')?.[layerId];
+    return this.layers.get(layerId);
   }
 
   /**
-   * Get all layers.
+   * Get all layers in insertion order.
    */
   getLayers(): Record<string, LayerState> {
-    return this.model.get('_layers') || {};
+    const out: Record<string, LayerState> = {};
+    for (const [id, state] of this.layers.entries()) {
+      out[id] = state;
+    }
+    return out;
   }
 
   /**
-   * Add a source to the state.
+   * Add or update a source in local state.
    */
-  addSource(sourceId: string, config: SourceConfig): void {
-    const sources = this.model.get('_sources') || {};
+  addSource(sourceId: string, config: SourceConfig | { type: string }): void {
+    const extra = config as unknown as Record<string, unknown>;
     const sourceState: SourceState = {
-      type: config.type,
-      data: config.data,
-      url: config.url,
-      urls: config.urls,
-      tiles: config.tiles,
-      tileSize: config.tileSize,
-      attribution: config.attribution,
-      coordinates: config.coordinates,
+      ...extra,
+      type: String(extra.type ?? ''),
     };
-    this.model.set('_sources', { ...sources, [sourceId]: sourceState });
-    this.model.save_changes();
+    this.sources.set(sourceId, sourceState);
   }
 
   /**
-   * Remove a source from the state.
+   * Remove a source from local state.
    */
   removeSource(sourceId: string): void {
-    const sources = { ...this.model.get('_sources') };
-    delete sources[sourceId];
-    this.model.set('_sources', sources);
-    this.model.save_changes();
+    this.sources.delete(sourceId);
   }
 
   /**
    * Get source state.
    */
   getSource(sourceId: string): SourceState | undefined {
-    return this.model.get('_sources')?.[sourceId];
+    return this.sources.get(sourceId);
   }
 
   /**
-   * Get all sources.
+   * Get all sources in insertion order.
    */
   getSources(): Record<string, SourceState> {
-    return this.model.get('_sources') || {};
+    const out: Record<string, SourceState> = {};
+    for (const [id, state] of this.sources.entries()) {
+      out[id] = state;
+    }
+    return out;
   }
 
   /**
-   * Add a control to the state.
+   * Add or update a control in local state.
    */
   addControl(controlId: string, type: string, position: string, options?: Record<string, unknown>): void {
-    const controls = this.model.get('_controls') || {};
-    const controlState: ControlState = {
+    this.controls.set(controlId, {
       type,
       position,
       options,
-    };
-    this.model.set('_controls', { ...controls, [controlId]: controlState });
-    this.model.save_changes();
+    });
   }
 
   /**
-   * Remove a control from the state.
+   * Remove a control from local state.
    */
   removeControl(controlId: string): void {
-    const controls = { ...this.model.get('_controls') };
-    delete controls[controlId];
-    this.model.set('_controls', controls);
-    this.model.save_changes();
+    this.controls.delete(controlId);
   }
 
   /**
    * Get control state.
    */
   getControl(controlId: string): ControlState | undefined {
-    return this.model.get('_controls')?.[controlId];
+    return this.controls.get(controlId);
   }
 
   /**
    * Get all controls.
    */
   getControls(): Record<string, ControlState> {
-    return this.model.get('_controls') || {};
+    const out: Record<string, ControlState> = {};
+    for (const [id, state] of this.controls.entries()) {
+      out[id] = state;
+    }
+    return out;
   }
 }

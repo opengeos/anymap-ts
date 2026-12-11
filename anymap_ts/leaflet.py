@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .basemaps import get_basemap_url
 from .utils import fetch_geojson, to_geojson, get_bounds, infer_layer_type
 
@@ -221,7 +221,7 @@ class LeafletMap(MapWidget):
         if geojson.get("type") == "url":
             geojson = fetch_geojson(geojson["url"])
 
-        layer_id = name or f"vector-{len(self._layers)}"
+        layer_id = name or self._next_id("vector")
 
         if style is None:
             layer_type = _infer_leaflet_type(geojson)
@@ -305,7 +305,7 @@ class LeafletMap(MapWidget):
             opacity: Layer opacity (0 to 1).
             **kwargs: Additional options.
         """
-        layer_id = name or f"tiles-{len(self._layers)}"
+        layer_id = name or self._next_id("tiles")
 
         self.call_js_method(
             "addTileLayer",
@@ -352,7 +352,7 @@ class LeafletMap(MapWidget):
             version: WMS version string.
             **kwargs: Additional WMS parameters.
         """
-        layer_id = name or f"wms-{len(self._layers)}"
+        layer_id = name or self._next_id("wms")
 
         self.call_js_method(
             "addWMSLayer",
@@ -536,7 +536,7 @@ class LeafletMap(MapWidget):
             data: List of marker dicts.
             name: Layer group name.
         """
-        layer_id = name or f"markers-{len(self._layers)}"
+        layer_id = name or self._next_id("markers")
         self.call_js_method("addMarkers", data=data, name=layer_id)
         self._layers = {
             **self._layers,
@@ -584,7 +584,7 @@ class LeafletMap(MapWidget):
             popup: Popup HTML content.
             tooltip: Tooltip text.
         """
-        layer_id = name or f"circle-marker-{len(self._layers)}"
+        layer_id = name or self._next_id("circle-marker")
         self.call_js_method(
             "addCircleMarker",
             lng,
@@ -633,7 +633,7 @@ class LeafletMap(MapWidget):
             popup: Popup HTML content.
             tooltip: Tooltip text.
         """
-        layer_id = name or f"circle-{len(self._layers)}"
+        layer_id = name or self._next_id("circle")
         self.call_js_method(
             "addCircle",
             lng,
@@ -678,7 +678,7 @@ class LeafletMap(MapWidget):
             tooltip: Tooltip text.
             fit_bounds: Whether to fit map to polyline bounds.
         """
-        layer_id = name or f"polyline-{len(self._layers)}"
+        layer_id = name or self._next_id("polyline")
         kw: Dict[str, Any] = {
             "coordinates": [list(c) for c in coordinates],
             "name": layer_id,
@@ -727,7 +727,7 @@ class LeafletMap(MapWidget):
             tooltip: Tooltip text.
             fit_bounds: Whether to fit map to polygon bounds.
         """
-        layer_id = name or f"polygon-{len(self._layers)}"
+        layer_id = name or self._next_id("polygon")
         self.call_js_method(
             "addPolygon",
             coordinates=[list(c) for c in coordinates],
@@ -771,7 +771,7 @@ class LeafletMap(MapWidget):
             popup: Popup HTML content.
             tooltip: Tooltip text.
         """
-        layer_id = name or f"rectangle-{len(self._layers)}"
+        layer_id = name or self._next_id("rectangle")
         self.call_js_method(
             "addRectangle",
             bounds=list(bounds),
@@ -810,7 +810,7 @@ class LeafletMap(MapWidget):
             opacity: Image opacity (0 to 1).
             interactive: Whether the overlay responds to mouse events.
         """
-        layer_id = name or f"image-{len(self._layers)}"
+        layer_id = name or self._next_id("image")
         self.call_js_method(
             "addImageOverlay",
             url,
@@ -845,7 +845,7 @@ class LeafletMap(MapWidget):
             loop: Whether to loop the video.
             muted: Whether to mute the video.
         """
-        layer_id = name or f"video-{len(self._layers)}"
+        layer_id = name or self._next_id("video")
         self.call_js_method(
             "addVideoOverlay",
             url=url if isinstance(url, list) else [url],
@@ -900,7 +900,7 @@ class LeafletMap(MapWidget):
             lat_column: Column name for latitude (DataFrame input).
             lng_column: Column name for longitude (DataFrame input).
         """
-        layer_id = name or f"heatmap-{len(self._layers)}"
+        layer_id = name or self._next_id("heatmap")
         heat_data = self._normalize_heatmap_data(
             data, value_column, lat_column, lng_column
         )
@@ -1034,7 +1034,7 @@ class LeafletMap(MapWidget):
             legend_position: Legend position on the map.
         """
         geojson = to_geojson(data)
-        layer_id = name or f"choropleth-{len(self._layers)}"
+        layer_id = name or self._next_id("choropleth")
 
         if colors is None:
             colors = COLORS_YLGNBU
@@ -1160,95 +1160,15 @@ class LeafletMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for the map."""
-        template_path = Path(__file__).parent / "templates" / "leaflet.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
+        """Generate standalone HTML for the map using the built Leaflet bundle."""
         state = {
             "center": self.center,
             "zoom": self.zoom,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
+            "sources": self._sources,
             "controls": self._controls,
             "js_calls": self._js_calls,
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
-
-    def _get_default_template(self) -> str:
-        """Get default HTML template."""
-        return """<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>{{title}}</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <style>
-        body { margin: 0; padding: 0; }
-        #map { position: absolute; top: 0; bottom: 0; width: 100%; }
-    </style>
-</head>
-<body>
-    <div id="map"></div>
-    <script>
-        const state = {{state}};
-        const map = L.map('map').setView([state.center[1], state.center[0]], state.zoom);
-        for (const call of state.js_calls || []) {
-            try { executeMethod(call.method, call.args, call.kwargs); }
-            catch (e) { console.error('Error executing', call.method, e); }
-        }
-
-        function executeMethod(method, args, kwargs) {
-            switch (method) {
-                case 'addBasemap':
-                case 'addTileLayer':
-                    L.tileLayer(args[0], {
-                        attribution: kwargs.attribution || '',
-                        maxZoom: kwargs.maxZoom || 22,
-                        minZoom: kwargs.minZoom || 0,
-                        opacity: kwargs.opacity || 1
-                    }).addTo(map);
-                    break;
-                case 'addGeoJSON': {
-                    const style = kwargs.style || { color: '#3388ff', weight: 2, opacity: 0.8, fillOpacity: 0.5 };
-                    const layer = L.geoJSON(kwargs.data, {
-                        style: style,
-                        pointToLayer: (f, ll) => L.circleMarker(ll, style)
-                    }).addTo(map);
-                    if (kwargs.fitBounds) map.fitBounds(layer.getBounds(), { padding: [50, 50] });
-                    break;
-                }
-                case 'addControl': {
-                    const pos = kwargs.position || 'topright';
-                    if (args[0] === 'zoom' || args[0] === 'navigation') L.control.zoom({ position: pos }).addTo(map);
-                    else if (args[0] === 'scale') L.control.scale({ position: pos, imperial: false }).addTo(map);
-                    break;
-                }
-                case 'addMarker': {
-                    const mk = L.marker([args[1], args[0]]).addTo(map);
-                    if (kwargs.popup) mk.bindPopup(kwargs.popup);
-                    break;
-                }
-                case 'flyTo':
-                    map.flyTo([args[1], args[0]], kwargs.zoom || map.getZoom(), { duration: (kwargs.duration || 2000) / 1000 });
-                    break;
-                case 'fitBounds': {
-                    const b = args[0];
-                    map.fitBounds([[b[1], b[0]], [b[3], b[2]]], { padding: [kwargs.padding || 50, kwargs.padding || 50] });
-                    break;
-                }
-                default:
-                    console.log('Unknown method:', method);
-            }
-        }
-    </script>
-</body>
-</html>"""
+        return self._generate_bundle_html(state)

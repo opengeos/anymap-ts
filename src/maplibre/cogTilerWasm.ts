@@ -16,7 +16,8 @@ export const COG_WASM_PROTOCOL = 'cog-wasm';
 
 const MODULE_OVERRIDE_SYMBOL = Symbol.for('anymap-ts.cog-tiler-wasm.override');
 const PROTOCOL_REGISTRY_SYMBOL = Symbol.for('anymap-ts.cog-wasm.registry');
-const PROTOCOL_REGISTERED_SYMBOL = Symbol.for('anymap-ts.cog-wasm.registered');
+const PROTOCOL_REGISTERED_FNS_SYMBOL = Symbol.for('anymap-ts.cog-wasm.registered-fns');
+const INSTANCE_COUNTER_SYMBOL = Symbol.for('anymap-ts.cog-wasm.instance-counter');
 
 export interface CogWasmRenderOptions {
   min?: number;
@@ -97,17 +98,29 @@ interface RegistryEntry {
   render: CogWasmRenderOptions;
   revision: number;
   sourceId: string;
+  tileSize: number;
+  attribution: string;
+  bounds?: [number, number, number, number];
+  opacity: number;
+  visible: boolean;
+  beforeId?: string;
 }
 
 type GlobalCogWasmState = typeof globalThis & {
   [MODULE_OVERRIDE_SYMBOL]?: CogTilerWasmModule;
   [PROTOCOL_REGISTRY_SYMBOL]?: globalThis.Map<string, RegistryEntry>;
-  [PROTOCOL_REGISTERED_SYMBOL]?: boolean;
+  [PROTOCOL_REGISTERED_FNS_SYMBOL]?: WeakSet<Function>;
+  [INSTANCE_COUNTER_SYMBOL]?: number;
 };
 
 const moduleCache = new globalThis.Map<string, Promise<CogTilerWasmModule>>();
 
-let instanceCounter = 0;
+function nextInstanceId(): string {
+  const g = globalThis as GlobalCogWasmState;
+  const next = (g[INSTANCE_COUNTER_SYMBOL] ?? 0) + 1;
+  g[INSTANCE_COUNTER_SYMBOL] = next;
+  return `m${next}`;
+}
 
 /**
  * Decode a base64 string into a Uint8Array.
@@ -241,13 +254,19 @@ export function parseCogWasmTileUrl(
 }
 
 /**
- * Register the shared `cog-wasm://` MapLibre custom protocol once globally.
+ * Register the shared `cog-wasm://` MapLibre custom protocol once per
+ * `addProtocolFn` (so separate bundles such as `maplibre.js` and `deckgl.js`
+ * each register the protocol on their own bundled MapLibre instance).
  */
 export function ensureCogWasmProtocol(
   addProtocolFn: typeof maplibregl.addProtocol = maplibregl.addProtocol,
 ): void {
   const g = globalThis as GlobalCogWasmState;
-  if (g[PROTOCOL_REGISTERED_SYMBOL]) return;
+  if (!g[PROTOCOL_REGISTERED_FNS_SYMBOL]) {
+    g[PROTOCOL_REGISTERED_FNS_SYMBOL] = new WeakSet<Function>();
+  }
+  const registeredFns = g[PROTOCOL_REGISTERED_FNS_SYMBOL];
+  if (registeredFns.has(addProtocolFn)) return;
 
   const registry = getProtocolRegistry();
   addProtocolFn(COG_WASM_PROTOCOL, async (params: { url: string }) => {
@@ -268,7 +287,7 @@ export function ensureCogWasmProtocol(
       return { data: new Uint8Array() };
     }
   });
-  g[PROTOCOL_REGISTERED_SYMBOL] = true;
+  registeredFns.add(addProtocolFn);
 }
 
 /**
@@ -278,14 +297,17 @@ export class CogWasmLayerManager {
   private readonly instanceId: string;
   private readonly map: MapLibreMap;
   private readonly localKeys: globalThis.Map<string, string> = new globalThis.Map();
+  private readonly pendingTokens: globalThis.Map<string, number> = new globalThis.Map();
   private readonly addProtocolFn: typeof maplibregl.addProtocol;
+  private opSeq: number = 0;
+  private destroyed: boolean = false;
 
   constructor(
     map: MapLibreMap,
     addProtocolFn: typeof maplibregl.addProtocol = maplibregl.addProtocol,
   ) {
     this.map = map;
-    this.instanceId = `m${++instanceCounter}`;
+    this.instanceId = nextInstanceId();
     this.addProtocolFn = addProtocolFn;
   }
 
@@ -300,15 +322,24 @@ export class CogWasmLayerManager {
   /**
    * Open a COG (remote URL or in-memory bytes/base64) and add it as a native
    * MapLibre raster source + layer served via the `cog-wasm://` protocol.
+   * Returns `null` if the layer was removed or the manager was destroyed
+   * before opening completed.
    */
   async addLayer(opts: AddCogWasmLayerOptions): Promise<{
     id: string;
     bounds: number[];
     crsLabel: string;
     info: Record<string, unknown>;
-  }> {
+  } | null> {
+    if (this.destroyed) return null;
+    const token = ++this.opSeq;
+    this.pendingTokens.set(opts.id, token);
+
     ensureCogWasmProtocol(this.addProtocolFn);
     const mod = await loadCogTilerWasm(opts.cogTilerUrl || COG_TILER_WASM_URL);
+    if (this.destroyed || this.pendingTokens.get(opts.id) !== token) {
+      return null;
+    }
 
     let cogInput: string | Uint8Array | ArrayBuffer;
     if (opts.isBase64 && typeof opts.source === 'string') {
@@ -318,6 +349,11 @@ export class CogWasmLayerManager {
     }
 
     const cogSource = await mod.openCog(cogInput);
+    if (this.destroyed || this.pendingTokens.get(opts.id) !== token) {
+      return null;
+    }
+    this.pendingTokens.delete(opts.id);
+
     const key = this.layerKey(opts.id);
     const sourceId = `${opts.id}-cog-wasm-source`;
     const render = buildRenderOptions(opts);
@@ -328,53 +364,33 @@ export class CogWasmLayerManager {
       this.removeLayer(opts.id);
     }
 
-    const entry: RegistryEntry = {
-      source: cogSource,
-      render,
-      revision: 0,
-      sourceId,
-    };
-    registry.set(key, entry);
-    this.localKeys.set(opts.id, key);
-
     const bounds = cogSource.boundsLonLat;
     const validBounds =
       Array.isArray(bounds) &&
       bounds.length === 4 &&
       bounds.every((v) => typeof v === 'number' && Number.isFinite(v));
 
-    if (this.map.getLayer(opts.id)) {
-      this.map.removeLayer(opts.id);
-    }
-    if (this.map.getSource(sourceId)) {
-      this.map.removeSource(sourceId);
-    }
-
-    const sourceSpec: maplibregl.RasterSourceSpecification = {
-      type: 'raster',
-      tiles: [this.tileUrl(key, entry.revision)],
-      tileSize: opts.tileSize ?? 256,
-      attribution: opts.attribution ?? '',
-      ...(validBounds
-        ? { bounds: bounds as [number, number, number, number] }
-        : {}),
-    };
-    this.map.addSource(sourceId, sourceSpec);
-
     const opacity = typeof opts.opacity === 'number' ? opts.opacity : 1.0;
     const visible = opts.visible !== false;
-    const layerSpec: maplibregl.RasterLayerSpecification = {
-      id: opts.id,
-      type: 'raster',
-      source: sourceId,
-      paint: {
-        'raster-opacity': opacity,
-      },
-      layout: {
-        visibility: visible ? 'visible' : 'none',
-      },
+    const tileSize = opts.tileSize ?? 256;
+    const attribution = opts.attribution ?? '';
+
+    const entry: RegistryEntry = {
+      source: cogSource,
+      render,
+      revision: 0,
+      sourceId,
+      tileSize,
+      attribution,
+      bounds: validBounds ? (bounds as [number, number, number, number]) : undefined,
+      opacity,
+      visible,
+      beforeId: opts.beforeId,
     };
-    this.map.addLayer(layerSpec, opts.beforeId);
+    registry.set(key, entry);
+    this.localKeys.set(opts.id, key);
+
+    this.attachLayerToMap(opts.id, key, entry);
 
     if (opts.fitBounds !== false && validBounds) {
       this.map.fitBounds(
@@ -399,6 +415,73 @@ export class CogWasmLayerManager {
       crsLabel: cogSource.crsLabel,
       info,
     };
+  }
+
+  private attachLayerToMap(layerId: string, key: string, entry: RegistryEntry): void {
+    if (this.map.getLayer(layerId)) {
+      this.map.removeLayer(layerId);
+    }
+    if (this.map.getSource(entry.sourceId)) {
+      this.map.removeSource(entry.sourceId);
+    }
+
+    const sourceSpec: maplibregl.RasterSourceSpecification = {
+      type: 'raster',
+      tiles: [this.tileUrl(key, entry.revision)],
+      tileSize: entry.tileSize,
+      attribution: entry.attribution,
+      ...(entry.bounds ? { bounds: entry.bounds } : {}),
+    };
+    this.map.addSource(entry.sourceId, sourceSpec);
+
+    const layerSpec: maplibregl.RasterLayerSpecification = {
+      id: layerId,
+      type: 'raster',
+      source: entry.sourceId,
+      paint: {
+        'raster-opacity': entry.opacity,
+      },
+      layout: {
+        visibility: entry.visible ? 'visible' : 'none',
+      },
+    };
+    const beforeId =
+      entry.beforeId && this.map.getLayer(entry.beforeId) ? entry.beforeId : undefined;
+    this.map.addLayer(layerSpec, beforeId);
+  }
+
+  /**
+   * Re-attach all open WASM COG layers after a basemap/style change.
+   */
+  reattachAll(): void {
+    if (this.destroyed) return;
+    const registry = getProtocolRegistry();
+    for (const [layerId, key] of this.localKeys.entries()) {
+      const entry = registry.get(key);
+      if (entry && !this.map.getLayer(layerId)) {
+        this.attachLayerToMap(layerId, key, entry);
+      }
+    }
+  }
+
+  /**
+   * Record visibility change so reattachAll() preserves it across style switches.
+   */
+  setLayerVisibility(layerId: string, visible: boolean): void {
+    const key = this.localKeys.get(layerId);
+    if (!key) return;
+    const entry = getProtocolRegistry().get(key);
+    if (entry) entry.visible = visible;
+  }
+
+  /**
+   * Record opacity change so reattachAll() preserves it across style switches.
+   */
+  setLayerOpacity(layerId: string, opacity: number): void {
+    const key = this.localKeys.get(layerId);
+    if (!key) return;
+    const entry = getProtocolRegistry().get(key);
+    if (entry) entry.opacity = opacity;
   }
 
   /**
@@ -431,8 +514,11 @@ export class CogWasmLayerManager {
       }
     }
 
-    if (typeof opts.opacity === 'number' && this.map.getLayer(opts.id)) {
-      this.map.setPaintProperty(opts.id, 'raster-opacity', opts.opacity);
+    if (typeof opts.opacity === 'number') {
+      entry.opacity = opts.opacity;
+      if (this.map.getLayer(opts.id)) {
+        this.map.setPaintProperty(opts.id, 'raster-opacity', opts.opacity);
+      }
     }
 
     return true;
@@ -462,18 +548,19 @@ export class CogWasmLayerManager {
   }
 
   /**
-   * Check whether a layer ID is managed by this manager.
+   * Check whether a layer ID is managed (or currently loading) by this manager.
    */
   hasLayer(layerId: string): boolean {
-    return this.localKeys.has(layerId);
+    return this.localKeys.has(layerId) || this.pendingTokens.has(layerId);
   }
 
   /**
-   * Remove a WASM COG layer and free its registry entry.
+   * Remove a WASM COG layer (or cancel its in-flight load) and free its registry entry.
    */
   removeLayer(layerId: string): boolean {
+    const hadPending = this.pendingTokens.delete(layerId);
     const key = this.localKeys.get(layerId);
-    if (!key) return false;
+    if (!key) return hadPending;
     const registry = getProtocolRegistry();
     const entry = registry.get(key);
 
@@ -493,6 +580,8 @@ export class CogWasmLayerManager {
    * Remove all layers belonging to this renderer instance.
    */
   destroy(): void {
+    this.destroyed = true;
+    this.pendingTokens.clear();
     const registry = getProtocolRegistry();
     for (const [layerId, key] of this.localKeys.entries()) {
       const entry = registry.get(key);

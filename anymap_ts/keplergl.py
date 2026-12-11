@@ -133,6 +133,39 @@ class KeplerGLMap(MapWidget):
             data=processed_data,
         )
 
+    @staticmethod
+    def _to_json_value(val: Any) -> Any:
+        """Convert a DataFrame cell value to a JSON-serializable primitive."""
+        if val is None or isinstance(val, (bool, int, str)):
+            return val
+        if isinstance(val, float):
+            return None if val != val else val
+        if hasattr(val, "isoformat"):
+            if getattr(val, "__class__", None).__name__ == "NaTType":
+                return None
+            try:
+                return val.isoformat()
+            except ValueError:
+                return None
+        if hasattr(val, "item") and callable(val.item):
+            try:
+                scalar = val.item()
+                if isinstance(scalar, float) and scalar != scalar:
+                    return None
+                return scalar
+            except Exception:
+                pass
+        try:
+            if val != val:
+                return None
+        except Exception:
+            pass
+        if isinstance(val, (list, tuple)):
+            return [KeplerGLMap._to_json_value(v) for v in val]
+        if isinstance(val, dict):
+            return {str(k): KeplerGLMap._to_json_value(v) for k, v in val.items()}
+        return str(val)
+
     def _process_data(self, data: Any) -> Dict:
         """Process data into KeplerGL format.
 
@@ -170,8 +203,12 @@ class KeplerGLMap(MapWidget):
 
                     fields.append({"name": col, "type": field_type})
 
-                # Convert to list of lists
-                rows = data.values.tolist()
+                # Convert rows to JSON-serializable Python primitives (handles
+                # pandas.Timestamp, NaT/NaN, datetime, and numpy scalars).
+                rows = [
+                    [self._to_json_value(val) for val in row]
+                    for row in data.itertuples(index=False, name=None)
+                ]
 
                 return {
                     "fields": fields,
@@ -294,6 +331,14 @@ class KeplerGLMap(MapWidget):
         if value is not None:
             filter_config["value"] = value
 
+        config = dict(self.config) if isinstance(self.config, dict) else {}
+        vis_state = dict(config.get("visState", {}))
+        filters = list(vis_state.get("filters", []))
+        filters.append(filter_config)
+        vis_state["filters"] = filters
+        config["visState"] = vis_state
+        self.config = config
+
         self.call_js_method("addFilter", filter=filter_config)
 
     # -------------------------------------------------------------------------
@@ -336,6 +381,14 @@ class KeplerGLMap(MapWidget):
             layer_config["config"]["visConfig"] = vis_config
 
         layer_config["config"].update(kwargs)
+
+        config = dict(self.config) if isinstance(self.config, dict) else {}
+        vis_state = dict(config.get("visState", {}))
+        layers = list(vis_state.get("layers", []))
+        layers.append(layer_config)
+        vis_state["layers"] = layers
+        config["visState"] = vis_state
+        self.config = config
 
         self.call_js_method("addLayer", layer=layer_config)
 

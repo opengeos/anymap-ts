@@ -69,9 +69,12 @@ class PotreeWidget {
   private pointCloudSources: Map<string, PointCloudSource> = new Map();
   private pointCloudList: PointCloudOctree[] = [];
   private lastProcessedCallId: number = 0;
+  private processedCallIds: Set<number> = new Set();
   private animationId: number = 0;
   private resizeObserver: ResizeObserver | null = null;
   private methodHandlers: Map<string, (args: unknown[], kwargs: Record<string, unknown>) => void> = new Map();
+  private readonly onJsCallsChange = (): void => this.processJsCalls();
+  private readonly onCustomMessage = (msg: unknown): void => this.handleCustomMessage(msg);
 
   constructor(model: PotreeModel, el: HTMLElement) {
     this.model = model;
@@ -85,6 +88,8 @@ class PotreeWidget {
     this.methodHandlers.set('setPointCloudVisibility', (args, kwargs) => this.handleSetPointCloudVisibility(args, kwargs));
     this.methodHandlers.set('setCameraPosition', (args, kwargs) => this.handleSetCameraPosition(args, kwargs));
     this.methodHandlers.set('setCameraTarget', (args, kwargs) => this.handleSetCameraTarget(args, kwargs));
+    this.methodHandlers.set('flyTo', (args, kwargs) => this.handleFlyTo(args, kwargs));
+    this.methodHandlers.set('fitBounds', (args, kwargs) => this.handleFitBounds(args, kwargs));
     this.methodHandlers.set('flyToPointCloud', (args, kwargs) => this.handleFlyToPointCloud(args, kwargs));
     this.methodHandlers.set('resetCamera', () => this.handleResetCamera());
     this.methodHandlers.set('setPointBudget', (args, kwargs) => this.handleSetPointBudget(args, kwargs));
@@ -168,11 +173,19 @@ class PotreeWidget {
       await this.loadPointCloud(config.url, name, config.material, config.visible);
     }
 
-    // Process pending JS calls
-    this.processJsCalls();
+    // Listen for model changes and custom comm messages
+    this.model.on('change:_js_calls', this.onJsCallsChange);
+    this.model.on('msg:custom', this.onCustomMessage);
 
-    // Listen for model changes
-    this.model.on('change:_js_calls', () => this.processJsCalls());
+    // Process pending JS calls from trait and request replay from kernel
+    this.processJsCalls();
+    if (typeof this.model.send === 'function') {
+      try {
+        this.model.send({ type: 'request_replay', after_id: this.lastProcessedCallId });
+      } catch {
+        // Offline / mock model
+      }
+    }
 
     // Resize observer
     this.resizeObserver = new ResizeObserver(() => this.onResize());
@@ -205,12 +218,37 @@ class PotreeWidget {
     });
   };
 
+  private handleCustomMessage(msg: unknown): void {
+    if (!msg || typeof msg !== 'object') return;
+    const payload = msg as {
+      type?: string;
+      call?: { id: number; method: string; args: unknown[]; kwargs: Record<string, unknown> };
+      calls?: Array<{ id: number; method: string; args: unknown[]; kwargs: Record<string, unknown> }>;
+    };
+    if (payload.type === 'js_call' && payload.call) {
+      this.dispatchCall(payload.call);
+    } else if (payload.type === 'js_calls_replay' && Array.isArray(payload.calls)) {
+      for (const call of payload.calls) {
+        this.dispatchCall(call);
+      }
+    }
+  }
+
+  private dispatchCall(call: { id: number; method: string; args: unknown[]; kwargs: Record<string, unknown> }): void {
+    if (!call || typeof call.id !== 'number') return;
+    if (this.processedCallIds.has(call.id)) return;
+    this.processedCallIds.add(call.id);
+    if (call.id > this.lastProcessedCallId) {
+      this.lastProcessedCallId = call.id;
+    }
+    this.executeMethod(call);
+  }
+
   private processJsCalls(): void {
     const jsCalls = this.model.get('_js_calls') || [];
     for (const call of jsCalls) {
-      if (call.id > this.lastProcessedCallId) {
-        this.executeMethod(call);
-        this.lastProcessedCallId = call.id;
+      if (call && call.id > this.lastProcessedCallId && !this.processedCallIds.has(call.id)) {
+        this.dispatchCall(call);
       }
     }
   }
@@ -404,6 +442,51 @@ class PotreeWidget {
     this.controls.update();
   }
 
+  private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.camera || !this.controls) return;
+    const x = (args[0] as number | undefined) ?? (kwargs.x as number | undefined) ?? 0;
+    const y = (args[1] as number | undefined) ?? (kwargs.y as number | undefined) ?? 0;
+    const z = (args[2] as number | undefined) ?? (kwargs.z as number | undefined) ?? this.controls.target.z;
+
+    const target = new Vector3(x, y, z);
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    if (offset.lengthSq() === 0) {
+      offset.set(0, -50, 30);
+    }
+    if (typeof kwargs.zoom === 'number' && kwargs.zoom > 0) {
+      const distance = Math.max(1, 1000 / Math.pow(2, kwargs.zoom));
+      offset.setLength(distance);
+    }
+    this.controls.target.copy(target);
+    this.camera.position.copy(target).add(offset);
+    this.controls.update();
+  }
+
+  private handleFitBounds(args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (!this.camera || !this.controls) return;
+    const bounds = args[0] as number[] | undefined;
+    if (!Array.isArray(bounds) || bounds.length < 4) {
+      this.fitToPointClouds();
+      return;
+    }
+    let min: Vector3;
+    let max: Vector3;
+    if (bounds.length >= 6) {
+      min = new Vector3(bounds[0], bounds[1], bounds[2]);
+      max = new Vector3(bounds[3], bounds[4], bounds[5]);
+    } else {
+      min = new Vector3(bounds[0], bounds[1], 0);
+      max = new Vector3(bounds[2], bounds[3], 0);
+    }
+    const box = new Box3(min, max);
+    const center = box.getCenter(new Vector3());
+    const size = box.getSize(new Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 1);
+    this.camera.position.copy(center).add(new Vector3(0, -maxDim * 1.5, maxDim * 0.8));
+    this.controls.target.copy(center);
+    this.controls.update();
+  }
+
   private handleFlyToPointCloud(_args: unknown[], kwargs: Record<string, unknown>): void {
     const name = kwargs.name as string;
     if (name) {
@@ -469,6 +552,8 @@ class PotreeWidget {
   // ---------------------------------------------------------------------------
 
   destroy(): void {
+    this.model.off('change:_js_calls', this.onJsCallsChange);
+    this.model.off('msg:custom', this.onCustomMessage);
     cancelAnimationFrame(this.animationId);
 
     if (this.resizeObserver) {

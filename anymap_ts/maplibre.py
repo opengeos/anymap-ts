@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .basemaps import get_basemap_url, get_maplibre_style
 from .utils import (
     gdf_to_geojson,
@@ -510,7 +510,7 @@ class MapLibreMap(MapWidget):
         """
         geojson = to_geojson(data)
 
-        layer_id = name or f"vector-{len(self._layers)}"
+        layer_id = name or self._next_id("vector")
 
         # Handle URL data - fetch GeoJSON to get bounds and infer layer type
         if geojson.get("type") == "url":
@@ -623,7 +623,7 @@ class MapLibreMap(MapWidget):
             >>> m.add_marker(-122.4, 37.8, popup="San Francisco", tooltip="Hover me!")
             >>> m.add_marker(-122.5, 37.7, scale=1.5, color="#ff0000")
         """
-        marker_id = name or f"marker-{len(self._layers)}"
+        marker_id = name or self._next_id("marker")
 
         self.call_js_method(
             "addMarker",
@@ -697,7 +697,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_markers(cities, popup_column="name", tooltip_column="info", scale=1.5)
         """
-        layer_id = name or f"markers-{len(self._layers)}"
+        layer_id = name or self._next_id("markers")
         markers = []
 
         # Handle GeoDataFrame
@@ -841,7 +841,7 @@ class MapLibreMap(MapWidget):
             ... )
         """
         self._validate_opacity(opacity)
-        layer_id = name or f"heatmap-{len(self._layers)}"
+        layer_id = name or self._next_id("heatmap")
 
         # Convert data to GeoJSON
         geojson = to_geojson(data)
@@ -1078,7 +1078,7 @@ class MapLibreMap(MapWidget):
             max_zoom: Maximum zoom level
             **kwargs: Additional options
         """
-        layer_id = name or f"tiles-{len(self._layers)}"
+        layer_id = name or self._next_id("tiles")
 
         self.call_js_method(
             "addTileLayer",
@@ -1196,7 +1196,7 @@ class MapLibreMap(MapWidget):
         query_string = urlencode(tile_params)
         tile_url = f"{titiler_endpoint.rstrip('/')}/stac/tiles/{{z}}/{{x}}/{{y}}?{query_string}"
 
-        layer_name = layer_id or f"stac-{len(self._layers)}"
+        layer_name = layer_id or self._next_id("stac")
 
         # Add as tile layer. The URL is positional because DeckGLMap overrides
         # add_tile_layer with ``data`` as its first parameter.
@@ -1323,7 +1323,7 @@ class MapLibreMap(MapWidget):
             )
             return
 
-        layer_id = name or f"cog-{len(self._layers)}"
+        layer_id = name or self._next_id("cog")
 
         self.call_js_method(
             "addCOGLayer",
@@ -1424,7 +1424,7 @@ class MapLibreMap(MapWidget):
         else:
             source_payload = str(source)
 
-        layer_id = name or default_name or f"cog-wasm-{len(self._layers)}"
+        layer_id = name or default_name or self._next_id("cog-wasm")
 
         call_kwargs: Dict[str, Any] = {
             "id": layer_id,
@@ -1637,7 +1637,7 @@ class MapLibreMap(MapWidget):
             ...     selector={"month": 7}
             ... )
         """
-        layer_id = name or f"zarr-{len(self._layers)}"
+        layer_id = name or self._next_id("zarr")
 
         self.call_js_method(
             "addZarrLayer",
@@ -1799,7 +1799,7 @@ class MapLibreMap(MapWidget):
             ...     filter=["==", ["get", "category"], "walking"],
             ... )
         """
-        layer_id = layer_id or f"pmtiles-{len(self._layers)}"
+        layer_id = layer_id or self._next_id("pmtiles")
 
         # Normalize popup config to pass to JS
         popup_config: Optional[Dict[str, Any]] = None
@@ -1943,7 +1943,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_arc_layer(arcs, name="flights")
         """
-        layer_id = name or f"arc-{len(self._layers)}"
+        layer_id = name or self._next_id("arc")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2033,7 +2033,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_point_cloud_layer(points, point_size=5)
         """
-        layer_id = name or f"pointcloud-{len(self._layers)}"
+        layer_id = name or self._next_id("pointcloud")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2126,7 +2126,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_scatterplot_layer(points, get_radius="size")
         """
-        layer_id = name or f"scatterplot-{len(self._layers)}"
+        layer_id = name or self._next_id("scatterplot")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2201,7 +2201,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_path_layer(routes, get_color=[255, 0, 0], get_width=3)
         """
-        layer_id = name or f"path-{len(self._layers)}"
+        layer_id = name or self._next_id("path")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2282,7 +2282,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_polygon_layer(polygons, extruded=True, get_elevation="height")
         """
-        layer_id = name or f"polygon-{len(self._layers)}"
+        layer_id = name or self._next_id("polygon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2356,7 +2356,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_hexagon_layer(points, radius=500, elevation_scale=10)
         """
-        layer_id = name or f"hexagon-{len(self._layers)}"
+        layer_id = name or self._next_id("hexagon")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -2434,7 +2434,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_deck_heatmap_layer(points, get_weight="weight")
         """
-        layer_id = name or f"deck-heatmap-{len(self._layers)}"
+        layer_id = name or self._next_id("deck-heatmap")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -2512,7 +2512,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_grid_layer(points, cell_size=500)
         """
-        layer_id = name or f"grid-{len(self._layers)}"
+        layer_id = name or self._next_id("grid")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -2592,7 +2592,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_icon_layer(markers, get_size="size")
         """
-        layer_id = name or f"icon-{len(self._layers)}"
+        layer_id = name or self._next_id("icon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2667,7 +2667,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_text_layer(labels, get_size=16)
         """
-        layer_id = name or f"text-{len(self._layers)}"
+        layer_id = name or self._next_id("text")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2751,7 +2751,7 @@ class MapLibreMap(MapWidget):
             ...     get_fill_color=[255, 0, 0, 128],
             ... )
         """
-        layer_id = name or f"geojson-deck-{len(self._layers)}"
+        layer_id = name or self._next_id("geojson-deck")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -2827,7 +2827,7 @@ class MapLibreMap(MapWidget):
             ...     {"threshold": 5, "color": [253, 141, 60], "strokeWidth": 2},
             ... ])
         """
-        layer_id = name or f"contour-{len(self._layers)}"
+        layer_id = name or self._next_id("contour")
         processed_data = self._process_deck_data(data)
 
         default_contours = [
@@ -2899,7 +2899,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_screen_grid_layer(points, cell_size_pixels=30)
         """
-        layer_id = name or f"screengrid-{len(self._layers)}"
+        layer_id = name or self._next_id("screengrid")
         processed_data = self._process_deck_data(data)
 
         default_color_range = [
@@ -2981,7 +2981,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_trips_layer(trips, trail_length=200, current_time=50)
         """
-        layer_id = name or f"trips-{len(self._layers)}"
+        layer_id = name or self._next_id("trips")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -3051,7 +3051,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_line_layer(lines, get_color=[0, 128, 255], get_width=2)
         """
-        layer_id = name or f"line-{len(self._layers)}"
+        layer_id = name or self._next_id("line")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -3114,7 +3114,7 @@ class MapLibreMap(MapWidget):
         """
         layer_type_clean = layer_type.replace("Layer", "")
         prefix = layer_type_clean.lower()
-        layer_id = name or f"{prefix}-{len(self._layers)}"
+        layer_id = name or self._next_id(prefix)
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -3199,7 +3199,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_column_layer(data, get_elevation="value", radius=500)
         """
-        layer_id = name or f"column-{len(self._layers)}"
+        layer_id = name or self._next_id("column")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -3268,7 +3268,7 @@ class MapLibreMap(MapWidget):
             ...     bounds=[-122.5, 37.7, -122.3, 37.9],
             ... )
         """
-        layer_id = name or f"bitmap-{len(self._layers)}"
+        layer_id = name or self._next_id("bitmap")
 
         self.call_js_method(
             "addBitmapLayer",
@@ -3335,7 +3335,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_solid_polygon_layer(data, extruded=True, get_elevation="height")
         """
-        layer_id = name or f"solidpolygon-{len(self._layers)}"
+        layer_id = name or self._next_id("solidpolygon")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -3404,7 +3404,7 @@ class MapLibreMap(MapWidget):
             ... ]
             >>> m.add_grid_cell_layer(data, get_elevation="value")
         """
-        layer_id = name or f"gridcell-{len(self._layers)}"
+        layer_id = name or self._next_id("gridcell")
         processed_data = self._process_deck_data(data)
 
         self.call_js_method(
@@ -3538,7 +3538,7 @@ class MapLibreMap(MapWidget):
             ...     color_scheme="classification",
             ... )
         """
-        layer_id = name or f"lidar-{len(self._layers)}"
+        layer_id = name or self._next_id("lidar")
 
         # Check if source is a local file
         source_path = Path(source) if isinstance(source, (str, Path)) else None
@@ -4025,10 +4025,7 @@ class MapLibreMap(MapWidget):
         """
         self._validate_position(position)
 
-        cbar_id = (
-            colorbar_id
-            or f"colorbar-{len([k for k in self._controls.keys() if k.startswith('colorbar')])}"
-        )
+        cbar_id = colorbar_id or self._next_id("colorbar")
 
         js_kwargs: Dict[str, Any] = {
             "colormap": colormap,
@@ -4512,7 +4509,7 @@ class MapLibreMap(MapWidget):
             ...     paint={"fill-color": "#088", "fill-opacity": 0.5},
             ... )
         """
-        layer_id = name or f"flatgeobuf-{len(self._layers)}"
+        layer_id = name or self._next_id("flatgeobuf")
 
         self.call_js_method(
             "addFlatGeobuf",
@@ -4633,13 +4630,30 @@ class MapLibreMap(MapWidget):
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer from the map.
 
+        Also removes its associated source from ``_sources`` if no other layer
+        references that source.
+
         Args:
             layer_id: Layer identifier to remove
         """
+        source_id: Optional[str] = None
         if layer_id in self._layers:
             layers = dict(self._layers)
-            del layers[layer_id]
+            removed = layers.pop(layer_id)
+            if isinstance(removed, dict) and isinstance(removed.get("source"), str):
+                source_id = removed["source"]
             self._layers = layers
+        if source_id is None:
+            source_id = f"{layer_id}-source"
+        if source_id in self._sources:
+            still_used = any(
+                isinstance(cfg, dict) and cfg.get("source") == source_id
+                for cfg in self._layers.values()
+            )
+            if not still_used:
+                sources = dict(self._sources)
+                del sources[source_id]
+                self._sources = sources
         self._remove_from_layer_dict(layer_id)
         self.call_js_method("removeLayer", layer_id)
 
@@ -4840,7 +4854,7 @@ class MapLibreMap(MapWidget):
             ... )
         """
         self._validate_opacity(opacity)
-        layer_id = name or f"image-{len(self._layers)}"
+        layer_id = name or self._next_id("image")
 
         if len(coordinates) != 4:
             raise ValueError(
@@ -5031,9 +5045,12 @@ class MapLibreMap(MapWidget):
             js_kwargs["className"] = class_name
 
         self.call_js_method("addGeoAgentControl", **js_kwargs)
+        # Store only the redacted config in the synced _controls trait so
+        # provider API keys and Earth Engine tokens are never persisted into
+        # saved notebook widget state; live delivery goes over custom messages.
         self._controls = {
             **self._controls,
-            "geoagent-control": js_kwargs,
+            "geoagent-control": _redact_geoagent_config(js_kwargs),
         }
 
     def remove_geoagent_control(self) -> None:
@@ -5139,10 +5156,7 @@ class MapLibreMap(MapWidget):
                     f"Color at index {i} must be a hex color string (e.g., '#ff0000')"
                 )
 
-        legend_id = (
-            legend_id
-            or f"legend-{len([k for k in self._controls.keys() if k.startswith('legend')])}"
-        )
+        legend_id = legend_id or self._next_id("legend")
 
         # Prepare legend data
         legend_items = []
@@ -5320,7 +5334,7 @@ class MapLibreMap(MapWidget):
         Returns:
             GeoJSON FeatureCollection of drawn features
         """
-        self.call_js_method("getDrawData")
+        self._call_js_method_ephemeral("getDrawData")
         # Small delay to allow JS to update the trait
         import time
 
@@ -5339,12 +5353,12 @@ class MapLibreMap(MapWidget):
             geojson: GeoJSON FeatureCollection to load
         """
         self._draw_data = geojson
-        self.call_js_method("loadDrawData", geojson)
+        self._call_js_method_ephemeral("loadDrawData", geojson)
 
     def clear_draw_data(self) -> None:
         """Clear all drawn features."""
         self._draw_data = {"type": "FeatureCollection", "features": []}
-        self.call_js_method("clearDrawData")
+        self._call_js_method_ephemeral("clearDrawData")
 
     def save_draw_data(
         self,
@@ -5447,7 +5461,7 @@ class MapLibreMap(MapWidget):
             ...     cluster_steps=[50, 500],
             ... )
         """
-        layer_id = name or f"cluster-{len(self._layers)}"
+        layer_id = name or self._next_id("cluster")
 
         # Default colors and steps
         if cluster_colors is None:
@@ -5585,7 +5599,7 @@ class MapLibreMap(MapWidget):
             build_step_expression,
         )
 
-        layer_name = layer_id or f"choropleth-{len(self._layers)}"
+        layer_name = layer_id or self._next_id("choropleth")
 
         # Convert data to GeoJSON
         geojson = to_geojson(data)
@@ -5792,7 +5806,7 @@ class MapLibreMap(MapWidget):
             >>> coords = [[-122.4, 37.8], [-122.3, 37.7], [-122.2, 37.8]]
             >>> anim_id = m.animate_along_route(coords, duration=5000, loop=True)
         """
-        anim_id = animation_id or f"animation-{len(self._layers)}"
+        anim_id = animation_id or self._next_id("animation")
 
         # Convert route to coordinates list
         if isinstance(route, list) and len(route) > 0:
@@ -6146,7 +6160,7 @@ class MapLibreMap(MapWidget):
             ... )
         """
         self._validate_opacity(opacity)
-        layer_id = name or f"video-{len(self._layers)}"
+        layer_id = name or self._next_id("video")
 
         if len(coordinates) != 4:
             raise ValueError(
@@ -6800,32 +6814,25 @@ class MapLibreMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for the map."""
-        template_path = Path(__file__).parent / "templates" / "maplibre.html"
-
-        if not template_path.exists():
-            raise FileNotFoundError(
-                f"HTML template not found at {template_path}. "
-                "Please ensure the templates directory is included in the package."
-            )
-
-        template = template_path.read_text(encoding="utf-8")
-
-        # Serialize state
+        """Generate standalone HTML for the map using the built MapLibre bundle."""
         state = {
             "center": self.center,
             "zoom": self.zoom,
             "style": self.style,
             "bearing": self.bearing,
             "pitch": self.pitch,
+            "antialias": self.antialias,
+            "double_click_zoom": self.double_click_zoom,
+            "projection": self.projection,
+            "max_pitch": self.max_pitch,
+            "max_zoom": self.max_zoom,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
             "sources": self._sources,
             "controls": _redact_geoagent_secrets_in_controls(self._controls),
-            "max_pitch": self.max_pitch,
+            "draw_data": self._draw_data,
+            "plugins": self._plugins,
             "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
         }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
+        return self._generate_bundle_html(state)
