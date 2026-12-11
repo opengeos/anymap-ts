@@ -6,6 +6,7 @@ This implementation provides a Python wrapper with data management capabilities.
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 import uuid
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, json_for_script
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -384,7 +385,7 @@ class KeplerGLMap(MapWidget):
             "js_calls": self._js_calls,
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         return template
 
     def _get_default_template(self) -> str:
@@ -421,32 +422,34 @@ class KeplerGLMap(MapWidget):
             "mapbox_token": self.mapbox_token,
         }
 
+        doc = f"""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <script src="https://unpkg.com/react@16.8.4/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@16.8.4/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/kepler.gl@3.0.0/umd/keplergl.min.js"></script>
+    <link href="https://unpkg.com/kepler.gl@3.0.0/umd/keplergl.min.css" rel="stylesheet" />
+    <style>
+        body {{ margin: 0; padding: 0; overflow: hidden; }}
+        #app {{ width: 100vw; height: 100vh; }}
+    </style>
+</head>
+<body>
+    <div id="app"></div>
+    <script>
+        const state = {json_for_script(state, indent=None)};
+        // KeplerGL requires complex React setup
+        document.getElementById("app").innerHTML = "KeplerGL widget - use anywidget interface for full interactivity";
+    </script>
+</body>
+</html>"""
+
+        # Escape the whole document for the attribute, so quotes in the data
+        # cannot end the srcdoc value early.
         html = f"""
         <iframe
-            srcdoc='
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="utf-8">
-                <script src="https://unpkg.com/react@16.8.4/umd/react.production.min.js"></script>
-                <script src="https://unpkg.com/react-dom@16.8.4/umd/react-dom.production.min.js"></script>
-                <script src="https://unpkg.com/kepler.gl@3.0.0/umd/keplergl.min.js"></script>
-                <link href="https://unpkg.com/kepler.gl@3.0.0/umd/keplergl.min.css" rel="stylesheet" />
-                <style>
-                    body {{ margin: 0; padding: 0; overflow: hidden; }}
-                    #app {{ width: 100vw; height: 100vh; }}
-                </style>
-            </head>
-            <body>
-                <div id="app"></div>
-                <script>
-                    const state = {json.dumps(state)};
-                    // KeplerGL requires complex React setup
-                    document.getElementById("app").innerHTML = "KeplerGL widget - use anywidget interface for full interactivity";
-                </script>
-            </body>
-            </html>
-            '
+            srcdoc="{html_lib.escape(doc, quote=True)}"
             width="{self.width}"
             height="{self.height}"
             frameborder="0"

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, json_for_script
 from .basemaps import get_basemap_url
 from .utils import (
     to_geojson,
@@ -1133,7 +1132,7 @@ class OpenLayersMap(MapWidget):
             "js_calls": self._js_calls,
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         return template
 
     def _get_default_template(self) -> str:

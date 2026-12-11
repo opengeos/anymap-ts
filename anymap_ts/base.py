@@ -2,12 +2,48 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import anywidget
 import traitlets
+
+# Characters that must not appear literally inside an inline <script> block.
+# "<" stops "</script>" and "<!--" from ending or altering the script element,
+# ">" and "&" are escaped for symmetry with HTML parsers, and U+2028/U+2029 are
+# line terminators in older JavaScript engines. "{{" is escaped so data cannot
+# contain the "{{title}}" placeholder that to_html() fills in afterwards.
+_SCRIPT_JSON_ESCAPES = {
+    "<": "\\u003c",
+    ">": "\\u003e",
+    "&": "\\u0026",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029",
+}
+
+
+def json_for_script(value: Any, indent: Optional[int] = 2) -> str:
+    """Serialize a value as JSON that is safe to embed in an inline script.
+
+    The output is valid JSON and a valid JavaScript expression that evaluates to
+    the same value, but it never contains ``</script>``, ``<!--`` or the
+    ``{{`` placeholder prefix used by the HTML export templates.
+
+    Args:
+        value: The JSON-serializable value to encode.
+        indent: Indentation passed to :func:`json.dumps`.
+
+    Returns:
+        The escaped JSON text.
+    """
+    text = json.dumps(value, indent=indent)
+    for char, escaped in _SCRIPT_JSON_ESCAPES.items():
+        text = text.replace(char, escaped)
+    # "{{" can only occur inside a JSON string, never as structure, because an
+    # object key must be a string. Escaping the second brace keeps the value.
+    return text.replace("{{", "{\\u007b")
 
 
 class MapWidget(anywidget.AnyWidget):
@@ -206,7 +242,7 @@ class MapWidget(anywidget.AnyWidget):
             HTML string if filepath is None, otherwise None.
         """
         html = self._generate_html_template()
-        html = html.replace("{{title}}", title)
+        html = html.replace("{{title}}", html_lib.escape(title))
 
         if filepath:
             Path(filepath).write_text(html, encoding="utf-8")
