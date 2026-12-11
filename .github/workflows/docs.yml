@@ -4,11 +4,11 @@ on:
         branches:
             - main
 jobs:
-    deploy:
+    # Build with a read-only token so dependency installs never run with write access.
+    build:
         runs-on: ubuntu-latest
-        # Required so peaceiris/actions-gh-pages can push the built site to gh-pages.
         permissions:
-            contents: write
+            contents: read
         strategy:
             matrix:
                 python-version: ["3.13"]
@@ -17,6 +17,7 @@ jobs:
             - uses: actions/checkout@v7
               with:
                   fetch-depth: 0
+                  persist-credentials: false
 
             - name: Set up Node.js
               uses: actions/setup-node@v7
@@ -54,6 +55,26 @@ jobs:
                   uv pip install -r requirements_docs.txt
                   uv run python scripts/convert_notebooks.py
                   uv run zensical build
+
+            - name: Upload site
+              uses: actions/upload-artifact@v7
+              with:
+                  name: site
+                  path: ./site
+                  retention-days: 1
+
+    deploy:
+        needs: build
+        runs-on: ubuntu-latest
+        # Required so peaceiris/actions-gh-pages can push the built site to gh-pages.
+        permissions:
+            contents: write
+        steps:
+            - name: Download site
+              uses: actions/download-artifact@v8
+              with:
+                  name: site
+                  path: ./site
 
             - name: Deploy to GitHub Pages
               uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.0.0

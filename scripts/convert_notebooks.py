@@ -13,6 +13,8 @@ Usage:
     python scripts/convert_notebooks.py
 """
 
+from __future__ import annotations
+
 import concurrent.futures
 import pathlib
 import sys
