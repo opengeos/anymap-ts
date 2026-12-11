@@ -191,13 +191,48 @@ class TestCdnHtmlExport:
 class TestCdnHelpers:
     """Tests for low-level helper functions."""
 
-    def test_build_cdn_esm_escapes_urls(self):
+    def test_build_cdn_esm_escapes_urls_and_html_markup(self):
         code = build_cdn_esm(
-            'https://example.com/a"b.js',
-            'https://example.com/a"b.css',
+            'https://example.com/a"b</script><!--&>.js',
+            'https://example.com/a"b</script>&>.css',
+            fallback_js_url="https://example.com/fallback<tag>.js",
         )
-        assert 'a\\"b.js' in code
-        assert 'a\\"b.css' in code
+        assert 'a\\"b' in code
+        assert "</script" not in code
+        assert "<!--" not in code
+        assert "\\u003c" in code
+        assert "\\u003e" in code
+        assert "\\u0026" in code
+        assert "_fallbackJsUrl" in code
+
+    def test_build_cdn_esm_fallback_branch_and_dedup(self):
+        with_fallback = build_cdn_esm(
+            "https://example.com/cdn/maplibre.js",
+            fallback_js_url="https://example.com/maplibre.js",
+        )
+        assert "_fallbackJsUrl" in with_fallback
+        assert "import(_fallbackJsUrl)" in with_fallback
+
+        same_url = build_cdn_esm(
+            "https://example.com/maplibre.js",
+            fallback_js_url="https://example.com/maplibre.js",
+        )
+        assert "_fallbackJsUrl" not in same_url
+
+    def test_dev_version_falls_back_to_local_with_warning(self, monkeypatch):
+        import anymap_ts.cdn as cdn_mod
+
+        monkeypatch.setattr(cdn_mod, "__version__", "0.18.1.dev0")
+        with pytest.warns(UserWarning, match="development build"):
+            enabled, _ = cdn_mod.resolve_cdn_settings(use_cdn=True)
+        assert enabled is False
+
+        # Explicit custom cdn_url still works on dev builds without warning
+        enabled_custom, url = cdn_mod.resolve_cdn_settings(
+            use_cdn=True, cdn_url="http://localhost:8000/static"
+        )
+        assert enabled_custom is True
+        assert url == "http://localhost:8000/static"
 
     def test_extract_static_filename_handles_none_and_inline_string(self):
         assert extract_static_filename(None) is None

@@ -532,7 +532,10 @@ class MapWidget(anywidget.AnyWidget):
             title: Title for the HTML page.
             use_cdn: Override whether the exported HTML loads the JS/CSS bundle
                 from CDN (``True``, small file) or embeds it inline (``False``,
-                offline self-contained file). Defaults to the widget's own mode.
+                offline self-contained file). When ``None`` (default), inherits
+                the widget's own CDN mode (including global ``set_cdn(True)`` or
+                ``ANYMAP_USE_CDN``); pass ``use_cdn=False`` to guarantee an
+                offline HTML file regardless of global CDN settings.
             cdn_url: Optional custom CDN base URL for the export. Providing
                 ``cdn_url`` enables CDN export unless ``use_cdn=False``.
 
