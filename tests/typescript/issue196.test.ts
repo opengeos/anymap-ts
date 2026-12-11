@@ -381,7 +381,7 @@ describe('Issue #196: MapLibreRenderer lifecycle & parity fixes', () => {
 });
 
 describe('Issue #196: MapboxRenderer deck.gl accessors, markers, and kwargs', () => {
-  it('converts string column names into deck.gl accessor functions', () => {
+  it('converts string column names into deck.gl accessor functions', async () => {
     const model = createMockModel();
     const el = document.createElement('div');
     const renderer = new MapboxRenderer(model, el);
@@ -396,7 +396,7 @@ describe('Issue #196: MapboxRenderer deck.gl accessors, markers, and kwargs', ()
     vi.spyOn(renderer as any, 'initializeDeckOverlay').mockImplementation(() => {});
     vi.spyOn(renderer as any, 'updateDeckOverlay').mockImplementation(() => {});
 
-    (renderer as any).handleAddScatterplotLayer([], {
+    await (renderer as any).handleAddScatterplotLayer([], {
       id: 'sc-1',
       data: [{ coords: [-122, 37], rad: 12 }],
       getPosition: 'coords',
@@ -411,7 +411,7 @@ describe('Issue #196: MapboxRenderer deck.gl accessors, markers, and kwargs', ()
     expect(sc.props.radiusMinPixels).toBe(4);
     expect(sc.props.stroked).toBe(false);
 
-    (renderer as any).handleAddBitmapLayer([], {
+    await (renderer as any).handleAddBitmapLayer([], {
       id: 'bm-1',
       image: 'https://example.com/a.png',
       bounds: [-10, -10, 10, 10],
@@ -426,6 +426,39 @@ describe('Issue #196: MapboxRenderer deck.gl accessors, markers, and kwargs', ()
     expect((renderer as any).map.setFog).toHaveBeenCalledWith(
       expect.objectContaining({ color: '#abcdef', 'horizon-blend': 0.25 }),
     );
+  });
+
+  it('MapboxRenderer awaits initializeDeckOverlay before registering a deck layer', async () => {
+    const model = createMockModel();
+    const el = document.createElement('div');
+    const renderer = new MapboxRenderer(model, el);
+    (renderer as any).map = {
+      getLayer: vi.fn(),
+      getSource: vi.fn(),
+      addLayer: vi.fn(),
+      addSource: vi.fn(),
+      getStyle: () => ({ sources: {} }),
+    };
+
+    let resolveOverlay!: () => void;
+    const overlayReady = new Promise<void>((resolve) => {
+      resolveOverlay = resolve;
+    });
+    vi.spyOn(renderer as any, 'initializeDeckOverlay').mockReturnValue(overlayReady);
+    vi.spyOn(renderer as any, 'updateDeckOverlay').mockImplementation(() => {});
+
+    const pending = (renderer as any).handleAddScatterplotLayer([], {
+      id: 'sc-wait',
+      data: [{ coords: [-122, 37] }],
+      getPosition: 'coords',
+    });
+
+    await Promise.resolve();
+    expect((renderer as any).deckLayers.size).toBe(0);
+
+    resolveOverlay();
+    await pending;
+    expect((renderer as any).deckLayers.has('sc-wait')).toBe(true);
   });
 
   it('removes marker groups created by addMarkers', () => {

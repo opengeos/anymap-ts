@@ -25,14 +25,14 @@ from anymap_ts.base import MapWidget
 from anymap_ts.cdn import build_cdn_esm, extract_static_filename
 
 ALL_BACKENDS = [
-    (MapLibreMap, "maplibre.js", "maplibre.css"),
-    (DeckGLMap, "deckgl.js", "maplibre.css"),
-    (MapboxMap, "mapbox.js", "mapbox.css"),
-    (LeafletMap, "leaflet.js", "leaflet.css"),
-    (OpenLayersMap, "openlayers.js", "openlayers.css"),
-    (CesiumMap, "cesium.js", "cesium.css"),
-    (KeplerGLMap, "keplergl.js", None),
-    (PotreeViewer, "potree.js", None),
+    (MapLibreMap, "cdn/maplibre.js", "maplibre.css", "maplibre.js"),
+    (DeckGLMap, "cdn/deckgl.js", "maplibre.css", "deckgl.js"),
+    (MapboxMap, "cdn/mapbox.js", "mapbox.css", "mapbox.js"),
+    (LeafletMap, "leaflet.js", "leaflet.css", None),
+    (OpenLayersMap, "openlayers.js", "openlayers.css", None),
+    (CesiumMap, "cesium.js", "cesium.css", None),
+    (KeplerGLMap, "keplergl.js", None, None),
+    (PotreeViewer, "potree.js", None, None),
 ]
 
 
@@ -72,6 +72,7 @@ class TestCdnConfiguration:
         set_cdn(True, base_url="/")
         assert get_cdn_base_url() == "/"
         m_root = MapLibreMap()
+        assert '"/cdn/maplibre.js"' in m_root._esm
         assert '"/maplibre.js"' in m_root._esm
 
         set_cdn(True, base_url="")
@@ -100,14 +101,21 @@ class TestCdnConfiguration:
 class TestCdnWidgetPayload:
     """Tests that CDN mode replaces multi-MB _esm/_css with a tiny loader."""
 
-    @pytest.mark.parametrize("map_cls,js_name,css_name", ALL_BACKENDS)
-    def test_use_cdn_produces_small_esm_and_empty_css(self, map_cls, js_name, css_name):
+    @pytest.mark.parametrize("map_cls,js_name,css_name,fallback_js", ALL_BACKENDS)
+    def test_use_cdn_produces_small_esm_and_empty_css(
+        self, map_cls, js_name, css_name, fallback_js
+    ):
         m = map_cls(use_cdn=True)
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
         assert m._css == ""
         assert js_name in m._esm
         assert DEFAULT_CDN_BASE_URL in m._esm
+        if fallback_js:
+            assert "_fallbackJsUrl" in m._esm
+            assert f"{DEFAULT_CDN_BASE_URL.rstrip('/')}/{fallback_js}" in m._esm
+        else:
+            assert "_fallbackJsUrl" not in m._esm
         if css_name:
             assert css_name in m._esm
         else:
@@ -121,7 +129,7 @@ class TestCdnWidgetPayload:
     def test_cdn_url_argument_implicitly_enables_cdn(self):
         m = MapLibreMap(cdn_url="/static/anymap/")
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
         assert "/static/anymap/" in m._esm
         assert "maplibre.js" in m._esm
         assert "maplibre.css" in m._esm
@@ -136,13 +144,13 @@ class TestCdnWidgetPayload:
         set_cdn(True)
         m = MapLibreMap()
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
 
     def test_env_var_applies_to_new_widgets(self, monkeypatch):
         monkeypatch.setenv("ANYMAP_USE_CDN", "1")
         m = DeckGLMap()
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
         assert "deckgl.js" in m._esm
 
     def test_inline_esm_subclass_unaffected_by_use_cdn(self):
@@ -155,6 +163,18 @@ class TestCdnWidgetPayload:
         w = _CustomWidget(use_cdn=True)
         assert w._use_cdn is False
         assert w._esm == "export default { render() {} };"
+
+    def test_custom_maplibre_subclass_preserves_derived_esm(self, tmp_path):
+        custom_js = tmp_path / "custom_maplibre.js"
+        custom_js.write_text("export default { render() {} };", encoding="utf-8")
+
+        class _CustomMapLibre(MapLibreMap):
+            _esm = custom_js
+
+        js_name, css_name, fallback = _CustomMapLibre._cdn_asset_paths()
+        assert js_name == "custom_maplibre.js"
+        assert css_name == "maplibre.css"
+        assert fallback is None
 
 
 class TestCdnHtmlExport:
@@ -184,7 +204,7 @@ class TestCdnHtmlExport:
         assert len(html) > 100_000
         assert DEFAULT_CDN_BASE_URL not in html
         # Widget's own _esm remains tiny CDN loader
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
 
     def test_to_html_custom_cdn_url(self):
         m = MapLibreMap()

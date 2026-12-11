@@ -8,7 +8,10 @@ import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
 /**
  * Method handler function type.
  */
-export type MethodHandler = (args: unknown[], kwargs: Record<string, unknown>) => void;
+export type MethodHandler = (
+  args: unknown[],
+  kwargs: Record<string, unknown>,
+) => void | Promise<void>;
 
 /**
  * Abstract base class for map renderers.
@@ -28,6 +31,12 @@ export abstract class BaseMapRenderer<TMap> {
   protected methodHandlers: Map<string, MethodHandler> = new Map();
   protected modelListeners: Array<() => void> = [];
   protected replayRequested: boolean = false;
+  /** Tail of the serialized async handler chain, or null when idle. */
+  private callChain: Promise<void> | null = null;
+  /** Set when model listeners are torn down during destroy() to skip queued calls. */
+  private callQueueClosed: boolean = false;
+  /** Warn if a queued async handler remains pending longer than this duration. */
+  protected asyncCallWarnMs: number = 30_000;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     this.model = model;
@@ -101,6 +110,7 @@ export abstract class BaseMapRenderer<TMap> {
     const onStyleChange = () => this.onStyleChange();
 
     this.model.on('change:_js_calls', onJsCallsChange);
+    this.callQueueClosed = false;
     this.model.on('msg:custom', onCustomMessage);
     this.model.on('change:center', onCenterChange);
     this.model.on('change:zoom', onZoomChange);
@@ -168,9 +178,11 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
-   * Remove model trait listeners.
+   * Remove model trait listeners and close the async call queue so queued,
+   * unstarted calls do not run after destruction.
    */
   protected removeModelListeners(): void {
+    this.callQueueClosed = true;
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];
   }
@@ -184,17 +196,106 @@ export abstract class BaseMapRenderer<TMap> {
 
   /**
    * Execute a method by name.
+   *
+   * Synchronous handlers run immediately when no async call is in flight.
+   * When a handler returns a Promise (for example while dynamically importing
+   * an optional plugin chunk), subsequent calls are chained onto it in strict
+   * FIFO order so mutations never race ahead of a pending creation call.
+   * Queued async handlers must always settle; long-running or cancellable
+   * network I/O should opt out via ``runDetached()``.
    */
   protected executeMethod(method: string, args: unknown[], kwargs: Record<string, unknown>): void {
+    if (this.callQueueClosed) {
+      return;
+    }
     const handler = this.methodHandlers.get(method);
-    if (handler) {
+    if (!handler) {
+      console.warn(`Unknown method: ${method}`);
+      return;
+    }
+
+    const invoke = (): void | Promise<void> => {
       try {
-        handler(args, kwargs);
+        return handler(args, kwargs);
       } catch (error) {
         console.error(`Error executing method ${method}:`, error);
+        return undefined;
       }
-    } else {
-      console.warn(`Unknown method: ${method}`);
+    };
+
+    if (this.callChain === null) {
+      const result = invoke();
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        const chain: Promise<void> = this.monitorSlowCall(Promise.resolve(result), method)
+          .catch((error) => {
+            console.error(`Error executing method ${method}:`, error);
+          })
+          .finally(() => {
+            if (this.callChain === chain) {
+              this.callChain = null;
+            }
+          });
+        this.callChain = chain;
+      }
+      return;
+    }
+
+    const chain: Promise<void> = this.callChain
+      .then(() => {
+        if (this.callQueueClosed) {
+          return undefined;
+        }
+        const result = invoke();
+        if (result && typeof (result as Promise<void>).then === 'function') {
+          return this.monitorSlowCall(Promise.resolve(result), method);
+        }
+        return undefined;
+      })
+      .catch((error) => {
+        console.error(`Error executing method ${method}:`, error);
+      })
+      .finally(() => {
+        if (this.callChain === chain) {
+          this.callChain = null;
+        }
+      });
+    this.callChain = chain;
+  }
+
+  /**
+   * Log a warning if a queued async method handler stays pending longer than
+   * ``asyncCallWarnMs`` while preserving strict FIFO ordering until settlement.
+   */
+  private monitorSlowCall(promise: Promise<void>, method: string): Promise<void> {
+    if (this.asyncCallWarnMs <= 0) {
+      return promise;
+    }
+    const timer = setTimeout(() => {
+      console.warn(`Method ${method} is still pending after ${this.asyncCallWarnMs}ms`);
+    }, this.asyncCallWarnMs);
+    return promise.finally(() => {
+      clearTimeout(timer);
+    });
+  }
+
+  /**
+   * Run a long-running async handler (such as a remote data download) without
+   * blocking subsequent calls in the serialized method queue, while still
+   * catching and logging any rejection.
+   */
+  protected runDetached(method: string, promise: Promise<void>): void {
+    promise.catch((error) => {
+      console.error(`Error executing method ${method}:`, error);
+    });
+  }
+
+  /**
+   * Helper for subclasses and unit tests to wait until all queued async
+   * method handlers have settled.
+   */
+  protected async flushCallQueue(): Promise<void> {
+    while (this.callChain !== null) {
+      await this.callChain;
     }
   }
 

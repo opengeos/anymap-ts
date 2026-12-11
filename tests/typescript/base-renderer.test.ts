@@ -57,8 +57,20 @@ class TestRenderer extends BaseMapRenderer<Record<string, unknown>> {
     return this.createMapContainer();
   }
 
-  public testRegisterMethod(name: string, handler: (args: unknown[], kwargs: Record<string, unknown>) => void) {
+  public testRegisterMethod(name: string, handler: (args: unknown[], kwargs: Record<string, unknown>) => void | Promise<void>) {
     this.registerMethod(name, handler);
+  }
+
+  public testFlushCallQueue() {
+    return this.flushCallQueue();
+  }
+
+  public testSetAsyncCallWarnMs(ms: number) {
+    this.asyncCallWarnMs = ms;
+  }
+
+  public testRunDetached(method: string, promise: Promise<void>) {
+    this.runDetached(method, promise);
   }
 
   public testExecuteMethod(method: string, args: unknown[], kwargs: Record<string, unknown>) {
@@ -336,6 +348,190 @@ describe('BaseMapRenderer', () => {
 
     it('getModel returns the model', () => {
       expect(renderer.getModel()).toBe(model);
+    });
+  });
+
+  describe('async method call serialization', () => {
+    it('serializes subsequent sync and async calls behind an in-flight async handler', async () => {
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let releaseRemove!: () => void;
+      const removeGate = new Promise<void>((resolve) => {
+        releaseRemove = resolve;
+      });
+      let markRemoveStarted!: () => void;
+      const removeStarted = new Promise<void>((resolve) => {
+        markRemoveStarted = resolve;
+      });
+
+      renderer.testRegisterMethod('addPlugin', async () => {
+        order.push('addPlugin:start');
+        await firstGate;
+        order.push('addPlugin:end');
+      });
+      renderer.testRegisterMethod('updatePlugin', () => {
+        order.push('updatePlugin');
+      });
+      renderer.testRegisterMethod('removePlugin', async () => {
+        order.push('removePlugin:start');
+        markRemoveStarted();
+        await removeGate;
+        order.push('removePlugin:end');
+      });
+      renderer.testRegisterMethod('afterRemove', () => {
+        order.push('afterRemove');
+      });
+
+      renderer.testExecuteMethod('addPlugin', [], {});
+      renderer.testExecuteMethod('updatePlugin', [], {});
+      renderer.testExecuteMethod('removePlugin', [], {});
+      renderer.testExecuteMethod('afterRemove', [], {});
+
+      // While addPlugin is pending, updatePlugin, removePlugin, and afterRemove must wait
+      expect(order).toEqual(['addPlugin:start']);
+
+      releaseFirst();
+      await removeStarted;
+      // While queued removePlugin is pending, afterRemove must still wait
+      expect(order).toEqual(['addPlugin:start', 'addPlugin:end', 'updatePlugin', 'removePlugin:start']);
+
+      releaseRemove();
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual([
+        'addPlugin:start',
+        'addPlugin:end',
+        'updatePlugin',
+        'removePlugin:start',
+        'removePlugin:end',
+        'afterRemove',
+      ]);
+    });
+
+    it('continues processing subsequent calls after an async handler rejects', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const order: string[] = [];
+
+      renderer.testRegisterMethod('failing', async () => {
+        order.push('failing');
+        throw new Error('chunk load failed');
+      });
+      renderer.testRegisterMethod('after', () => {
+        order.push('after');
+      });
+
+      renderer.testExecuteMethod('failing', [], {});
+      renderer.testExecuteMethod('after', [], {});
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual(['failing', 'after']);
+      expect(consoleSpy).toHaveBeenCalledWith(
+        'Error executing method failing:',
+        expect.any(Error),
+      );
+      consoleSpy.mockRestore();
+    });
+
+    it('keeps synchronous handlers synchronous when the queue is idle', () => {
+      const order: string[] = [];
+      renderer.testRegisterMethod('syncMethod', () => {
+        order.push('sync');
+      });
+
+      renderer.testExecuteMethod('syncMethod', [], {});
+      expect(order).toEqual(['sync']);
+    });
+
+    it('warns when a queued async handler is slow while preserving FIFO order', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const order: string[] = [];
+      let releaseSlow!: () => void;
+      const slowGate = new Promise<void>((resolve) => {
+        releaseSlow = resolve;
+      });
+      renderer.testSetAsyncCallWarnMs(20);
+
+      renderer.testRegisterMethod('slowLoad', async () => {
+        order.push('slowLoad:start');
+        await slowGate;
+        order.push('slowLoad:end');
+      });
+      renderer.testRegisterMethod('afterSlow', () => {
+        order.push('afterSlow');
+      });
+
+      renderer.testExecuteMethod('slowLoad', [], {});
+      renderer.testExecuteMethod('afterSlow', [], {});
+
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(warnSpy).toHaveBeenCalledWith('Method slowLoad is still pending after 20ms');
+      // Strict FIFO order is preserved until slowLoad settles
+      expect(order).toEqual(['slowLoad:start']);
+
+      releaseSlow();
+      await renderer.testFlushCallQueue();
+      expect(order).toEqual(['slowLoad:start', 'slowLoad:end', 'afterSlow']);
+      warnSpy.mockRestore();
+    });
+
+    it('allows detached async handlers to run without blocking subsequent calls', async () => {
+      const order: string[] = [];
+      let releaseFetch!: () => void;
+      const fetchGate = new Promise<void>((resolve) => {
+        releaseFetch = resolve;
+      });
+
+      renderer.testRegisterMethod('fetchData', () => {
+        renderer.testRunDetached(
+          'fetchData',
+          (async () => {
+            order.push('fetch:start');
+            await fetchGate;
+            order.push('fetch:end');
+          })(),
+        );
+      });
+      renderer.testRegisterMethod('cancelData', () => {
+        order.push('cancel');
+      });
+
+      renderer.testExecuteMethod('fetchData', [], {});
+      renderer.testExecuteMethod('cancelData', [], {});
+      expect(order).toEqual(['fetch:start', 'cancel']);
+
+      releaseFetch();
+      await fetchGate;
+      await Promise.resolve();
+      expect(order).toEqual(['fetch:start', 'cancel', 'fetch:end']);
+    });
+
+    it('skips queued unstarted calls once destroy() removes model listeners', async () => {
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+
+      renderer.testRegisterMethod('inFlight', async () => {
+        order.push('inFlight:start');
+        await firstGate;
+        order.push('inFlight:end');
+      });
+      renderer.testRegisterMethod('queuedPlugin', () => {
+        order.push('queuedPlugin');
+      });
+
+      renderer.testExecuteMethod('inFlight', [], {});
+      renderer.testExecuteMethod('queuedPlugin', [], {});
+      renderer.destroy();
+
+      releaseFirst();
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual(['inFlight:start', 'inFlight:end']);
     });
   });
 });

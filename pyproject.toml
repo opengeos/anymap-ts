@@ -95,6 +95,7 @@ artifacts = [
     "anymap_ts/static/*.js",
     "anymap_ts/static/*.css",
     "anymap_ts/static/*.js.map",
+    "anymap_ts/static/cdn/*.js",
 ]
 
 [tool.hatch.build.hooks.jupyter-builder]

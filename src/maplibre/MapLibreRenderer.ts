@@ -14,37 +14,13 @@ import {
   Popup,
   GlobeControl,
 } from 'maplibre-gl';
-import { MapLibreOverlay } from '@deck.gl/maplibre';
-import {
-  ArcLayer,
-  PointCloudLayer,
-  ScatterplotLayer,
-  PathLayer,
-  PolygonLayer,
-  IconLayer,
-  TextLayer,
-  GeoJsonLayer,
-  LineLayer,
-  BitmapLayer,
-  ColumnLayer,
-  GridCellLayer,
-  SolidPolygonLayer,
-} from '@deck.gl/layers';
-import {
-  HexagonLayer,
-  HeatmapLayer,
-  GridLayer,
-  ContourLayer,
-  ScreenGridLayer,
-} from '@deck.gl/aggregation-layers';
-import { TripsLayer } from '@deck.gl/geo-layers';
+import type { MapLibreOverlay } from '@deck.gl/maplibre';
 import along from '@turf/along';
 import length from '@turf/length';
 import { lineString } from '@turf/helpers';
-import { COGLayer, type COGSource } from '../core/cogLayer';
-import { cogDecoderPool } from '../core/cogDecoderPool';
+import type { COGSource } from '../core/cogLayer';
 import { installLegacyTransformShim } from './legacyTransformShim';
-import { ZarrLayer } from '@carbonplan/zarr-layer';
+import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer, MethodHandler } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
 import { escapeHtml } from '../utils/html';
@@ -61,7 +37,7 @@ import type {
 } from '../types/maplibre';
 import type { Feature, FeatureCollection } from 'geojson';
 
-import { GeoEditorPlugin } from './plugins/GeoEditorPlugin';
+import type { GeoEditorPlugin } from './plugins/GeoEditorPlugin';
 import { LayerControlPlugin } from './plugins/LayerControlPlugin';
 import { COGLayerAdapter, ZarrLayerAdapter, DeckLayerAdapter, MarkerLayerAdapter } from './adapters';
 import {
@@ -69,17 +45,17 @@ import {
   type AddCogWasmLayerOptions,
   type UpdateCogWasmLayerOptions,
 } from './cogTilerWasm';
-import { LidarControl, LidarLayerAdapter } from 'maplibre-gl-lidar';
+import type { LidarControl, LidarLayerAdapter } from 'maplibre-gl-lidar';
 import type { LidarControlOptions, LidarLayerOptions, LidarColorScheme } from '../types/lidar';
-import { GeoPhotoControl } from 'maplibre-gl-geophoto';
-import {
+import type { GeoPhotoControl } from 'maplibre-gl-geophoto';
+import type {
   GeoAgentControl,
-  type GeoAgentControlEventHandler,
-  type GeoAgentControlOptions,
+  GeoAgentControlEventHandler,
+  GeoAgentControlOptions,
 } from 'maplibre-gl-geoagent';
 
-// Import controls from maplibre-gl-components
-import {
+// Type-only imports for optional controls from maplibre-gl-components (lazy-loaded on demand)
+import type {
   PMTilesLayerControl,
   CogLayerControl,
   ZarrLayerControl,
@@ -89,15 +65,11 @@ import {
   SearchControl,
   MeasureControl,
   PrintControl,
+  ControlGrid,
 } from 'maplibre-gl-components';
-import type { ControlGrid } from 'maplibre-gl-components';
-import 'maplibre-gl-components/style.css';
 
 // PMTiles for metadata fetching
 import { PMTiles } from 'pmtiles';
-
-// FlatGeobuf for streaming cloud-native vector data
-import { geojson as flatgeobuf } from 'flatgeobuf';
 
 /** A paint property name, typed as MapLibre 6's style setters expect. */
 type PaintPropertyName = Parameters<MapLibreMap['setPaintProperty']>[1];
@@ -138,6 +110,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
   // Deck.gl overlay for COG layers
   protected deckOverlay: MapLibreOverlay | null = null;
+  private deckOverlayInitPromise: Promise<void> | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
 
   // Sentinel layer ID used as ordering anchor for deck.gl layers in interleaved mode.
@@ -157,6 +130,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private zarrAdapter: ZarrLayerAdapter | null = null;
   private deckLayerAdapter: DeckLayerAdapter | null = null;
   private lidarAdapter: LidarLayerAdapter | null = null;
+  private lidarLayerAdapterCtor: (typeof import('maplibre-gl-lidar'))['LidarLayerAdapter'] | null = null;
   private markerAdapter: MarkerLayerAdapter | null = null;
   private markerGroupsMap: globalThis.Map<string, Marker[]> = new globalThis.Map();
 
@@ -558,7 +532,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('setLidarOpacity', this.handleSetLidarOpacity.bind(this));
 
     // PMTiles layers
-    this.registerMethod('addPMTilesLayer', this.handleAddPMTilesLayer.bind(this));
+    this.registerMethod('addPMTilesLayer', (args, kwargs) => {
+      this.runDetached('addPMTilesLayer', this.handleAddPMTilesLayer(args, kwargs));
+    });
     this.registerMethod('removePMTilesLayer', this.handleRemovePMTilesLayer.bind(this));
 
     // maplibre-gl-components controls
@@ -633,8 +609,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('addGeoAgentControl', this.handleAddGeoAgentControl.bind(this));
     this.registerMethod('removeGeoAgentControl', this.handleRemoveGeoAgentControl.bind(this));
     this.registerMethod('setGeoAgentState', this.handleSetGeoAgentState.bind(this));
-    this.registerMethod('loadGeoPhotoZip', this.handleLoadGeoPhotoZip.bind(this));
-    this.registerMethod('loadGeoPhotoUrls', this.handleLoadGeoPhotoUrls.bind(this));
+    this.registerMethod('loadGeoPhotoZip', (args, kwargs) => {
+      this.runDetached('loadGeoPhotoZip', this.handleLoadGeoPhotoZip(args, kwargs));
+    });
+    this.registerMethod('loadGeoPhotoUrls', (args, kwargs) => {
+      this.runDetached('loadGeoPhotoUrls', this.handleLoadGeoPhotoUrls(args, kwargs));
+    });
     this.registerMethod('geoPhotoSelectCamera', this.handleGeoPhotoSelectCamera.bind(this));
     this.registerMethod('geoPhotoNextCamera', this.handleGeoPhotoNextCamera.bind(this));
     this.registerMethod('geoPhotoPrevCamera', this.handleGeoPhotoPrevCamera.bind(this));
@@ -643,7 +623,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('geoPhotoClearData', this.handleGeoPhotoClearData.bind(this));
 
     // FlatGeobuf
-    this.registerMethod('addFlatGeobuf', this.handleAddFlatGeobuf.bind(this));
+    this.registerMethod('addFlatGeobuf', (args, kwargs) => {
+      this.runDetached('addFlatGeobuf', this.handleAddFlatGeobuf(args, kwargs));
+    });
     this.registerMethod('removeFlatGeobuf', this.handleRemoveFlatGeobuf.bind(this));
 
     // Private plugins
@@ -1218,7 +1200,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAddControl(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
     const [controlType] = args as [string];
     const position = (kwargs.position as ControlPosition) || 'top-right';
@@ -1258,8 +1240,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         break;
       case 'geoagent':
       case 'geoagent-control':
-        this.handleAddGeoAgentControl(args, kwargs);
-        return;
+        return this.handleAddGeoAgentControl(args, kwargs);
     }
 
     if (control) {
@@ -1340,8 +1321,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     }
 
     // Create LiDAR adapter if LidarControl exists
-    if (this.lidarControl) {
-      this.lidarAdapter = new LidarLayerAdapter(this.lidarControl);
+    if (this.lidarControl && this.lidarLayerAdapterCtor) {
+      this.lidarAdapter = new this.lidarLayerAdapterCtor(this.lidarControl);
       customLayerAdapters.push(this.lidarAdapter);
     }
 
@@ -1379,7 +1360,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Draw control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddDrawControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddDrawControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
@@ -1389,7 +1370,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     // Initialize plugin if not already
     if (!this.geoEditorPlugin) {
-      this.geoEditorPlugin = new GeoEditorPlugin(this.map);
+      const { GeoEditorPlugin } = await import('./plugins/GeoEditorPlugin');
+      if (this.isDestroyed || !this.map) return;
+      if (!this.geoEditorPlugin) {
+        this.geoEditorPlugin = new GeoEditorPlugin(this.map);
+      }
     }
 
     this.geoEditorPlugin.initialize(
@@ -1910,40 +1895,70 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   /**
-   * Initialize deck.gl overlay if not already created.
+   * Attach an already-instantiated deck.gl overlay and anchor sentinel layer.
    */
-  protected initializeDeckOverlay(): void {
+  protected attachDeckOverlay(overlay: MapLibreOverlay): void {
     if (this.deckOverlay || !this.map) return;
 
-    this.deckOverlay = new MapLibreOverlay({
-      interleaved: true,
-      layers: [],
-    });
-    this.map.addControl(this.deckOverlay as unknown as maplibregl.IControl);
+    this.map.addControl(overlay as unknown as maplibregl.IControl);
 
-    // Add an invisible sentinel layer as an ordering anchor.
-    // Deck.gl layers use beforeId to render below this sentinel,
-    // and native MapLibre layers added afterwards render above it.
-    if (!this.map.getLayer(MapLibreRenderer.DECK_SENTINEL_ID)) {
-      const sentinelSourceId = `${MapLibreRenderer.DECK_SENTINEL_ID}-source`;
-      if (!this.map.getSource(sentinelSourceId)) {
-        this.map.addSource(sentinelSourceId, {
-          type: 'geojson',
-          data: { type: 'FeatureCollection', features: [] },
-        });
+    try {
+      // Add an invisible sentinel layer as an ordering anchor.
+      // Deck.gl layers use beforeId to render below this sentinel,
+      // and native MapLibre layers added afterwards render above it.
+      if (!this.map.getLayer(MapLibreRenderer.DECK_SENTINEL_ID)) {
+        const sentinelSourceId = `${MapLibreRenderer.DECK_SENTINEL_ID}-source`;
+        if (!this.map.getSource(sentinelSourceId)) {
+          this.map.addSource(sentinelSourceId, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          });
+        }
+        const insertBefore = this.userOverlayLayerIds.find(
+          (id) => this.map && this.map.getLayer(id)
+        );
+        this.map.addLayer({
+          id: MapLibreRenderer.DECK_SENTINEL_ID,
+          type: 'fill',
+          source: sentinelSourceId,
+          paint: { 'fill-opacity': 0 },
+        }, insertBefore);
       }
-      const insertBefore = this.userOverlayLayerIds.find(
-        (id) => this.map && this.map.getLayer(id)
-      );
-      this.map.addLayer({
-        id: MapLibreRenderer.DECK_SENTINEL_ID,
-        type: 'fill',
-        source: sentinelSourceId,
-        paint: { 'fill-opacity': 0 },
-      }, insertBefore);
+      this.deckOverlay = overlay;
+    } catch (error) {
+      try {
+        this.map.removeControl(overlay as unknown as maplibregl.IControl);
+      } catch {
+        // Ignore cleanup errors if the map/style is tearing down.
+      }
+      throw error;
     }
 
     this.registerDeckAdaptersWithLayerControl();
+  }
+
+  /**
+   * Initialize deck.gl overlay if not already created (lazy-loading @deck.gl/maplibre).
+   */
+  protected initializeDeckOverlay(): void | Promise<void> {
+    if (this.deckOverlay || !this.map) return;
+    if (!this.deckOverlayInitPromise) {
+      this.deckOverlayInitPromise = import('@deck.gl/maplibre')
+        .then(({ MapLibreOverlay }) => {
+          if (!this.isDestroyed && this.map && !this.deckOverlay) {
+            this.attachDeckOverlay(
+              new MapLibreOverlay({
+                interleaved: true,
+                layers: [],
+              })
+            );
+          }
+        })
+        .finally(() => {
+          this.deckOverlayInitPromise = null;
+        });
+    }
+    return this.deckOverlayInitPromise;
   }
 
   private registerDeckAdaptersWithLayerControl(): void {
@@ -2126,44 +2141,50 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     }, 150);
   }
 
-  protected handleAddCOGLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddCOGLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
 
-    // Initialize deck.gl overlay if needed
-    this.initializeDeckOverlay();
+    return (async () => {
+      const [, { COGLayer }, { cogDecoderPool }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('../core/cogLayer'),
+        import('../core/cogDecoderPool'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const id = kwargs.id as string || `cog-${Date.now()}`;
-    const geotiff = kwargs.geotiff as string;
-    const fitBounds = kwargs.fitBounds !== false;
+      const id = kwargs.id as string || `cog-${Date.now()}`;
+      const geotiff = kwargs.geotiff as string;
+      const fitBounds = kwargs.fitBounds !== false;
 
-    const layer = new COGLayer({
-      id,
-      source: geotiff,
-      pool: cogDecoderPool(),
-      opacity: kwargs.opacity as number ?? 1,
-      visible: kwargs.visible !== false,
-      debug: kwargs.debug as boolean ?? false,
-      debugOpacity: kwargs.debugOpacity as number ?? 0.25,
-      maxError: kwargs.maxError as number ?? 0.125,
-      ...(kwargs.beforeId ? { beforeId: kwargs.beforeId as string } : {}),
-      onSourceLoad: (source: COGSource) => {
-        if (fitBounds && !this.isDestroyed && this.map && this.deckLayers.has(id)) {
-          const { west, south, east, north } = source.geographicBounds;
-          this.map.fitBounds(
-            [[west, south], [east, north]],
-            { padding: 40, duration: 1000 }
-          );
-        }
-      },
-    } as unknown as Record<string, unknown>);
+      const layer = new COGLayer({
+        id,
+        source: geotiff,
+        pool: cogDecoderPool(),
+        opacity: kwargs.opacity as number ?? 1,
+        visible: kwargs.visible !== false,
+        debug: kwargs.debug as boolean ?? false,
+        debugOpacity: kwargs.debugOpacity as number ?? 0.25,
+        maxError: kwargs.maxError as number ?? 0.125,
+        ...(kwargs.beforeId ? { beforeId: kwargs.beforeId as string } : {}),
+        onSourceLoad: (source: COGSource) => {
+          if (fitBounds && !this.isDestroyed && this.map && this.deckLayers.has(id)) {
+            const { west, south, east, north } = source.geographicBounds;
+            this.map.fitBounds(
+              [[west, south], [east, north]],
+              { padding: 40, duration: 1000 }
+            );
+          }
+        },
+      } as unknown as Record<string, unknown>);
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
 
-    // Notify adapter if it exists
-    if (this.cogAdapter) {
-      this.cogAdapter.notifyLayerAdded(id);
-    }
+      // Notify adapter if it exists
+      if (this.cogAdapter) {
+        this.cogAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
   private handleRemoveCOGLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -2301,8 +2322,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Zarr layer handlers (@carbonplan/zarr-layer)
   // -------------------------------------------------------------------------
 
-  private handleAddZarrLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddZarrLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { ZarrLayer } = await import('@carbonplan/zarr-layer');
+    if (this.isDestroyed || !this.map) return;
 
     const id = kwargs.id as string || `zarr-${Date.now()}`;
     const source = kwargs.source as string;
@@ -2367,36 +2391,41 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Arc layer handlers (deck.gl)
   // -------------------------------------------------------------------------
 
-  protected handleAddArcLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddArcLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
 
-    // Initialize deck.gl overlay if needed
-    this.initializeDeckOverlay();
+    return (async () => {
+      const [, { ArcLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const id = kwargs.id as string || `arc-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+      const id = kwargs.id as string || `arc-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    const layer = new ArcLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      getWidth: this.makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
-      getSourcePosition: this.makeAccessor(kwargs.getSourcePosition, 'source', (d: any) => d.source || d.from || d.sourcePosition),
-      getTargetPosition: this.makeAccessor(kwargs.getTargetPosition, 'target', (d: any) => d.target || d.to || d.targetPosition),
-      getSourceColor: this.makeAccessor(kwargs.getSourceColor ?? kwargs.sourceColor, 'sourceColor', () => [51, 136, 255, 255]),
-      getTargetColor: this.makeAccessor(kwargs.getTargetColor ?? kwargs.targetColor, 'targetColor', () => [255, 136, 51, 255]),
-      getHeight: this.makeAccessor(kwargs.getHeight ?? kwargs.height, 'height', () => 1),
-      greatCircle: kwargs.greatCircle as boolean ?? false,
-    });
+      const layer = new ArcLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        getWidth: this.makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
+        getSourcePosition: this.makeAccessor(kwargs.getSourcePosition, 'source', (d: any) => d.source || d.from || d.sourcePosition),
+        getTargetPosition: this.makeAccessor(kwargs.getTargetPosition, 'target', (d: any) => d.target || d.to || d.targetPosition),
+        getSourceColor: this.makeAccessor(kwargs.getSourceColor ?? kwargs.sourceColor, 'sourceColor', () => [51, 136, 255, 255]),
+        getTargetColor: this.makeAccessor(kwargs.getTargetColor ?? kwargs.targetColor, 'targetColor', () => [255, 136, 51, 255]),
+        getHeight: this.makeAccessor(kwargs.getHeight ?? kwargs.height, 'height', () => 1),
+        greatCircle: kwargs.greatCircle as boolean ?? false,
+      });
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
 
-    // Notify adapter if it exists
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      // Notify adapter if it exists
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
   private handleRemoveArcLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -2415,44 +2444,49 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // PointCloud layer handlers (deck.gl)
   // -------------------------------------------------------------------------
 
-  protected handleAddPointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddPointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
 
-    // Initialize deck.gl overlay if needed
-    this.initializeDeckOverlay();
+    return (async () => {
+      const [, { PointCloudLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const id = kwargs.id as string || `pointcloud-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+      const id = kwargs.id as string || `pointcloud-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    const layerProps: Record<string, unknown> = {
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 1,
-      pointSize: kwargs.pointSize as number ?? 2,
-      getPosition: this.makeAccessor(kwargs.getPosition, 'position', (d: any) => d.position || d.coordinates || [d.x, d.y, d.z]),
-      getNormal: this.makeAccessor(kwargs.getNormal, 'normal', () => [0, 0, 1]),
-      getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 255, 255, 255]),
-      sizeUnits: kwargs.sizeUnits as 'pixels' | 'meters' | 'common' ?? 'pixels',
-    };
+      const layerProps: Record<string, unknown> = {
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 1,
+        pointSize: kwargs.pointSize as number ?? 2,
+        getPosition: this.makeAccessor(kwargs.getPosition, 'position', (d: any) => d.position || d.coordinates || [d.x, d.y, d.z]),
+        getNormal: this.makeAccessor(kwargs.getNormal, 'normal', () => [0, 0, 1]),
+        getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 255, 255, 255]),
+        sizeUnits: kwargs.sizeUnits as 'pixels' | 'meters' | 'common' ?? 'pixels',
+      };
 
-    // Only add coordinate system props if explicitly provided
-    if (kwargs.coordinateSystem !== undefined && kwargs.coordinateSystem !== null) {
-      layerProps.coordinateSystem = kwargs.coordinateSystem as number;
-    }
-    if (kwargs.coordinateOrigin !== undefined && kwargs.coordinateOrigin !== null) {
-      layerProps.coordinateOrigin = kwargs.coordinateOrigin as [number, number, number];
-    }
+      // Only add coordinate system props if explicitly provided
+      if (kwargs.coordinateSystem !== undefined && kwargs.coordinateSystem !== null) {
+        layerProps.coordinateSystem = kwargs.coordinateSystem as number;
+      }
+      if (kwargs.coordinateOrigin !== undefined && kwargs.coordinateOrigin !== null) {
+        layerProps.coordinateOrigin = kwargs.coordinateOrigin as [number, number, number];
+      }
 
-    const layer = new PointCloudLayer(layerProps);
+      const layer = new PointCloudLayer(layerProps);
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
 
-    // Notify adapter if it exists
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      // Notify adapter if it exists
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
   private handleRemovePointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -2471,445 +2505,536 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Additional deck.gl layer handlers
   // -------------------------------------------------------------------------
 
-  protected handleAddScatterplotLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddScatterplotLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `scatterplot-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { ScatterplotLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new ScatterplotLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      stroked: kwargs.stroked !== false,
-      filled: kwargs.filled !== false,
-      radiusScale: kwargs.radiusScale as number ?? 1,
-      radiusMinPixels: kwargs.radiusMinPixels as number ?? 1,
-      radiusMaxPixels: kwargs.radiusMaxPixels as number ?? 100,
-      lineWidthMinPixels: kwargs.lineWidthMinPixels as number ?? 1,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getRadius: this.makeAccessor(kwargs.getRadius ?? kwargs.radius, 'radius', () => 5),
-      getFillColor: this.makeAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 200]),
-      getLineColor: this.makeAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [255, 255, 255, 255]),
-    } as any);
+      const id = kwargs.id as string || `scatterplot-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new ScatterplotLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        stroked: kwargs.stroked !== false,
+        filled: kwargs.filled !== false,
+        radiusScale: kwargs.radiusScale as number ?? 1,
+        radiusMinPixels: kwargs.radiusMinPixels as number ?? 1,
+        radiusMaxPixels: kwargs.radiusMaxPixels as number ?? 100,
+        lineWidthMinPixels: kwargs.lineWidthMinPixels as number ?? 1,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getRadius: this.makeAccessor(kwargs.getRadius ?? kwargs.radius, 'radius', () => 5),
+        getFillColor: this.makeAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 200]),
+        getLineColor: this.makeAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [255, 255, 255, 255]),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddPathLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddPathLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `path-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { PathLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new PathLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      widthScale: kwargs.widthScale as number ?? 1,
-      widthMinPixels: kwargs.widthMinPixels as number ?? 1,
-      getPath: this.makeAccessor(kwargs.getPath, 'path', (d: any) => d.path || d.coordinates),
-      getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
-      getWidth: this.makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
-    } as any);
+      const id = kwargs.id as string || `path-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new PathLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        widthScale: kwargs.widthScale as number ?? 1,
+        widthMinPixels: kwargs.widthMinPixels as number ?? 1,
+        getPath: this.makeAccessor(kwargs.getPath, 'path', (d: any) => d.path || d.coordinates),
+        getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
+        getWidth: this.makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `polygon-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { PolygonLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new PolygonLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.5,
-      stroked: kwargs.stroked !== false,
-      filled: kwargs.filled !== false,
-      extruded: kwargs.extruded as boolean ?? false,
-      wireframe: kwargs.wireframe as boolean ?? false,
-      lineWidthMinPixels: kwargs.lineWidthMinPixels as number ?? 1,
-      getPolygon: this.makeAccessor(kwargs.getPolygon, 'polygon', (d: any) => d.polygon || d.contour || d.coordinates),
-      getElevation: this.makeAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
-      getFillColor: this.makeAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
-      getLineColor: this.makeAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 255, 255]),
-      getLineWidth: this.makeAccessor(kwargs.getLineWidth ?? kwargs.lineWidth, 'lineWidth', () => 1),
-    } as any);
+      const id = kwargs.id as string || `polygon-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new PolygonLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.5,
+        stroked: kwargs.stroked !== false,
+        filled: kwargs.filled !== false,
+        extruded: kwargs.extruded as boolean ?? false,
+        wireframe: kwargs.wireframe as boolean ?? false,
+        lineWidthMinPixels: kwargs.lineWidthMinPixels as number ?? 1,
+        getPolygon: this.makeAccessor(kwargs.getPolygon, 'polygon', (d: any) => d.polygon || d.contour || d.coordinates),
+        getElevation: this.makeAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
+        getFillColor: this.makeAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
+        getLineColor: this.makeAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 255, 255]),
+        getLineWidth: this.makeAccessor(kwargs.getLineWidth ?? kwargs.lineWidth, 'lineWidth', () => 1),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddHexagonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddHexagonLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `hexagon-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { HexagonLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/aggregation-layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new HexagonLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      extruded: kwargs.extruded as boolean ?? true,
-      radius: kwargs.radius as number ?? 1000,
-      elevationScale: kwargs.elevationScale as number ?? 4,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      colorRange: kwargs.colorRange ?? [
-        [1, 152, 189],
-        [73, 227, 206],
-        [216, 254, 181],
-        [254, 237, 177],
-        [254, 173, 84],
-        [209, 55, 78],
-      ],
-    } as any);
+      const id = kwargs.id as string || `hexagon-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new HexagonLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        extruded: kwargs.extruded as boolean ?? true,
+        radius: kwargs.radius as number ?? 1000,
+        elevationScale: kwargs.elevationScale as number ?? 4,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        colorRange: kwargs.colorRange ?? [
+          [1, 152, 189],
+          [73, 227, 206],
+          [216, 254, 181],
+          [254, 237, 177],
+          [254, 173, 84],
+          [209, 55, 78],
+        ],
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddHeatmapLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddHeatmapLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `heatmap-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { HeatmapLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/aggregation-layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new HeatmapLayer({
-      id,
-      data,
-      pickable: false,
-      opacity: kwargs.opacity as number ?? 1,
-      radiusPixels: kwargs.radiusPixels as number ?? 30,
-      intensity: kwargs.intensity as number ?? 1,
-      threshold: kwargs.threshold as number ?? 0.05,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getWeight: this.makeAccessor(kwargs.getWeight ?? kwargs.weight, 'weight', () => 1),
-      colorRange: (kwargs.colorRange ?? [
-        [255, 255, 178, 25],
-        [254, 217, 118, 85],
-        [254, 178, 76, 127],
-        [253, 141, 60, 170],
-        [240, 59, 32, 212],
-        [189, 0, 38, 255],
-      ]) as any,
-    } as any);
+      const id = kwargs.id as string || `heatmap-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new HeatmapLayer({
+        id,
+        data,
+        pickable: false,
+        opacity: kwargs.opacity as number ?? 1,
+        radiusPixels: kwargs.radiusPixels as number ?? 30,
+        intensity: kwargs.intensity as number ?? 1,
+        threshold: kwargs.threshold as number ?? 0.05,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getWeight: this.makeAccessor(kwargs.getWeight ?? kwargs.weight, 'weight', () => 1),
+        colorRange: (kwargs.colorRange ?? [
+          [255, 255, 178, 25],
+          [254, 217, 118, 85],
+          [254, 178, 76, 127],
+          [253, 141, 60, 170],
+          [240, 59, 32, 212],
+          [189, 0, 38, 255],
+        ]) as any,
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddGridLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddGridLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `grid-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { GridLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/aggregation-layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new GridLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      extruded: kwargs.extruded as boolean ?? true,
-      cellSize: kwargs.cellSize as number ?? 200,
-      elevationScale: kwargs.elevationScale as number ?? 4,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      colorRange: kwargs.colorRange ?? [
-        [1, 152, 189],
-        [73, 227, 206],
-        [216, 254, 181],
-        [254, 237, 177],
-        [254, 173, 84],
-        [209, 55, 78],
-      ],
-    } as any);
+      const id = kwargs.id as string || `grid-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new GridLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        extruded: kwargs.extruded as boolean ?? true,
+        cellSize: kwargs.cellSize as number ?? 200,
+        elevationScale: kwargs.elevationScale as number ?? 4,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        colorRange: kwargs.colorRange ?? [
+          [1, 152, 189],
+          [73, 227, 206],
+          [216, 254, 181],
+          [254, 237, 177],
+          [254, 173, 84],
+          [209, 55, 78],
+        ],
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddIconLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddIconLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `icon-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { IconLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new IconLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 1,
-      iconAtlas: kwargs.iconAtlas as string,
-      iconMapping: kwargs.iconMapping,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getIcon: this.makeAccessor(kwargs.getIcon, 'icon', (d: any) => d.icon || 'marker'),
-      getSize: this.makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 20),
-      getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 255, 255, 255]),
-    } as any);
+      const id = kwargs.id as string || `icon-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new IconLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 1,
+        iconAtlas: kwargs.iconAtlas as string,
+        iconMapping: kwargs.iconMapping,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getIcon: this.makeAccessor(kwargs.getIcon, 'icon', (d: any) => d.icon || 'marker'),
+        getSize: this.makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 20),
+        getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 255, 255, 255]),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddTextLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddTextLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `text-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { TextLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new TextLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 1,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getText: this.makeAccessor(kwargs.getText, 'text', (d: any) => d.text || d.label || d.name || ''),
-      getSize: this.makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 12),
-      getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [0, 0, 0, 255]),
-      getAngle: this.makeAccessor(kwargs.getAngle, 'angle', () => 0),
-      getTextAnchor: (kwargs.getTextAnchor ?? 'middle') as any,
-      getAlignmentBaseline: (kwargs.getAlignmentBaseline ?? 'center') as any,
-    });
+      const id = kwargs.id as string || `text-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new TextLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 1,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getText: this.makeAccessor(kwargs.getText, 'text', (d: any) => d.text || d.label || d.name || ''),
+        getSize: this.makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 12),
+        getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [0, 0, 0, 255]),
+        getAngle: this.makeAccessor(kwargs.getAngle, 'angle', () => 0),
+        getTextAnchor: (kwargs.getTextAnchor ?? 'middle') as any,
+        getAlignmentBaseline: (kwargs.getAlignmentBaseline ?? 'center') as any,
+      });
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddGeoJsonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddGeoJsonLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `geojson-${Date.now()}`;
-    const data = kwargs.data as unknown;
+    return (async () => {
+      const [, { GeoJsonLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new GeoJsonLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      stroked: kwargs.stroked !== false,
-      filled: kwargs.filled !== false,
-      extruded: kwargs.extruded as boolean ?? false,
-      wireframe: kwargs.wireframe as boolean ?? false,
-      lineWidthMinPixels: kwargs.lineWidthMinPixels as number ?? 1,
-      pointRadiusMinPixels: kwargs.pointRadiusMinPixels as number ?? 2,
-      getFillColor: this.makeAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
-      getLineColor: this.makeAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
-      getLineWidth: this.makeAccessor(kwargs.getLineWidth ?? kwargs.lineWidth, 'lineWidth', () => 1),
-      getPointRadius: this.makeAccessor(kwargs.getPointRadius ?? kwargs.pointRadius, 'pointRadius', () => 5),
-      getElevation: this.makeAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
-    } as any);
+      const id = kwargs.id as string || `geojson-${Date.now()}`;
+      const data = kwargs.data as unknown;
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new GeoJsonLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        stroked: kwargs.stroked !== false,
+        filled: kwargs.filled !== false,
+        extruded: kwargs.extruded as boolean ?? false,
+        wireframe: kwargs.wireframe as boolean ?? false,
+        lineWidthMinPixels: kwargs.lineWidthMinPixels as number ?? 1,
+        pointRadiusMinPixels: kwargs.pointRadiusMinPixels as number ?? 2,
+        getFillColor: this.makeAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
+        getLineColor: this.makeAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
+        getLineWidth: this.makeAccessor(kwargs.getLineWidth ?? kwargs.lineWidth, 'lineWidth', () => 1),
+        getPointRadius: this.makeAccessor(kwargs.getPointRadius ?? kwargs.pointRadius, 'pointRadius', () => 5),
+        getElevation: this.makeAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddContourLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddContourLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `contour-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { ContourLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/aggregation-layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new ContourLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 1,
-      cellSize: kwargs.cellSize as number ?? 200,
-      contours: kwargs.contours as any[] ?? [
-        { threshold: 1, color: [255, 255, 255], strokeWidth: 1 },
-        { threshold: 5, color: [51, 136, 255], strokeWidth: 2 },
-        { threshold: 10, color: [0, 0, 255], strokeWidth: 3 },
-      ],
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getWeight: this.makeAccessor(kwargs.getWeight ?? kwargs.weight, 'weight', () => 1),
-    } as any);
+      const id = kwargs.id as string || `contour-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new ContourLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 1,
+        cellSize: kwargs.cellSize as number ?? 200,
+        contours: kwargs.contours as any[] ?? [
+          { threshold: 1, color: [255, 255, 255], strokeWidth: 1 },
+          { threshold: 5, color: [51, 136, 255], strokeWidth: 2 },
+          { threshold: 10, color: [0, 0, 255], strokeWidth: 3 },
+        ],
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getWeight: this.makeAccessor(kwargs.getWeight ?? kwargs.weight, 'weight', () => 1),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddScreenGridLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddScreenGridLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `screengrid-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { ScreenGridLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/aggregation-layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new ScreenGridLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      cellSizePixels: kwargs.cellSizePixels as number ?? 50,
-      getPosition: this.makeAccessor(
-        kwargs.getPosition,
-        'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getWeight: this.makeAccessor(kwargs.getWeight ?? kwargs.weight, 'weight', () => 1),
-      colorRange: (kwargs.colorRange ?? [
-        [255, 255, 178, 25],
-        [254, 217, 118, 85],
-        [254, 178, 76, 127],
-        [253, 141, 60, 170],
-        [240, 59, 32, 212],
-        [189, 0, 38, 255],
-      ]) as any,
-    } as any);
+      const id = kwargs.id as string || `screengrid-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new ScreenGridLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        cellSizePixels: kwargs.cellSizePixels as number ?? 50,
+        getPosition: this.makeAccessor(
+          kwargs.getPosition,
+          'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getWeight: this.makeAccessor(kwargs.getWeight ?? kwargs.weight, 'weight', () => 1),
+        colorRange: (kwargs.colorRange ?? [
+          [255, 255, 178, 25],
+          [254, 217, 118, 85],
+          [254, 178, 76, 127],
+          [253, 141, 60, 170],
+          [240, 59, 32, 212],
+          [189, 0, 38, 255],
+        ]) as any,
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddTripsLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddTripsLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `trips-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { TripsLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/geo-layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new TripsLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      widthMinPixels: kwargs.widthMinPixels as number ?? 2,
-      trailLength: kwargs.trailLength as number ?? 180,
-      currentTime: kwargs.currentTime as number ?? 0,
-      getPath: this.makeAccessor(kwargs.getPath, 'waypoints', (d: any) => d.waypoints || d.path || d.coordinates),
-      getTimestamps: this.makeAccessor(kwargs.getTimestamps, 'timestamps', (d: any) => d.timestamps),
-      getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [253, 128, 93]),
-    } as any);
+      const id = kwargs.id as string || `trips-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new TripsLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        widthMinPixels: kwargs.widthMinPixels as number ?? 2,
+        trailLength: kwargs.trailLength as number ?? 180,
+        currentTime: kwargs.currentTime as number ?? 0,
+        getPath: this.makeAccessor(kwargs.getPath, 'waypoints', (d: any) => d.waypoints || d.path || d.coordinates),
+        getTimestamps: this.makeAccessor(kwargs.getTimestamps, 'timestamps', (d: any) => d.timestamps),
+        getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [253, 128, 93]),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddLineLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddLineLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `line-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { LineLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new LineLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      widthMinPixels: kwargs.widthMinPixels as number ?? 1,
-      getSourcePosition: this.makeAccessor(kwargs.getSourcePosition, 'sourcePosition', (d: any) => d.sourcePosition || d.source || d.from),
-      getTargetPosition: this.makeAccessor(kwargs.getTargetPosition, 'targetPosition', (d: any) => d.targetPosition || d.target || d.to),
-      getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
-      getWidth: this.makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
-    } as any);
+      const id = kwargs.id as string || `line-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new LineLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        widthMinPixels: kwargs.widthMinPixels as number ?? 1,
+        getSourcePosition: this.makeAccessor(kwargs.getSourcePosition, 'sourcePosition', (d: any) => d.sourcePosition || d.source || d.from),
+        getTargetPosition: this.makeAccessor(kwargs.getTargetPosition, 'targetPosition', (d: any) => d.targetPosition || d.target || d.to),
+        getColor: this.makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [51, 136, 255, 200]),
+        getWidth: this.makeAccessor(kwargs.getWidth ?? kwargs.width, 'width', () => 1),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
   /**
    * Generic handler for adding any deck.gl layer type.
    * Routes to specific handlers based on layerType.
    */
-  protected handleAddDeckGLLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddDeckGLLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
 
     const layerType = kwargs.layerType as string;
@@ -2919,7 +3044,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     }
 
     // Map layer types to handler methods
-    const handlerMap: Record<string, (args: unknown[], kwargs: Record<string, unknown>) => void> = {
+    const handlerMap: Record<string, (args: unknown[], kwargs: Record<string, unknown>) => void | Promise<void>> = {
       'ScatterplotLayer': this.handleAddScatterplotLayer.bind(this),
       'ArcLayer': this.handleAddArcLayer.bind(this),
       'PathLayer': this.handleAddPathLayer.bind(this),
@@ -2944,7 +3069,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const handler = handlerMap[layerType];
     if (handler) {
-      handler(args, kwargs);
+      return handler(args, kwargs);
     } else {
       console.warn(`Unknown deck.gl layer type: ${layerType}`);
     }
@@ -3004,131 +3129,159 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Additional deck.gl layer handlers
   // -------------------------------------------------------------------------
 
-  protected handleAddBitmapLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddBitmapLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `bitmap-${Date.now()}`;
-    const image = kwargs.image as string;
-    const bounds = kwargs.bounds as [number, number, number, number];
+    return (async () => {
+      const [, { BitmapLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new BitmapLayer({
-      id,
-      image,
-      bounds,
-      opacity: kwargs.opacity as number ?? 1,
-      visible: kwargs.visible !== false,
-      pickable: kwargs.pickable as boolean ?? false,
-      desaturate: kwargs.desaturate as number ?? 0,
-      transparentColor: (kwargs.transparentColor ?? [0, 0, 0, 0]) as any,
-      tintColor: (kwargs.tintColor ?? [255, 255, 255]) as any,
-    });
+      const id = kwargs.id as string || `bitmap-${Date.now()}`;
+      const image = kwargs.image as string;
+      const bounds = kwargs.bounds as [number, number, number, number];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new BitmapLayer({
+        id,
+        image,
+        bounds,
+        opacity: kwargs.opacity as number ?? 1,
+        visible: kwargs.visible !== false,
+        pickable: kwargs.pickable as boolean ?? false,
+        desaturate: kwargs.desaturate as number ?? 0,
+        transparentColor: (kwargs.transparentColor ?? [0, 0, 0, 0]) as any,
+        tintColor: (kwargs.tintColor ?? [255, 255, 255]) as any,
+      });
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddColumnLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddColumnLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `column-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { ColumnLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new ColumnLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      extruded: kwargs.extruded as boolean ?? true,
-      diskResolution: kwargs.diskResolution as number ?? 20,
-      radius: kwargs.radius as number ?? 1000,
-      elevationScale: kwargs.elevationScale as number ?? 1,
-      coverage: kwargs.coverage as number ?? 1,
-      filled: kwargs.filled !== false,
-      stroked: kwargs.stroked as boolean ?? false,
-      wireframe: kwargs.wireframe as boolean ?? false,
-      getPosition: this.makeDeckAccessor(
-        kwargs.getPosition, 'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [255, 140, 0, 200]),
-      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
-      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 1000),
-    } as any);
+      const id = kwargs.id as string || `column-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new ColumnLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        extruded: kwargs.extruded as boolean ?? true,
+        diskResolution: kwargs.diskResolution as number ?? 20,
+        radius: kwargs.radius as number ?? 1000,
+        elevationScale: kwargs.elevationScale as number ?? 1,
+        coverage: kwargs.coverage as number ?? 1,
+        filled: kwargs.filled !== false,
+        stroked: kwargs.stroked as boolean ?? false,
+        wireframe: kwargs.wireframe as boolean ?? false,
+        getPosition: this.makeDeckAccessor(
+          kwargs.getPosition, 'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [255, 140, 0, 200]),
+        getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
+        getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 1000),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddGridCellLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddGridCellLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `gridcell-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { GridCellLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new GridCellLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      extruded: kwargs.extruded as boolean ?? true,
-      cellSize: kwargs.cellSize as number ?? 200,
-      elevationScale: kwargs.elevationScale as number ?? 1,
-      coverage: kwargs.coverage as number ?? 1,
-      getPosition: this.makeDeckAccessor(
-        kwargs.getPosition, 'coordinates',
-        (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
-      ),
-      getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 140, 0, 200]),
-      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 1000),
-    } as any);
+      const id = kwargs.id as string || `gridcell-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new GridCellLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        extruded: kwargs.extruded as boolean ?? true,
+        cellSize: kwargs.cellSize as number ?? 200,
+        elevationScale: kwargs.elevationScale as number ?? 1,
+        coverage: kwargs.coverage as number ?? 1,
+        getPosition: this.makeDeckAccessor(
+          kwargs.getPosition, 'coordinates',
+          (d: any) => d.coordinates || d.position || [d.lng || d.longitude, d.lat || d.latitude],
+        ),
+        getColor: this.makeDeckAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [255, 140, 0, 200]),
+        getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 1000),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
-  protected handleAddSolidPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  protected handleAddSolidPolygonLayer(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    this.initializeDeckOverlay();
 
-    const id = kwargs.id as string || `solidpolygon-${Date.now()}`;
-    const data = kwargs.data as unknown[];
+    return (async () => {
+      const [, { SolidPolygonLayer }] = await Promise.all([
+        this.initializeDeckOverlay(),
+        import('@deck.gl/layers'),
+      ]);
+      if (this.isDestroyed || !this.map) return;
 
-    const layer = new SolidPolygonLayer({
-      id,
-      data,
-      pickable: kwargs.pickable !== false,
-      opacity: kwargs.opacity as number ?? 0.8,
-      filled: kwargs.filled !== false,
-      extruded: kwargs.extruded as boolean ?? false,
-      wireframe: kwargs.wireframe as boolean ?? false,
-      elevationScale: kwargs.elevationScale as number ?? 1,
-      getPolygon: this.makeDeckAccessor(kwargs.getPolygon, 'polygon', (d: any) => d.polygon || d.contour || d.coordinates),
-      getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
-      getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
-      getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
-    } as any);
+      const id = kwargs.id as string || `solidpolygon-${Date.now()}`;
+      const data = kwargs.data as unknown[];
 
-    this.deckLayers.set(id, layer);
-    this.updateDeckOverlay();
+      const layer = new SolidPolygonLayer({
+        id,
+        data,
+        pickable: kwargs.pickable !== false,
+        opacity: kwargs.opacity as number ?? 0.8,
+        filled: kwargs.filled !== false,
+        extruded: kwargs.extruded as boolean ?? false,
+        wireframe: kwargs.wireframe as boolean ?? false,
+        elevationScale: kwargs.elevationScale as number ?? 1,
+        getPolygon: this.makeDeckAccessor(kwargs.getPolygon, 'polygon', (d: any) => d.polygon || d.contour || d.coordinates),
+        getFillColor: this.makeDeckAccessor(kwargs.getFillColor ?? kwargs.fillColor, 'fillColor', () => [51, 136, 255, 128]),
+        getLineColor: this.makeDeckAccessor(kwargs.getLineColor ?? kwargs.lineColor, 'lineColor', () => [0, 0, 0, 255]),
+        getElevation: this.makeDeckAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
+      } as any);
 
-    if (this.deckLayerAdapter) {
-      this.deckLayerAdapter.notifyLayerAdded(id);
-    }
+      this.deckLayers.set(id, layer);
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+    })();
   }
 
   // Heavy geo-layers (TileLayer, MVTLayer, Tile3DLayer, TerrainLayer, GreatCircleLayer,
@@ -3648,7 +3801,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   /**
    * Add the LiDAR control panel.
    */
-  private handleAddLidarControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddLidarControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
     // Don't add if already exists
@@ -3656,6 +3809,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       console.warn('LiDAR control already exists');
       return;
     }
+
+    const { LidarControl, LidarLayerAdapter } = await import('maplibre-gl-lidar');
+    if (this.isDestroyed || !this.map || this.lidarControl) return;
+    this.lidarLayerAdapterCtor = LidarLayerAdapter;
 
     const options = {
       position: (kwargs.position as string) || 'top-right',
@@ -3713,9 +3870,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     if (!layerControl) return;
 
     // Create adapter if not exists
-    if (!this.lidarAdapter) {
-      this.lidarAdapter = new LidarLayerAdapter(this.lidarControl);
+    if (!this.lidarAdapter && this.lidarLayerAdapterCtor) {
+      this.lidarAdapter = new this.lidarLayerAdapterCtor(this.lidarControl);
     }
+    if (!this.lidarAdapter) return;
 
     // Register the adapter with the layer control
     layerControl.registerCustomAdapter(this.lidarAdapter);
@@ -3724,7 +3882,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   /**
    * Add a LiDAR layer programmatically (loads from URL or base64 data).
    */
-  private handleAddLidarLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddLidarLayer(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
 
     const source = kwargs.source as string;
@@ -3738,39 +3896,44 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     // Create LiDAR control if not exists (invisible panel mode)
     if (!this.lidarControl) {
-      this.lidarControl = new LidarControl({
-        collapsed: true,
-        position: 'top-right',
-        pointSize: (kwargs.pointSize as number) || 2,
-        opacity: (kwargs.opacity as number | null | undefined) ?? 1.0,
-        colorScheme: (kwargs.colorScheme as string) || 'elevation',
-        usePercentile: kwargs.usePercentile !== false,
-        pointBudget: (kwargs.pointBudget as number) || 1000000,
-        pickable: kwargs.pickable !== false,
-        autoZoom: kwargs.autoZoom !== false,
-      } as LidarControlOptions);
+      const { LidarControl, LidarLayerAdapter } = await import('maplibre-gl-lidar');
+      if (this.isDestroyed || !this.map) return;
+      this.lidarLayerAdapterCtor = LidarLayerAdapter;
+      if (!this.lidarControl) {
+        this.lidarControl = new LidarControl({
+          collapsed: true,
+          position: 'top-right',
+          pointSize: (kwargs.pointSize as number) || 2,
+          opacity: (kwargs.opacity as number | null | undefined) ?? 1.0,
+          colorScheme: (kwargs.colorScheme as string) || 'elevation',
+          usePercentile: kwargs.usePercentile !== false,
+          pointBudget: (kwargs.pointBudget as number) || 1000000,
+          pickable: kwargs.pickable !== false,
+          autoZoom: kwargs.autoZoom !== false,
+        } as LidarControlOptions);
 
-      this.map.addControl(this.lidarControl as unknown as maplibregl.IControl, 'top-right');
+        this.map.addControl(this.lidarControl as unknown as maplibregl.IControl, 'top-right');
 
-      // Set up event listeners
-      this.lidarControl.on('load', (event) => {
-        const info = event.pointCloud as { id: string; name: string; pointCount: number; source?: string } | undefined;
-        if (info && 'name' in info) {
-          this.lidarLayers.set(info.id, info.source || '');
-          this.sendEvent('lidar:load', { id: info.id, name: info.name, pointCount: info.pointCount });
-        }
-      });
+        // Set up event listeners
+        this.lidarControl.on('load', (event) => {
+          const info = event.pointCloud as { id: string; name: string; pointCount: number; source?: string } | undefined;
+          if (info && 'name' in info) {
+            this.lidarLayers.set(info.id, info.source || '');
+            this.sendEvent('lidar:load', { id: info.id, name: info.name, pointCount: info.pointCount });
+          }
+        });
 
-      this.lidarControl.on('unload', (event) => {
-        const pointCloud = event.pointCloud as { id: string } | undefined;
-        if (pointCloud) {
-          this.lidarLayers.delete(pointCloud.id);
-          this.sendEvent('lidar:unload', { id: pointCloud.id });
-        }
-      });
+        this.lidarControl.on('unload', (event) => {
+          const pointCloud = event.pointCloud as { id: string } | undefined;
+          if (pointCloud) {
+            this.lidarLayers.delete(pointCloud.id);
+            this.sendEvent('lidar:unload', { id: pointCloud.id });
+          }
+        });
 
-      // Register with existing layer control if present
-      this.registerLidarAdapterWithLayerControl();
+        // Register with existing layer control if present
+        this.registerLidarAdapterWithLayerControl();
+      }
     }
 
     // Apply styling options
@@ -3877,8 +4040,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // maplibre-gl-components control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddPMTilesControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddPMTilesControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { PMTilesLayerControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
     const collapsed = kwargs.collapsed !== false;
@@ -3923,8 +4089,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     });
   }
 
-  private handleAddCogControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddCogControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { CogLayerControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
     const collapsed = kwargs.collapsed !== false;
@@ -3970,8 +4139,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     });
   }
 
-  private handleAddZarrControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddZarrControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { ZarrLayerControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
     const collapsed = kwargs.collapsed !== false;
@@ -4015,8 +4187,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     });
   }
 
-  private handleAddVectorControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddVectorControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { AddVectorControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
     const collapsed = kwargs.collapsed !== false;
@@ -4061,8 +4236,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     });
   }
 
-  private handleAddControlGrid(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddControlGrid(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { addControlGrid } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as string) || 'top-right';
 
@@ -6101,8 +6279,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Colorbar handlers
   // -------------------------------------------------------------------------
 
-  private handleAddColorbar(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddColorbar(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { Colorbar } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const colorbarId = (kwargs.colorbarId as string) || `colorbar-${Date.now()}`;
     const position = (kwargs.position as ControlPosition) || 'bottom-right';
@@ -6192,8 +6373,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Search Control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddSearchControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddSearchControl(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { SearchControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-left';
 
@@ -6241,8 +6425,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Measure Control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddMeasureControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddMeasureControl(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { MeasureControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
 
@@ -6283,8 +6470,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Print Control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddPrintControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddPrintControl(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { PrintControl } = await import('maplibre-gl-components');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
 
@@ -6330,8 +6520,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // GeoPhoto Control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddGeoPhotoControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddGeoPhotoControl(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { GeoPhotoControl } = await import('maplibre-gl-geophoto');
+    if (this.isDestroyed || !this.map) return;
 
     const position = (kwargs.position as ControlPosition) || 'top-right';
 
@@ -6407,8 +6600,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // GeoAgent Control handlers
   // -------------------------------------------------------------------------
 
-  private handleAddGeoAgentControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+  private async handleAddGeoAgentControl(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
+
+    const { GeoAgentControl } = await import('maplibre-gl-geoagent');
+    if (this.isDestroyed || !this.map) return;
 
     if (this.geoAgentControl) {
       this.handleRemoveGeoAgentControl([], {});
@@ -6608,6 +6804,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
+      const { geojson: flatgeobuf } = await import('flatgeobuf');
+      if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
       const features: Feature[] = [];
       for await (const feature of flatgeobuf.deserialize(response.body as ReadableStream)) {
         if (!this.isAsyncLayerOpActive(layerId, opToken)) return;
