@@ -15,6 +15,7 @@ type Control = L.Control;
 type LatLngBounds = L.LatLngBounds;
 import { BaseMapRenderer, MethodHandler } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
+import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type { ControlPosition, FlyToOptions, FitBoundsOptions } from '../types/leaflet';
 import type { Feature, FeatureCollection } from 'geojson';
@@ -388,7 +389,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
           const keys = popupProperties === true ? Object.keys(props) : popupProperties;
           for (const key of keys) {
             if (props[key] !== undefined && props[key] !== null) {
-              html += `<b>${key}:</b> ${props[key]}<br>`;
+              html += `<b>${escapeHtml(key)}:</b> ${escapeHtml(props[key])}<br>`;
             }
           }
           html += '</div>';
@@ -396,7 +397,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
         }
 
         if (tooltipProperty && props[tooltipProperty] !== undefined) {
-          layer.bindTooltip(String(props[tooltipProperty]), { sticky: true });
+          layer.bindTooltip(escapeHtml(props[tooltipProperty]), { sticky: true });
         }
       },
     });
@@ -972,7 +973,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
           const keys = popupProperties === true ? Object.keys(props) : popupProperties;
           for (const key of keys) {
             if (props[key] !== undefined && props[key] !== null) {
-              html += `<b>${key}:</b> ${props[key]}<br>`;
+              html += `<b>${escapeHtml(key)}:</b> ${escapeHtml(props[key])}<br>`;
             }
           }
           html += '</div>';
@@ -980,7 +981,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
         }
 
         if (tooltipProperty && props[tooltipProperty] !== undefined) {
-          layer.bindTooltip(String(props[tooltipProperty]), { sticky: true });
+          layer.bindTooltip(escapeHtml(props[tooltipProperty]), { sticky: true });
         }
 
         // Highlight on hover

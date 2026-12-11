@@ -47,6 +47,7 @@ import { installLegacyTransformShim } from './legacyTransformShim';
 import { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer, MethodHandler } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
+import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   LayerConfig,
@@ -1522,7 +1523,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       if (template) {
         // Replace placeholders in template and wrap with styled container
         const replaced = template.replace(/\{(\w+)\}/g, (match, key) => {
-          return props[key] !== undefined ? String(props[key]) : match;
+          return props[key] !== undefined ? escapeHtml(props[key]) : match;
         });
         content = `${templateStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
       } else if (properties) {
@@ -1531,7 +1532,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
           .filter((key) => props[key] !== undefined)
           .map(
             (key) =>
-              `<tr><td style="${cellStyle} ${keyStyle}">${key}</td><td style="${cellStyle} ${valueStyle}">${props[key]}</td></tr>`
+              `<tr><td style="${cellStyle} ${keyStyle}">${escapeHtml(key)}</td><td style="${cellStyle} ${valueStyle}">${escapeHtml(props[key])}</td></tr>`
           )
           .join('');
         content = `<table style="${tableStyle}">${rows}</table>`;
@@ -1540,7 +1541,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         const rows = Object.entries(props)
           .map(
             ([key, value]) =>
-              `<tr><td style="${cellStyle} ${keyStyle}">${key}</td><td style="${cellStyle} ${valueStyle}">${value}</td></tr>`
+              `<tr><td style="${cellStyle} ${keyStyle}">${escapeHtml(key)}</td><td style="${cellStyle} ${valueStyle}">${escapeHtml(value)}</td></tr>`
           )
           .join('');
         content = `<table style="${tableStyle}">${rows}</table>`;
@@ -3035,18 +3036,18 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       if (template) {
         // Replace {property} placeholders and wrap in styled container
         const content = template.replace(/\{(\w+)\}/g, (_: string, key: string) => {
-          return props[key] !== undefined ? String(props[key]) : '';
+          return props[key] !== undefined ? escapeHtml(props[key]) : '';
         });
         html = '<div style="font-size:12px;color:#333">' + content + '</div>';
       } else if (properties && properties.length > 0) {
         // Show only specified properties
         html = '<div style="font-size:12px;color:#333">' +
-          properties.map(p => `<b>${p}:</b> ${props[p] !== undefined ? props[p] : 'N/A'}`).join('<br>') +
+          properties.map(p => `<b>${escapeHtml(p)}:</b> ${props[p] !== undefined ? escapeHtml(props[p]) : 'N/A'}`).join('<br>') +
           '</div>';
       } else {
         // Show all properties
         html = '<div style="font-size:12px;color:#333">' +
-          Object.entries(props).map(([k, v]) => `<b>${k}:</b> ${v}`).join('<br>') +
+          Object.entries(props).map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`).join('<br>') +
           '</div>';
       }
 
@@ -4541,18 +4542,6 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   /**
-   * Escape a string for safe insertion into HTML.
-   */
-  private escapeHTML(str: string): string {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  /**
    * Register a click popup for a PMTiles layer.
    */
   private buildPMTilesPopupHTML(
@@ -4592,8 +4581,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const wrapStyle = 'max-height:300px;overflow-y:auto';
 
     const makeRow = (key: string, value: unknown) => {
-      const safeKey = this.escapeHTML(String(key));
-      const safeVal = this.escapeHTML(String(value ?? ''));
+      const safeKey = escapeHtml(key);
+      const safeVal = escapeHtml(value);
       return `<tr>` +
         `<td style="${tdKeyStyle}" title="${safeKey}">${safeKey}</td>` +
         `<td style="${tdValStyle}">${safeVal}</td>` +
@@ -4602,7 +4591,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     if (template) {
       const replaced = template.replace(/\{(\w+)\}/g, (match, key) =>
-        props[key] !== undefined ? this.escapeHTML(String(props[key])) : match
+        props[key] !== undefined ? escapeHtml(props[key]) : match
       );
       return `<div style="font-size:13px;color:#333;line-height:1.4;word-break:break-word">${replaced}</div>`;
     } else if (properties) {
@@ -4708,7 +4697,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       const sections: string[] = [];
 
       for (const { layer, props } of allFeatures) {
-        const friendlyName = this.escapeHTML(layer.replace(/[-_]/g, ' '));
+        const friendlyName = escapeHtml(layer.replace(/[-_]/g, ' '));
         if (allFeatures.length > 1) {
           const headerStyle = 'font-weight:700;font-size:13px;color:#111;padding:6px 8px 4px;background:#f0f0f0;border-bottom:1px solid #ddd;text-transform:capitalize';
           sections.push(`<div style="${headerStyle}">${friendlyName}</div>`);

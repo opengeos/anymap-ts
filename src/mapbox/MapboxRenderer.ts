@@ -40,6 +40,7 @@ import { cogDecoderPool } from '../core/cogDecoderPool';
 import { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
+import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   ControlPosition,
@@ -1179,11 +1180,14 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       const props = feature.properties || {};
       let content: string;
       if (template) {
-        content = template.replace(/\{(\w+)\}/g, (_, key) => (props[key] !== undefined ? String(props[key]) : ''));
+        content = template.replace(/\{(\w+)\}/g, (_, key) => (props[key] !== undefined ? escapeHtml(props[key]) : ''));
       } else if (properties) {
-        content = properties.filter((k) => props[k] !== undefined).map((k) => `${k}: ${props[k]}`).join('<br>');
+        content = properties
+          .filter((k) => props[k] !== undefined)
+          .map((k) => `${escapeHtml(k)}: ${escapeHtml(props[k])}`)
+          .join('<br>');
       } else {
-        content = Object.entries(props).map(([k, v]) => `${k}: ${v}`).join('<br>');
+        content = Object.entries(props).map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`).join('<br>');
       }
       new this.gl.Popup().setLngLat(e.lngLat).setHTML(content).addTo(this.map!);
     });
@@ -1906,8 +1910,8 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       }
       const props = e.features[0].properties || {};
       let html = template
-        ? template.replace(/\{(\w+)\}/g, (_, k) => (props[k] !== undefined ? String(props[k]) : ''))
-        : Object.entries(props).map(([k, v]) => `<b>${k}:</b> ${v}`).join('<br>');
+        ? template.replace(/\{(\w+)\}/g, (_, k) => (props[k] !== undefined ? escapeHtml(props[k]) : ''))
+        : Object.entries(props).map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`).join('<br>');
       popup.setLngLat(e.lngLat).setHTML(`<div style="font-size:12px">${html}</div>`).addTo(this.map!);
     };
     this.map.on('mousemove', layerId, handler);
@@ -2685,18 +2689,18 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     if (template) {
       const replaced = template.replace(/\{(\w+)\}/g, (match, key) => {
-        return props[key] !== undefined ? String(props[key]) : match;
+        return props[key] !== undefined ? escapeHtml(props[key]) : match;
       });
       return `${popupStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
     } else if (properties) {
       const rows = properties
         .filter((key) => props[key] !== undefined)
-        .map((key) => `<tr><td>${key}</td><td>${props[key]}</td></tr>`)
+        .map((key) => `<tr><td>${escapeHtml(key)}</td><td>${escapeHtml(props[key])}</td></tr>`)
         .join('');
       return `${popupStyles}<div class="anymap-pmtiles-popup"><table>${rows}</table></div>`;
     } else {
       const rows = Object.entries(props)
-        .map(([key, value]) => `<tr><td>${key}</td><td>${value}</td></tr>`)
+        .map(([key, value]) => `<tr><td>${escapeHtml(key)}</td><td>${escapeHtml(value)}</td></tr>`)
         .join('');
       return `${popupStyles}<div class="anymap-pmtiles-popup"><table>${rows}</table></div>`;
     }
@@ -2762,7 +2766,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       const sections: string[] = [];
 
       for (const { layer, props } of allFeatures) {
-        const friendlyName = layer.replace(/[-_]/g, ' ');
+        const friendlyName = escapeHtml(layer.replace(/[-_]/g, ' '));
         if (allFeatures.length > 1) {
           sections.push(`<div class="section-header">${friendlyName}</div>`);
         }
