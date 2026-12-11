@@ -12,7 +12,6 @@ import anywidget
 import traitlets
 
 from .cdn import (
-    DEFAULT_CDN_BASE_URL,
     build_cdn_esm,
     extract_static_filename,
     resolve_cdn_settings,
@@ -404,12 +403,12 @@ class MapWidget(anywidget.AnyWidget):
         export_use_cdn = self._html_export_cdn
         export_cdn_url = self._html_export_cdn_url
         if export_use_cdn is True:
-            effective_url = export_cdn_url or self._cdn_url
+            effective_url = (
+                export_cdn_url if export_cdn_url is not None else self._cdn_url
+            )
             cdn_enabled, base = resolve_cdn_settings(
                 use_cdn=True,
-                cdn_url=(
-                    None if effective_url == DEFAULT_CDN_BASE_URL else effective_url
-                ),
+                cdn_url=effective_url,
             )
             cdn_esm = self._build_cdn_loader(base) if cdn_enabled else None
             if cdn_esm is not None:
@@ -541,21 +540,26 @@ class MapWidget(anywidget.AnyWidget):
         Args:
             filepath: Path to save the HTML file. If None, returns HTML string.
             title: Title for the HTML page.
-            use_cdn: Override whether the exported HTML loads the JS/CSS bundle
-                from CDN (``True``, small file) or embeds it inline (``False``,
-                offline self-contained file). When ``None`` (default), inherits
-                the widget's own CDN mode (including global ``set_cdn(True)`` or
-                ``ANYMAP_USE_CDN``); pass ``use_cdn=False`` to guarantee an
-                offline HTML file regardless of global CDN settings.
+            use_cdn: Override whether the exported HTML loads the anymap-ts
+                JS/CSS bundle from CDN (``True``, small file) or embeds the
+                anymap-ts bundle inline (``False``). When ``None`` (default),
+                inherits the widget's own CDN mode (including global
+                ``set_cdn(True)`` or ``ANYMAP_USE_CDN``); pass ``use_cdn=False``
+                to embed the anymap-ts bundle inline regardless of global CDN
+                settings. Note that backend runtime dependencies (such as Mapbox
+                GL JS) and remote map tiles or data may still require network
+                access.
             cdn_url: Optional custom CDN base URL for the export. Providing
                 ``cdn_url`` enables CDN export unless ``use_cdn=False``.
 
         Returns:
             HTML string if filepath is None, otherwise None.
         """
-        cleaned_cdn_url = cdn_url.strip().rstrip("/") if cdn_url else None
-        if not cleaned_cdn_url:
-            cleaned_cdn_url = None
+        cleaned_cdn_url: Optional[str] = None
+        if cdn_url is not None:
+            stripped = cdn_url.strip()
+            if stripped:
+                cleaned_cdn_url = "/" if stripped == "/" else stripped.rstrip("/")
         if use_cdn is None and cleaned_cdn_url is not None:
             use_cdn = True
         prev_cdn = self._html_export_cdn

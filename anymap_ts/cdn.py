@@ -59,6 +59,16 @@ def _parse_bool_env(value: Optional[str]) -> Optional[bool]:
     return None
 
 
+def _normalize_base_url(url: str) -> Optional[str]:
+    """Normalize a CDN base URL, preserving ``"/"`` while treating blanks as None."""
+    stripped = url.strip()
+    if not stripped:
+        return None
+    if stripped == "/":
+        return "/"
+    return stripped.rstrip("/")
+
+
 def set_cdn(
     enabled: Optional[bool] = True,
     base_url: Optional[str] = None,
@@ -69,6 +79,9 @@ def set_cdn(
     ``set_cdn(base_url="https://...")`` both sets the custom base URL and
     enables CDN loading globally. Pass ``enabled=False`` (or ``enabled=None``)
     to configure a base URL without enabling CDN by default.
+
+    Security note: ``base_url`` must point to a trusted host because widgets
+    dynamically import JavaScript modules from that URL.
 
     Args:
         enabled: ``True`` to load widget bundles from CDN, ``False`` to embed
@@ -81,8 +94,7 @@ def set_cdn(
     global _global_use_cdn, _global_cdn_url
     _global_use_cdn = enabled
     if base_url is not None:
-        cleaned = base_url.strip().rstrip("/")
-        _global_cdn_url = cleaned or None
+        _global_cdn_url = _normalize_base_url(base_url)
 
 
 def is_cdn_enabled() -> bool:
@@ -108,8 +120,10 @@ def get_cdn_base_url(cdn_url: Optional[str] = None) -> str:
         Base URL without a trailing slash.
     """
     for candidate in (cdn_url, _global_cdn_url, os.environ.get("ANYMAP_CDN_URL")):
-        if candidate and candidate.strip():
-            return candidate.strip().rstrip("/")
+        if candidate is not None:
+            normalized = _normalize_base_url(candidate)
+            if normalized is not None:
+                return normalized
     return DEFAULT_CDN_BASE_URL
 
 

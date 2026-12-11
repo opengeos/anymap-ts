@@ -69,6 +69,11 @@ class TestCdnConfiguration:
         set_cdn(True, base_url="https://example.com/static/")
         assert get_cdn_base_url() == "https://example.com/static"
 
+        set_cdn(True, base_url="/")
+        assert get_cdn_base_url() == "/"
+        m_root = MapLibreMap()
+        assert '"/maplibre.js"' in m_root._esm
+
         set_cdn(True, base_url="")
         assert get_cdn_base_url() == DEFAULT_CDN_BASE_URL
 
@@ -209,6 +214,14 @@ class TestCdnHtmlExport:
             html = m.to_html(use_cdn=True)
         assert html is not None
         assert len(html) > 100_000
+
+    def test_to_html_preserves_widget_cdn_url_after_global_change(self):
+        m = MapLibreMap()
+        set_cdn(True, base_url="https://other.example/static")
+        html = m.to_html(use_cdn=True)
+        assert html is not None
+        assert DEFAULT_CDN_BASE_URL in html
+        assert "https://other.example/static" not in html
 
 
 class TestCdnHelpers:
