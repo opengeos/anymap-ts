@@ -55,7 +55,7 @@ anymap-ts/
 │   ├── utils.py                  # Helper functions
 │   └── static/                   # Built JavaScript/CSS bundles
 ├── examples/                     # HTML examples for development
-├── docs/                         # MkDocs documentation
+├── docs/                         # Zensical documentation
 ├── tests/                        # Test suites
 │   ├── python/                   # pytest tests
 │   └── typescript/               # vitest tests
@@ -296,21 +296,26 @@ Python handles events in `MapWidget._handle_js_events()`.
 
 ## Documentation
 
-Documentation is built with MkDocs (Material theme):
+Documentation is built with [Zensical](https://zensical.org) (configured in `zensical.toml`).
+Zensical does not support mkdocs-jupyter, so notebooks are converted to Markdown pages first;
+the generated `docs/<backend>/*.md` files are git-ignored:
 
 ```bash
 # Install docs dependencies
 pip install -e ".[docs]"
 
+# Convert notebooks to Markdown (rerun after editing a notebook)
+python scripts/convert_notebooks.py
+
 # Serve docs locally
-mkdocs serve
+zensical serve
 
 # Build docs
-mkdocs build
+zensical build
 ```
 
 - Source: `docs/`
-- Notebooks: organized by backend under `docs/` (e.g., `docs/maplibre/`, `docs/deckgl/`, etc.)
+- Notebooks: organized by backend under `docs/` (e.g., `docs/maplibre/`, `docs/deckgl/`, etc.); a new notebook needs a `.md` entry in the `nav` of `zensical.toml`
 - API docs: Auto-generated via mkdocstrings
 
 ## Security Considerations

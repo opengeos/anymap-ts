@@ -59,9 +59,10 @@ dev = [
     "pre-commit>=3.6.0",
 ]
 docs = [
-    "mkdocs>=1.5.0",
-    "mkdocs-material>=9.5.0",
+    "zensical",
     "mkdocstrings[python]>=0.24.0",
+    "nbconvert",
+    "nbformat",
 ]
 
 [project.urls]

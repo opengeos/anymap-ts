@@ -42,10 +42,11 @@ jobs:
                   uv venv --python ${{ matrix.python-version }}
                   uv pip install .
 
-            - name: Install mkdocs
+            - name: Build docs
               run: |
                   uv pip install -r requirements_docs.txt
-                  uv run mkdocs build
+                  uv run python scripts/convert_notebooks.py
+                  uv run zensical build
 
             - name: Deploy to Netlify
               uses: nwtgck/actions-netlify@v4.0
