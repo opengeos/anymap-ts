@@ -41,7 +41,7 @@ import { TripsLayer } from '@deck.gl/geo-layers';
 import along from '@turf/along';
 import length from '@turf/length';
 import { lineString } from '@turf/helpers';
-import { COGLayer, type COGSource } from '@developmentseed/deck.gl-geotiff';
+import { COGLayer, type COGSource } from '../core/cogLayer';
 import { cogDecoderPool } from '../core/cogDecoderPool';
 import { installLegacyTransformShim } from './legacyTransformShim';
 import { ZarrLayer } from '@carbonplan/zarr-layer';

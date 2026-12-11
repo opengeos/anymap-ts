@@ -11,7 +11,7 @@ import { SimpleMeshLayer, ScenegraphLayer } from '@deck.gl/mesh-layers';
 import { registerLoaders } from '@loaders.gl/core';
 import { GLTFLoader } from '@loaders.gl/gltf';
 import { OBJLoader } from '@loaders.gl/obj';
-import { COGLayer, type COGSource } from '@developmentseed/deck.gl-geotiff';
+import { COGLayer, type COGSource } from '../core/cogLayer';
 import { cogDecoderPool } from '../core/cogDecoderPool';
 
 // Register loaders for mesh files (GLB, glTF, OBJ)

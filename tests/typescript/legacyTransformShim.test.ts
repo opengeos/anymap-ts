@@ -53,6 +53,17 @@ describe('installLegacyTransformShim', () => {
     expect((map as unknown as { painter: { transform: unknown } }).painter.transform).toBe(real);
   });
 
+  it('patches a painter MapLibre replaces after a WebGL context restore', () => {
+    const map = stubMap();
+    installLegacyTransformShim(map);
+    installLegacyTransformShim(map);
+    const stub = map as unknown as { painter: Record<string, unknown> };
+
+    // MapLibre assigns a fresh painter in _setupPainter, then resizes at once.
+    stub.painter = {};
+    expect((stub.painter.transform as { zoom: number }).zoom).toBe(3);
+  });
+
   it('does nothing without a painter', () => {
     expect(() => installLegacyTransformShim(stubMap(undefined))).not.toThrow();
   });

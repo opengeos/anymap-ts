@@ -43,6 +43,7 @@
     "@deck.gl/mesh-layers": "9.4.2",
     "@developmentseed/deck.gl-geotiff": "^0.10.0",
     "@developmentseed/geotiff": "^0.10.0",
+    "@developmentseed/proj": "^0.10.0",
     "@duckdb/duckdb-wasm": "^1.32.0",
     "@dvt3d/maplibre-three-plugin": "^1.7.1",
     "@geoman-io/maplibre-geoman-free": "^0.10.10",
@@ -55,6 +56,7 @@
     "@turf/length": "^7.5.1",
     "@types/mapbox__mapbox-gl-draw": "^1.4.9",
     "cesium": "^1.148.1",
+    "geotiff-geokeys-to-proj4": "^2026.12.10",
     "jspdf": "^4.1.0",
     "leaflet": "^1.9.4",
     "leaflet.heat": "^1.0.1",
@@ -68,6 +70,7 @@
     "ol": "^10.8.0",
     "pmtiles": "^4.4.0",
     "potree-core": "^2.0.12",
+    "proj4": "^2.22.0",
     "shpjs": "^6.2.0",
     "three": "^0.178.0"
   },

@@ -86,18 +86,49 @@ export function computeLegacyTransform(map: MapLibreMap): LegacyTransform {
   };
 }
 
+/** Maps whose `painter` property already patches each new painter. */
+const watchedMaps = new WeakSet<MapLibreMap>();
+
+/**
+ * Defines the transform getter on a painter, unless it already has one.
+ *
+ * @param map The map the transform describes.
+ * @param painter The painter to patch.
+ */
+function patchPainter(map: MapLibreMap, painter: unknown): void {
+  if (!painter || typeof painter !== 'object' || 'transform' in painter) return;
+  Object.defineProperty(painter, 'transform', {
+    configurable: true,
+    get: () => computeLegacyTransform(map),
+  });
+}
+
 /**
  * Defines `map.painter.transform` when MapLibre no longer provides it.
  *
- * Does nothing on MapLibre 5, where the real transform exists.
+ * MapLibre builds a new painter when a lost WebGL context is restored and
+ * resizes the map before it fires `webglcontextrestored`; the plugin reads the
+ * transform on that resize. So rather than wait for the event, `map.painter`
+ * becomes an accessor that patches every painter as MapLibre assigns it.
+ * Does nothing on MapLibre 5, where the real transform exists; calling it
+ * again for the same map is harmless.
  *
  * @param map The map to patch, right after it is created.
  */
 export function installLegacyTransformShim(map: MapLibreMap): void {
-  const painter = (map as unknown as { painter?: Record<string, unknown> }).painter;
-  if (!painter || 'transform' in painter) return;
-  Object.defineProperty(painter, 'transform', {
+  const holder = map as unknown as { painter?: unknown };
+  patchPainter(map, holder.painter);
+  if (watchedMaps.has(map)) return;
+  watchedMaps.add(map);
+
+  let painter = holder.painter;
+  Object.defineProperty(holder, 'painter', {
     configurable: true,
-    get: () => computeLegacyTransform(map),
+    enumerable: true,
+    get: () => painter,
+    set: (next: unknown) => {
+      painter = next;
+      patchPainter(map, next);
+    },
   });
 }

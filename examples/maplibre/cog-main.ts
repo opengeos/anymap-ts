@@ -1,6 +1,6 @@
 import * as maplibregl from 'maplibre-gl';
 import { MapLibreOverlay } from '@deck.gl/maplibre';
-import { COGLayer, type COGSource } from '@developmentseed/deck.gl-geotiff';
+import { COGLayer, type COGSource } from '../../src/core/cogLayer';
 import { LayerControl } from 'maplibre-gl-layer-control';
 import 'maplibre-gl-layer-control/style.css';
 import { COGLayerAdapter } from '../../src/maplibre/adapters/COGLayerAdapter';
