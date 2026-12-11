@@ -12,6 +12,7 @@ import anywidget
 import traitlets
 
 from .cdn import (
+    DEFAULT_CDN_BASE_URL,
     build_cdn_esm,
     extract_static_filename,
     resolve_cdn_settings,
@@ -121,7 +122,7 @@ class MapWidget(anywidget.AnyWidget):
         cdn_enabled, resolved_cdn_url = resolve_cdn_settings(
             use_cdn=use_cdn, cdn_url=cdn_url
         )
-        self._use_cdn: bool = cdn_enabled
+        self._use_cdn: bool = False
         self._cdn_url: str = resolved_cdn_url
         self._html_export_cdn: Optional[bool] = None
         self._html_export_cdn_url: Optional[str] = None
@@ -129,6 +130,7 @@ class MapWidget(anywidget.AnyWidget):
         if cdn_enabled:
             cdn_esm = self._build_cdn_loader(resolved_cdn_url)
             if cdn_esm is not None:
+                self._use_cdn = True
                 # Register _esm/_css traits before AnyWidget.__init__ so
                 # anywidget does not read the multi-megabyte local files.
                 self.add_traits(
@@ -140,7 +142,7 @@ class MapWidget(anywidget.AnyWidget):
         self._event_handlers: Dict[str, List[Callable]] = {}
         self._id_counter: int = 0
         self.observe(self._handle_js_events, names=["_js_events"])
-        self.on_msg(self._handle_custom_msg)
+        self.on_msg(self._on_custom_msg)
 
     @classmethod
     def _get_declared_asset(cls, attr: str) -> Any:
@@ -201,10 +203,13 @@ class MapWidget(anywidget.AnyWidget):
         self._id_counter += 1
         return generated
 
-    def _handle_custom_msg(
-        self, widget: Any, content: Any, buffers: Any = None
-    ) -> None:
-        """Handle custom messages sent from a mounted frontend view."""
+    def _on_custom_msg(self, widget: Any, content: Any, buffers: Any = None) -> None:
+        """Handle custom messages sent from a mounted frontend view.
+
+        Note: Must NOT be named ``_handle_custom_msg``, which is an internal
+        ``ipywidgets.Widget`` method with signature ``(content, buffers)`` that
+        dispatches to callbacks registered via ``on_msg()``.
+        """
         if not isinstance(content, dict):
             return
         msg_type = content.get("type")
@@ -399,8 +404,14 @@ class MapWidget(anywidget.AnyWidget):
         export_use_cdn = self._html_export_cdn
         export_cdn_url = self._html_export_cdn_url
         if export_use_cdn is True:
-            base = (export_cdn_url or self._cdn_url).strip().rstrip("/")
-            cdn_esm = self._build_cdn_loader(base)
+            effective_url = export_cdn_url or self._cdn_url
+            cdn_enabled, base = resolve_cdn_settings(
+                use_cdn=True,
+                cdn_url=(
+                    None if effective_url == DEFAULT_CDN_BASE_URL else effective_url
+                ),
+            )
+            cdn_esm = self._build_cdn_loader(base) if cdn_enabled else None
             if cdn_esm is not None:
                 esm_code = cdn_esm
                 css_code = ""
@@ -542,12 +553,15 @@ class MapWidget(anywidget.AnyWidget):
         Returns:
             HTML string if filepath is None, otherwise None.
         """
-        if use_cdn is None and cdn_url:
+        cleaned_cdn_url = cdn_url.strip().rstrip("/") if cdn_url else None
+        if not cleaned_cdn_url:
+            cleaned_cdn_url = None
+        if use_cdn is None and cleaned_cdn_url is not None:
             use_cdn = True
         prev_cdn = self._html_export_cdn
         prev_url = self._html_export_cdn_url
         self._html_export_cdn = use_cdn
-        self._html_export_cdn_url = cdn_url
+        self._html_export_cdn_url = cleaned_cdn_url
         try:
             html = self._generate_html_template()
         finally:

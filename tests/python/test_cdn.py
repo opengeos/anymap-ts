@@ -148,6 +148,7 @@ class TestCdnWidgetPayload:
                 return ""
 
         w = _CustomWidget(use_cdn=True)
+        assert w._use_cdn is False
         assert w._esm == "export default { render() {} };"
 
 
@@ -186,6 +187,28 @@ class TestCdnHtmlExport:
         assert html is not None
         assert len(html) < 20_000
         assert "https://cdn.example.org/anymap/" in html
+
+    def test_to_html_whitespace_cdn_url_uses_configured_base_url(self):
+        m = MapLibreMap()
+        html = m.to_html(use_cdn=True, cdn_url="   ")
+        assert html is not None
+        assert len(html) < 20_000
+        assert DEFAULT_CDN_BASE_URL in html
+
+        # Whitespace-only cdn_url without use_cdn=True does not enable CDN
+        html_local = m.to_html(cdn_url="   ")
+        assert html_local is not None
+        assert len(html_local) > 100_000
+
+    def test_to_html_dev_version_falls_back_to_local_with_warning(self, monkeypatch):
+        import anymap_ts.cdn as cdn_mod
+
+        monkeypatch.setattr(cdn_mod, "__version__", "0.18.1.dev0")
+        m = MapLibreMap()
+        with pytest.warns(UserWarning, match="development build"):
+            html = m.to_html(use_cdn=True)
+        assert html is not None
+        assert len(html) > 100_000
 
 
 class TestCdnHelpers:

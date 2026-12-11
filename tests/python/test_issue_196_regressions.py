@@ -78,7 +78,7 @@ class TestSyncProtocolAndState:
         m.call_js_method("m3")
         sent.clear()
 
-        m._handle_custom_msg(m, {"type": "request_replay", "after_id": 1})
+        m._handle_custom_msg({"type": "request_replay", "after_id": 1}, [])
 
         assert len(sent) == 1
         assert sent[0]["type"] == "js_calls_replay"

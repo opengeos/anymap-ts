@@ -65,6 +65,11 @@ def set_cdn(
 ) -> None:
     """Configure process-wide CDN module loading for all new map widgets.
 
+    Note that ``enabled`` defaults to ``True``, so calling
+    ``set_cdn(base_url="https://...")`` both sets the custom base URL and
+    enables CDN loading globally. Pass ``enabled=False`` (or ``enabled=None``)
+    to configure a base URL without enabling CDN by default.
+
     Args:
         enabled: ``True`` to load widget bundles from CDN, ``False`` to embed
             local static files, or ``None`` to reset to environment variable /
@@ -211,8 +216,13 @@ def build_cdn_esm(
             "async function _loadModule() {\n"
             "  try {\n"
             "    return await import(_jsUrl);\n"
-            "  } catch {\n"
-            "    return await import(_fallbackJsUrl);\n"
+            "  } catch (primaryErr) {\n"
+            "    try {\n"
+            "      return await import(_fallbackJsUrl);\n"
+            "    } catch (fallbackErr) {\n"
+            "      console.error('[anymap-ts] Primary CDN load failed:', _jsUrl, primaryErr);\n"
+            "      throw new Error(`Failed to load ${_jsUrl} and fallback ${_fallbackJsUrl}`, { cause: fallbackErr });\n"
+            "    }\n"
             "  }\n"
             "}\n"
         )
@@ -249,6 +259,8 @@ def build_cdn_esm(
             "    link.onload = () => resolve();\n"
             "    link.onerror = () => {\n"
             "      console.warn('[anymap-ts] Failed to load stylesheet from CDN:', _cssUrl);\n"
+            "      link.remove();\n"
+            "      map.delete(_cssUrl);\n"
             "      resolve();\n"
             "    };\n"
             "    target.appendChild(link);\n"
