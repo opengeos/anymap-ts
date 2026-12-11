@@ -1,5 +1,5 @@
-import maplibregl from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
+import * as maplibregl from 'maplibre-gl';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
 import { SphereGeometry } from '@luma.gl/engine';
 import { LayerControl } from 'maplibre-gl-layer-control';
@@ -27,7 +27,7 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl(), 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
-const deckOverlay = new MapboxOverlay({ layers: [] });
+const deckOverlay = new MapLibreOverlay({ layers: [] });
 const deckLayers = new Map<string, unknown>();
 const deckAdapter = new DeckLayerAdapter(map, deckOverlay, deckLayers);
 

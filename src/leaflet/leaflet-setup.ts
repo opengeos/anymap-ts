@@ -5,8 +5,8 @@
  * This module MUST be imported before any plugin side-effect imports.
  */
 
-// @ts-ignore - Import from explicit ESM path to avoid baseUrl conflict
-import * as L from 'leaflet/dist/leaflet-src.esm.js';
+// Plain 'leaflet' so plugins that import it (leaflet.heat) share this copy.
+import * as L from 'leaflet';
 
 (globalThis as any).L = L;
 

@@ -3,7 +3,7 @@
  * Extends MapLibre with deck.gl layer support.
  */
 
-import { MapboxOverlay } from '@deck.gl/mapbox';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
 import { ScatterplotLayer, ArcLayer, PathLayer, PolygonLayer, IconLayer, TextLayer, PointCloudLayer, GeoJsonLayer, LineLayer, BitmapLayer, ColumnLayer, GridCellLayer, SolidPolygonLayer } from '@deck.gl/layers';
 import { HexagonLayer, HeatmapLayer, GridLayer, ContourLayer, ScreenGridLayer } from '@deck.gl/aggregation-layers';
 import { TripsLayer, TileLayer, MVTLayer, Tile3DLayer, TerrainLayer, GreatCircleLayer, H3HexagonLayer, H3ClusterLayer, S2Layer, QuadkeyLayer, GeohashLayer, _WMSLayer as WMSLayer } from '@deck.gl/geo-layers';
@@ -11,30 +11,15 @@ import { SimpleMeshLayer, ScenegraphLayer } from '@deck.gl/mesh-layers';
 import { registerLoaders } from '@loaders.gl/core';
 import { GLTFLoader } from '@loaders.gl/gltf';
 import { OBJLoader } from '@loaders.gl/obj';
-import { COGLayer, proj } from '@developmentseed/deck.gl-geotiff';
+import { COGLayer, type COGSource } from '../core/cogLayer';
+import { cogDecoderPool } from '../core/cogDecoderPool';
 
 // Register loaders for mesh files (GLB, glTF, OBJ)
 registerLoaders([GLTFLoader, OBJLoader]);
-import { toProj4 } from 'geotiff-geokeys-to-proj4';
 
 import { MapLibreRenderer } from '../maplibre/MapLibreRenderer';
 import type { MapWidgetModel } from '../types/anywidget';
 import type { DeckGLLayerConfig, COGLayerProps } from '../types/deckgl';
-
-/**
- * Parse GeoKeys to proj4 definition for COG reprojection.
- */
-async function geoKeysParser(
-  geoKeys: Record<string, unknown>,
-): Promise<proj.ProjectionInfo> {
-  const projDefinition = toProj4(geoKeys as unknown as Parameters<typeof toProj4>[0]);
-
-  return {
-    def: projDefinition.proj4,
-    parsed: proj.parseCrs(projDefinition.proj4),
-    coordinatesUnits: projDefinition.coordinatesUnits as proj.SupportedCrsUnit,
-  };
-}
 
 /**
  * DeckGL map renderer extending MapLibre.
@@ -55,7 +40,7 @@ interface TripsLayerConfig {
 }
 
 export class DeckGLRenderer extends MapLibreRenderer {
-  protected deckOverlay: MapboxOverlay | null = null;
+  protected deckOverlay: MapLibreOverlay | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
   private tripsLayerConfigs: Map<string, TripsLayerConfig> = new Map();
   private tripsAnimations: Map<string, {
@@ -1074,7 +1059,7 @@ export class DeckGLRenderer extends MapLibreRenderer {
     const layer = new WMSLayer({
       id,
       data,
-      serviceType: kwargs.serviceType as 'wms' | 'template' ?? 'wms',
+      serviceType: kwargs.serviceType as 'wms' | 'auto' ?? 'wms',
       layers: kwargs.layers as string[],
       pickable: kwargs.pickable as boolean ?? false,
       visible: kwargs.visible !== false,
@@ -1234,16 +1219,16 @@ export class DeckGLRenderer extends MapLibreRenderer {
 
     const layer = new COGLayer({
       id,
-      geotiff,
+      source: geotiff,
+      pool: cogDecoderPool(),
       opacity: kwargs.opacity as number ?? 1,
       visible: kwargs.visible !== false,
       debug: kwargs.debug as boolean ?? false,
       debugOpacity: kwargs.debugOpacity as number ?? 0.25,
       maxError: kwargs.maxError as number ?? 0.125,
-      geoKeysParser,
-      onGeoTIFFLoad: (tiff: unknown, options: { geographicBounds: { west: number; south: number; east: number; north: number } }) => {
+      onSourceLoad: (source: COGSource) => {
         if (fitBounds && this.map) {
-          const { west, south, east, north } = options.geographicBounds;
+          const { west, south, east, north } = source.geographicBounds;
           this.map.fitBounds(
             [[west, south], [east, north]],
             { padding: 40, duration: 1000 }

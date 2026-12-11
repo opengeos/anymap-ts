@@ -1,61 +1,16 @@
-import maplibregl from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
-import { COGLayer, proj } from '@developmentseed/deck.gl-geotiff';
-import { toProj4 } from 'geotiff-geokeys-to-proj4';
+import * as maplibregl from 'maplibre-gl';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
+import { COGLayer, type COGSource } from '../../src/core/cogLayer';
 import { LayerControl } from 'maplibre-gl-layer-control';
 import 'maplibre-gl-layer-control/style.css';
 import { COGLayerAdapter } from '../../src/maplibre/adapters/COGLayerAdapter';
+import { cogDecoderPool } from '../../src/core/cogDecoderPool';
 
 // NLCD 2024 Land Cover COG (Continental US)
 const COG_URL = 'https://s3.us-east-1.amazonaws.com/ds-deck.gl-raster-public/cog/Annual_NLCD_LndCov_2024_CU_C1V1.tif';
 
 // US bounds
 const US_BOUNDS: [[number, number], [number, number]] = [[-125, 24], [-66, 50]];
-
-// CONUS Albers Equal Area (EPSG:5070) - commonly used for NLCD
-const CONUS_ALBERS_PROJ4 = '+proj=aea +lat_0=23 +lon_0=-96 +lat_1=29.5 +lat_2=45.5 +x_0=0 +y_0=0 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs +type=crs';
-
-/**
- * Custom geoKeysParser to handle user-defined projections locally.
- * The NLCD COG uses CONUS Albers (similar to EPSG:5070).
- */
-async function geoKeysParser(
-  geoKeys: Record<string, unknown>,
-): Promise<proj.ProjectionInfo | null> {
-
-  try {
-    const result = toProj4(geoKeys as Parameters<typeof toProj4>[0]);
-
-    // Check if we got a valid proj4 string
-    if (result.proj4 && typeof result.proj4 === 'string' && result.proj4.trim()) {
-      // Clean up the proj4 string - remove +axis=ne which can cause issues
-      let cleanProj4 = result.proj4
-        .replace(/\+axis=\w+\s*/g, '')
-        .replace(/\+pm=\d+\s*/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-      const parsed = proj.parseCrs(cleanProj4);
-      const coordinatesUnits = typeof result.coordinatesUnits === 'string'
-        ? result.coordinatesUnits as proj.SupportedCrsUnit
-        : 'metre';
-      return {
-        def: cleanProj4,
-        parsed,
-        coordinatesUnits,
-      };
-    }
-  } catch (error) {
-    console.warn('toProj4 error:', error);
-  }
-
-  // Fallback to CONUS Albers for NLCD-like data
-  return {
-    def: CONUS_ALBERS_PROJ4,
-    parsed: proj.parseCrs(CONUS_ALBERS_PROJ4),
-    coordinatesUnits: 'metre',
-  };
-}
 
 // Create map centered on Continental US
 const map = new maplibregl.Map({
@@ -69,7 +24,7 @@ map.addControl(new maplibregl.NavigationControl(), 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
 // Create deck.gl overlay
-const deckOverlay = new MapboxOverlay({ layers: [] });
+const deckOverlay = new MapLibreOverlay({ layers: [] });
 let cogLayer: COGLayer | null = null;
 let cogLayerVisible = true;
 let currentOpacity = 0.8;
@@ -127,12 +82,12 @@ async function loadNLCD(): Promise<void> {
     // Create a COGLayer with custom geoKeysParser
     cogLayer = new COGLayer({
       id: 'cog-nlcd',
-      geotiff: COG_URL,
+      source: COG_URL,
+      pool: cogDecoderPool(),
       opacity: currentOpacity,
       visible: cogLayerVisible,
-      geoKeysParser,
-      onGeoTIFFLoad: (_tiff: unknown, options: { geographicBounds: { west: number; south: number; east: number; north: number } }) => {
-        const { west, south, east, north } = options.geographicBounds;
+      onSourceLoad: (source: COGSource) => {
+        const { west, south, east, north } = source.geographicBounds;
         map.fitBounds([[west, south], [east, north]], { padding: 50, duration: 1500 });
         showStatus('COG layer loaded successfully!', 'success');
         setTimeout(hideStatus, 3000);

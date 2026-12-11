@@ -1,12 +1,10 @@
 /**
  * Leaflet renderer implementation.
  * Note: Leaflet uses [lat, lng] order (opposite of MapLibre/Mapbox).
- *
- * Note: We import from the explicit ESM path to avoid conflict with the
- * src/leaflet directory due to tsconfig baseUrl resolution.
  */
 
 import { L } from './leaflet-setup';
+import { HeatLayer, type HeatLatLng } from 'leaflet.heat';
 
 type LeafletMap = L.Map;
 type TileLayer = L.TileLayer;
@@ -912,8 +910,8 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     };
     if (gradient) options.gradient = gradient;
 
-    // @ts-ignore - L.heatLayer is added by leaflet.heat plugin
-    const heatLayer = (L as any).heatLayer(heatData, options);
+    // leaflet.heat types its class against Leaflet 2's generic Layer.
+    const heatLayer = new HeatLayer(heatData as HeatLatLng[], options) as unknown as L.Layer;
     heatLayer.addTo(this.map);
     this.layersMap.set(name, heatLayer);
 

@@ -5,9 +5,6 @@
 // Setup must come first — it exposes L globally for plugins
 import { L } from './leaflet-setup';
 
-// Side-effect import: leaflet.heat attaches L.heatLayer to the global L
-import 'leaflet.heat';
-
 import { LeafletRenderer } from './LeafletRenderer';
 import type { AnyModel } from '@anywidget/types';
 

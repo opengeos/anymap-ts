@@ -95,7 +95,11 @@ export class GeoEditorPlugin {
     this.geoman = new Geoman(this.map, {});
 
     // Listen for gm:loaded event
-    this.map.on('gm:loaded', createGeoEditor);
+    // 'gm:loaded' is Geoman's own event, absent from MapLibre's typed event map.
+    (this.map as unknown as { on(type: string, listener: () => void): void }).on(
+      'gm:loaded',
+      createGeoEditor,
+    );
 
     // Also set a timeout fallback in case gm:loaded doesn't fire
     setTimeout(() => {

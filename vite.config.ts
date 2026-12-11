@@ -5,10 +5,17 @@ export default defineConfig({
   root: 'examples',
   publicDir: 'public',
   resolve: {
-    alias: {
-      '@': resolve(__dirname, 'src'),
-      '@examples': resolve(__dirname, 'examples'),
-    },
+    alias: [
+      { find: '@', replacement: resolve(__dirname, 'src') },
+      { find: '@examples', replacement: resolve(__dirname, 'examples') },
+      // MapLibre 6 needs its worker URL set inside a bundle; see the module.
+      { find: /^maplibre-gl$/, replacement: resolve(__dirname, 'examples/maplibre-gl-with-worker.ts') },
+    ],
+  },
+  // deck.gl-geotiff's decoder worker imports a codec with top-level await,
+  // which Vite's default iife worker format cannot express.
+  worker: {
+    format: 'es',
   },
   server: {
     port: 5173,

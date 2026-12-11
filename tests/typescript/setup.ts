@@ -40,6 +40,8 @@ vi.mock('maplibre-gl', () => ({
     remove: vi.fn(),
   })),
   addProtocol: vi.fn(),
+  getVersion: vi.fn().mockReturnValue('0.0.0-test'),
+  setWorkerUrl: vi.fn(),
   NavigationControl: vi.fn(),
   ScaleControl: vi.fn(),
   FullscreenControl: vi.fn(),

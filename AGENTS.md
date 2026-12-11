@@ -77,12 +77,38 @@ anymap-ts/
 - **Build tools**: esbuild (library bundles), Vite (examples)
 - **Testing**: vitest with jsdom environment
 - **Key dependencies**:
-  - maplibre-gl >=5.16.0
-  - mapbox-gl ^3.18.1
+  - maplibre-gl ^6.22.0 (ESM only; its worker is inlined by `src/core/maplibreWorker.ts`)
+  - mapbox-gl 3.37.0 (loaded from Mapbox's CDN, see `src/mapbox/mapboxGlLoader.ts`)
   - leaflet ^1.9.4
-  - deck.gl 9.2.6
-  - cesium ^1.138.0
+  - deck.gl 9.4.2 (MapLibre maps use `MapLibreOverlay` from `@deck.gl/maplibre`)
+  - cesium ^1.148.1 (keep the CDN URL in `build:cesium` on the same minor)
   - ol (OpenLayers) ^10.8.0
+
+### Updating JavaScript Dependencies
+
+- **Bundles are single files.** Each `anymap_ts/static/<lib>.js` is one ESM file served by
+  Jupyter or embedded in exported HTML, so a dependency that starts a worker from
+  `new URL('./worker.js', import.meta.url)` breaks silently at runtime, not at build time.
+  Inline the worker (as `src/core/maplibreWorker.ts` does for MapLibre) or run the work on
+  the main thread (as `src/core/cogDecoderPool.ts` does for deck.gl-geotiff).
+  The Vite-built examples get MapLibre's worker through a `maplibre-gl` alias in
+  `vite.config.ts` (`examples/maplibre-gl-with-worker.ts`), and Vite bundles workers as ES
+  modules (`worker.format: 'es'`) because deck.gl-geotiff's uses top-level await.
+- **deck.gl and luma.gl move together.** They are pinned in both `dependencies` and
+  `overrides` so plugins cannot pull in a second copy; bump every `@deck.gl/*` and
+  `@luma.gl/*` entry at once, and check `npm ls @deck.gl/core @luma.gl/core` shows one version.
+- **Deliberately held back**: TypeScript on 6.0.x (typescript-eslint supports `<6.1`),
+  three on 0.178 (`@dvt3d/maplibre-three-plugin` pins it), loaders.gl on 4.x (deck.gl 9.4),
+  leaflet on 1.9 (2.0 is beta). Check these constraints before bumping.
+- **MapLibre 6 compatibility shim**: `src/maplibre/legacyTransformShim.ts` restores
+  `map.painter.transform` for `@dvt3d/maplibre-three-plugin`. Remove it once that plugin
+  supports MapLibre 6.
+- **CDN-loaded libraries**: bumping `mapbox-gl` means updating `MAPBOX_GL_VERSION` and both
+  SRI hashes in `src/mapbox/mapboxGlLoader.ts` (the vitest suite fails until they match);
+  bumping `cesium` means updating the CDN URL in the `build:cesium` script.
+- **Verify beyond CI.** CI runs vitest but not `npm run typecheck`, and neither catches
+  runtime failures in plugins. After a major bump, run `npm run typecheck`,
+  `npm run build:lib`, and load the built bundles in a browser, watching the console.
 
 ## Build Commands
 
@@ -181,6 +207,10 @@ Configuration in `vitest.config.ts`:
   - `@core/*` → `src/core/*`
   - `@maplibre/*` → `src/maplibre/*`
   - `@types/*` → `src/types/*`
+- **No `baseUrl`**: TypeScript 6 deprecates it, so `paths` in `tsconfig.json` are relative to
+  the config file. Import packages by their bare name (e.g. `'leaflet'`), never by a path
+  into `dist/`.
+- **Non-TS imports** (CSS, inlined worker text) are declared in `src/types/assets.d.ts`.
 - **File naming**: PascalCase for classes (e.g., `MapLibreRenderer.ts`)
 
 ### Pre-commit Hooks

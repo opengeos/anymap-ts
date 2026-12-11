@@ -35,8 +35,8 @@ import { TripsLayer } from '@deck.gl/geo-layers';
 import along from '@turf/along';
 import length from '@turf/length';
 import { lineString } from '@turf/helpers';
-import { COGLayer, proj } from '@developmentseed/deck.gl-geotiff';
-import { toProj4 } from 'geotiff-geokeys-to-proj4';
+import { COGLayer, type COGSource } from '../core/cogLayer';
+import { cogDecoderPool } from '../core/cogDecoderPool';
 import { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
@@ -66,21 +66,6 @@ import type { ControlGrid } from 'maplibre-gl-components';
 import 'maplibre-gl-components/style.css';
 import { PMTiles } from 'pmtiles';
 import { geojson as flatgeobuf } from 'flatgeobuf';
-
-/**
- * Parse GeoKeys to proj4 definition for COG reprojection.
- */
-async function geoKeysParser(
-  geoKeys: Record<string, unknown>,
-): Promise<proj.ProjectionInfo> {
-  const projDefinition = toProj4(geoKeys as unknown as Parameters<typeof toProj4>[0]);
-
-  return {
-    def: projDefinition.proj4,
-    parsed: proj.parseCrs(projDefinition.proj4),
-    coordinatesUnits: projDefinition.coordinatesUnits as proj.SupportedCrsUnit,
-  };
-}
 
 /**
  * Mapbox GL JS map renderer.
@@ -1358,16 +1343,16 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     const layer = new COGLayer({
       id,
-      geotiff,
+      source: geotiff,
+      pool: cogDecoderPool(),
       opacity: kwargs.opacity as number ?? 1,
       visible: kwargs.visible !== false,
       debug: kwargs.debug as boolean ?? false,
       debugOpacity: kwargs.debugOpacity as number ?? 0.25,
       maxError: kwargs.maxError as number ?? 0.125,
-      geoKeysParser,
-      onGeoTIFFLoad: (tiff: unknown, options: { geographicBounds: { west: number; south: number; east: number; north: number } }) => {
+      onSourceLoad: (source: COGSource) => {
         if (fitBounds && this.map) {
-          const { west, south, east, north } = options.geographicBounds;
+          const { west, south, east, north } = source.geographicBounds;
           this.map.fitBounds(
             [[west, south], [east, north]],
             { padding: 40, duration: 1000 }

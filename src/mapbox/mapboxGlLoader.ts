@@ -9,14 +9,14 @@
  */
 import type mapboxgl from 'mapbox-gl';
 
-export const MAPBOX_GL_VERSION = '3.34.1';
+export const MAPBOX_GL_VERSION = '3.37.0';
 const CDN_BASE = `https://api.mapbox.com/mapbox-gl-js/v${MAPBOX_GL_VERSION}`;
 export const MAPBOX_GL_SCRIPT_URL = `${CDN_BASE}/mapbox-gl.js`;
 export const MAPBOX_GL_STYLE_URL = `${CDN_BASE}/mapbox-gl.css`;
 export const MAPBOX_GL_SCRIPT_INTEGRITY =
-  'sha384-bRGpP2/mvLNdh4nRXgIf97xnGmUJRpB58iFa5NaGLEFu8v+0T/Bc0c+iX+AvMgVP';
+  'sha384-JtkW1phjoQQ9v/h8eJbt/HsRacReZIKqftp2C6M2mlFylVJ59nhlImpIZLjxmn59';
 export const MAPBOX_GL_STYLE_INTEGRITY =
-  'sha384-QWCpuitI3tz8lJHSbcFQpEAx5BkQcYir4RLGZBb8zOIH0es6XDO8Kv6Gat+wOJRN';
+  'sha384-JDtzyVYFa2AzNGCcnCo74mTOJWa214VwjwvLD20IXDI47mOJdnX7C3pdOU9i45ch';
 
 export type MapboxGl = typeof mapboxgl;
 

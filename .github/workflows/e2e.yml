@@ -26,11 +26,11 @@ jobs:
                   enable-cache: false
 
             - name: Set up Python
-              run: uv python install 3.12
+              run: uv python install 3.13
 
             - name: Install Python dependencies
               run: |
-                  uv venv --python 3.12
+                  uv venv --python 3.13
                   uv pip install .[all] jupyterlab
 
             - name: Fix JupyterLab CJS/ESM conflict

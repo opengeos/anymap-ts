@@ -1,4 +1,4 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { LidarControl, LidarLayerAdapter } from 'maplibre-gl-lidar';
 import { LayerControl } from 'maplibre-gl-layer-control';
 import 'maplibre-gl-lidar/style.css';

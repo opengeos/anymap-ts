@@ -1,5 +1,5 @@
-import maplibregl from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
+import * as maplibregl from 'maplibre-gl';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
 import { GeohashLayer } from '@deck.gl/geo-layers';
 import { LayerControl } from 'maplibre-gl-layer-control';
 import 'maplibre-gl-layer-control/style.css';
@@ -30,7 +30,7 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl(), 'top-right');
 map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
-const deckOverlay = new MapboxOverlay({ layers: [] });
+const deckOverlay = new MapLibreOverlay({ layers: [] });
 const deckLayers = new Map<string, unknown>();
 const deckAdapter = new DeckLayerAdapter(map, deckOverlay, deckLayers);
 

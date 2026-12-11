@@ -2,7 +2,8 @@
  * MapLibre GL JS renderer implementation.
  */
 
-import maplibregl, {
+import * as maplibregl from 'maplibre-gl';
+import {
   Map as MapLibreMap,
   NavigationControl,
   ScaleControl,
@@ -13,7 +14,7 @@ import maplibregl, {
   Popup,
   GlobeControl,
 } from 'maplibre-gl';
-import { MapboxOverlay } from '@deck.gl/mapbox';
+import { MapLibreOverlay } from '@deck.gl/maplibre';
 import {
   ArcLayer,
   PointCloudLayer,
@@ -40,9 +41,9 @@ import { TripsLayer } from '@deck.gl/geo-layers';
 import along from '@turf/along';
 import length from '@turf/length';
 import { lineString } from '@turf/helpers';
-import { proj } from '@developmentseed/deck.gl-geotiff';
-import { COGLayerWithOpacity as COGLayer } from './layers/COGLayerWithOpacity';
-import { toProj4 } from 'geotiff-geokeys-to-proj4';
+import { COGLayer, type COGSource } from '../core/cogLayer';
+import { cogDecoderPool } from '../core/cogDecoderPool';
+import { installLegacyTransformShim } from './legacyTransformShim';
 import { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer, MethodHandler } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
@@ -97,19 +98,26 @@ import { PMTiles } from 'pmtiles';
 // FlatGeobuf for streaming cloud-native vector data
 import { geojson as flatgeobuf } from 'flatgeobuf';
 
-/**
- * Parse GeoKeys to proj4 definition for COG reprojection.
- */
-async function geoKeysParser(
-  geoKeys: Record<string, unknown>,
-): Promise<proj.ProjectionInfo> {
-  const projDefinition = toProj4(geoKeys as unknown as Parameters<typeof toProj4>[0]);
+/** A paint property name, typed as MapLibre 6's style setters expect. */
+type PaintPropertyName = Parameters<MapLibreMap['setPaintProperty']>[1];
 
-  return {
-    def: projDefinition.proj4,
-    parsed: proj.parseCrs(projDefinition.proj4),
-    coordinatesUnits: projDefinition.coordinatesUnits as proj.SupportedCrsUnit,
-  };
+/** A layout property name, typed as MapLibre 6's style setters expect. */
+type LayoutPropertyName = Parameters<MapLibreMap['setLayoutProperty']>[1];
+
+/**
+ * Returns the value a hover `case` expression falls back to.
+ *
+ * A legacy `{stops: ...}` function cannot sit inside an expression, and
+ * MapLibre 6 rejects one there, so those and unset values use `fallback`.
+ *
+ * @param current The layer's current paint value.
+ * @param fallback The value to use when `current` cannot be nested.
+ * @returns A value that is valid as an expression argument.
+ */
+function hoverFallback(current: unknown, fallback: unknown): unknown {
+  if (current === undefined || current === null || current === '' || current === 0) return fallback;
+  if (typeof current === 'object' && !Array.isArray(current)) return fallback;
+  return current;
 }
 
 /**
@@ -128,7 +136,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private deckAdaptersRegisteredWithLayerControl = false;
 
   // Deck.gl overlay for COG layers
-  protected deckOverlay: MapboxOverlay | null = null;
+  protected deckOverlay: MapLibreOverlay | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
 
   // Sentinel layer ID used as ordering anchor for deck.gl layers in interleaved mode.
@@ -305,7 +313,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const maxZoomValue = this.model.get('max_zoom');
     const maxZoom = typeof maxZoomValue === 'number' ? maxZoomValue : 25.5;
 
-    return new MapLibreMap({
+    const map = new MapLibreMap({
       container: this.mapContainer!,
       style: typeof style === 'string' ? style : (style as maplibregl.StyleSpecification),
       center: center as [number, number],
@@ -316,6 +324,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       maxZoom,
       attributionControl: false,
     });
+    installLegacyTransformShim(map);
+    return map;
   }
 
   /**
@@ -764,8 +774,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.stateManager.setLayerOpacity(layerId, opacity);
   }
 
-  private getOpacityProperty(layerType: string): string | null {
-    const opacityMap: Record<string, string> = {
+  private getOpacityProperty(layerType: string): PaintPropertyName | null {
+    const opacityMap: Record<string, PaintPropertyName> = {
       fill: 'fill-opacity',
       line: 'line-opacity',
       circle: 'circle-opacity',
@@ -785,7 +795,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       return;
     }
 
-    this.map.setPaintProperty(layerId, property, value);
+    this.map.setPaintProperty(layerId, property as PaintPropertyName, value as never);
   }
 
   private handleSetLayoutProperty(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -796,7 +806,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       return;
     }
 
-    this.map.setLayoutProperty(layerId, property, value);
+    this.map.setLayoutProperty(layerId, property as LayoutPropertyName, value as never);
   }
 
   // -------------------------------------------------------------------------
@@ -1724,7 +1734,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   protected initializeDeckOverlay(): void {
     if (this.deckOverlay || !this.map) return;
 
-    this.deckOverlay = new MapboxOverlay({
+    this.deckOverlay = new MapLibreOverlay({
       interleaved: true,
       layers: [],
     });
@@ -1947,16 +1957,16 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const layer = new COGLayer({
       id,
-      geotiff,
+      source: geotiff,
+      pool: cogDecoderPool(),
       opacity: kwargs.opacity as number ?? 1,
       visible: kwargs.visible !== false,
       debug: kwargs.debug as boolean ?? false,
       debugOpacity: kwargs.debugOpacity as number ?? 0.25,
       maxError: kwargs.maxError as number ?? 0.125,
-      geoKeysParser,
-      onGeoTIFFLoad: (tiff: unknown, options: { geographicBounds: { west: number; south: number; east: number; north: number } }) => {
+      onSourceLoad: (source: COGSource) => {
         if (fitBounds && this.map) {
-          const { west, south, east, north } = options.geographicBounds;
+          const { west, south, east, north } = source.geographicBounds;
           this.map.fitBounds(
             [[west, south], [east, north]],
             { padding: 40, duration: 1000 }
@@ -5412,40 +5422,27 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     // Update layer paint properties to respond to hover state
     const layerType = (layer as unknown as { type: string }).type;
+    const map = this.map;
+    const setHover = (property: PaintPropertyName, hoverValue: unknown, fallback: unknown): void => {
+      map.setPaintProperty(
+        layerId,
+        property,
+        [
+          'case',
+          ['boolean', ['feature-state', 'hover'], false],
+          hoverValue,
+          hoverFallback(map.getPaintProperty(layerId, property), fallback),
+        ] as never,
+      );
+    };
 
     if (layerType === 'fill') {
-      if (highlightOpacity !== undefined) {
-        this.map.setPaintProperty(layerId, 'fill-opacity', [
-          'case',
-          ['boolean', ['feature-state', 'hover'], false],
-          highlightOpacity,
-          this.map.getPaintProperty(layerId, 'fill-opacity') || 0.5,
-        ]);
-      }
-      if (highlightColor) {
-        this.map.setPaintProperty(layerId, 'fill-color', [
-          'case',
-          ['boolean', ['feature-state', 'hover'], false],
-          highlightColor,
-          this.map.getPaintProperty(layerId, 'fill-color') || '#3388ff',
-        ]);
-      }
+      if (highlightOpacity !== undefined) setHover('fill-opacity', highlightOpacity, 0.5);
+      if (highlightColor) setHover('fill-color', highlightColor, '#3388ff');
     } else if (layerType === 'line') {
-      this.map.setPaintProperty(layerId, 'line-width', [
-        'case',
-        ['boolean', ['feature-state', 'hover'], false],
-        highlightOutlineWidth,
-        this.map.getPaintProperty(layerId, 'line-width') || 2,
-      ]);
+      setHover('line-width', highlightOutlineWidth, 2);
     } else if (layerType === 'circle') {
-      if (highlightOpacity !== undefined) {
-        this.map.setPaintProperty(layerId, 'circle-opacity', [
-          'case',
-          ['boolean', ['feature-state', 'hover'], false],
-          highlightOpacity,
-          this.map.getPaintProperty(layerId, 'circle-opacity') || 0.8,
-        ]);
-      }
+      if (highlightOpacity !== undefined) setHover('circle-opacity', highlightOpacity, 0.8);
     }
   }
 
