@@ -119,7 +119,7 @@ def test_title_placeholder_in_data_is_not_replaced(map_cls) -> None:
 def test_keplergl_repr_html_quotes_cannot_end_srcdoc() -> None:
     """Quotes in KeplerGL data must not end the iframe ``srcdoc`` attribute."""
     m = KeplerGLMap()
-    m.datasets = {"o'hare\" onload=\"alert(1)": {"data": {"fields": [], "rows": []}}}
+    m.datasets = {'o\'hare" onload="alert(1)': {"data": {"fields": [], "rows": []}}}
 
     html = m._repr_html_()
 
