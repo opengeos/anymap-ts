@@ -407,7 +407,7 @@ describe('GeoLibreRenderer', () => {
     expect(model.get('_command_results')).toEqual({ wb: { done: true } });
   });
 
-  it('surfaces a visible error banner if the iframe never reports ready', async () => {
+  it('surfaces a visible error banner on ready timeout and recovers if ready arrives late', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     renderer.destroy();
     configureModel();
@@ -415,8 +415,183 @@ describe('GeoLibreRenderer', () => {
     (renderer as unknown as { readyTimeoutMs: number }).readyTimeoutMs = 20;
     await renderer.initialize();
 
+    const iframe = el.querySelector('iframe') as HTMLIFrameElement;
+    const lateSpy = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === 'geolibre:command') {
+        queueMicrotask(() => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              origin: 'https://web.geolibre.app',
+              source: iframe.contentWindow as unknown as Window,
+              data: { type: 'geolibre:result', requestId: msg.requestId, ok: true, value: null },
+            }),
+          );
+        });
+      }
+    });
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: lateSpy },
+    });
+
+    // Queue a call before ready arrives.
+    model.set('_js_calls', [{ id: 1, method: 'setZoom', args: [7], kwargs: {} }]);
+    model.trigger('change:_js_calls');
+
     await new Promise((resolve) => setTimeout(resolve, 45));
     expect(el.querySelector('[data-geolibre-error="ready-timeout"]')).not.toBeNull();
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Timed out waiting for GeoLibre'));
+
+    // Late geolibre:ready removes the banner, flushes queued calls, and keeps working.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://web.geolibre.app',
+        source: iframe.contentWindow as unknown as Window,
+        data: { type: 'geolibre:ready', version: '3.13.0' },
+      }),
+    );
+    await (renderer as unknown as { flushCallQueue(): Promise<void> }).flushCallQueue();
+    expect(el.querySelector('[data-geolibre-error="ready-timeout"]')).toBeNull();
+    expect(
+      lateSpy.mock.calls.some(
+        ([msg]) => msg.type === 'geolibre:command' && msg.method === 'flyTo' && msg.params?.zoom === 7,
+      ),
+    ).toBe(true);
+
+    lateSpy.mockClear();
+    model.set('_js_calls', [
+      { id: 1, method: 'setZoom', args: [7], kwargs: {} },
+      { id: 2, method: 'setZoom', args: [9], kwargs: {} },
+    ]);
+    model.trigger('change:_js_calls');
+    await (renderer as unknown as { flushCallQueue(): Promise<void> }).flushCallQueue();
+    expect(
+      lateSpy.mock.calls.some(
+        ([msg]) => msg.type === 'geolibre:command' && msg.method === 'flyTo' && msg.params?.zoom === 9,
+      ),
+    ).toBe(true);
+  });
+
+  it('discards deferred constructor camera when a newer camera command arrives first', async () => {
+    renderer.destroy();
+    configureModel({
+      initial_data: ['https://example.org/data.geojson'],
+      _initial_view: { center: [-100, 40], zoom: 5 },
+    });
+    renderer = new GeoLibreRenderer(model, el);
+    await renderer.initialize();
+
+    const iframe = el.querySelector('iframe') as HTMLIFrameElement;
+    const spy = vi.fn((msg: Record<string, unknown>) => {
+      if (msg.type === 'geolibre:command') {
+        queueMicrotask(() => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              origin: 'https://web.geolibre.app',
+              source: iframe.contentWindow as unknown as Window,
+              data: { type: 'geolibre:result', requestId: msg.requestId, ok: true, value: null },
+            }),
+          );
+        });
+      }
+    });
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: spy },
+    });
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://web.geolibre.app',
+        source: iframe.contentWindow as unknown as Window,
+        data: { type: 'geolibre:ready', version: '3.13.0' },
+      }),
+    );
+    spy.mockClear();
+
+    // Newer explicit setView arrives before layer-change.
+    model.set('_js_calls', [
+      { id: 1, method: 'setView', args: [], kwargs: { center: [-122.4, 37.8], zoom: 12 } },
+    ]);
+    model.trigger('change:_js_calls');
+    await (renderer as unknown as { flushCallQueue(): Promise<void> }).flushCallQueue();
+
+    // Subsequent layer-change must NOT re-apply the stale constructor camera.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://web.geolibre.app',
+        source: iframe.contentWindow as unknown as Window,
+        data: { type: 'geolibre:event', event: 'layer-change', payload: {} },
+      }),
+    );
+
+    const setViews = spy.mock.calls
+      .map(([msg]) => msg)
+      .filter((msg) => msg.type === 'geolibre:command' && msg.method === 'setView');
+    expect(setViews).toHaveLength(1);
+    expect(setViews[0].params).toEqual({ center: [-122.4, 37.8], zoom: 12 });
+  });
+
+  it('suppresses duplicate flyTo during set_view trait sync while allowing later set_zoom', async () => {
+    dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
+    postMessageSpy.mockClear();
+
+    // Simulate set_view() updating _view_sync_seq + zoom in one batch, then calling setView.
+    model.set('_view_sync_seq', 1);
+    model.set('zoom', 12);
+    model.trigger('change:_view_sync_seq');
+    model.trigger('change:zoom');
+    expect(postMessageSpy).not.toHaveBeenCalled();
+
+    // Flush the microtask that acknowledges _view_sync_seq.
+    await Promise.resolve();
+
+    // A subsequent set_zoom(2) without incrementing _view_sync_seq must dispatch flyTo.
+    model.set('zoom', 2);
+    model.trigger('change:zoom');
+    expect(postMessageSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'geolibre:command',
+        method: 'flyTo',
+        params: { zoom: 2 },
+      }),
+      'https://web.geolibre.app',
+    );
+  });
+
+  it('bounds stored _command_results to the 32 most recent keys', async () => {
+    postMessageSpy.mockImplementation((msg: Record<string, unknown>) => {
+      if (msg.type === 'geolibre:command') {
+        queueMicrotask(() => {
+          dispatchFromIframe({
+            type: 'geolibre:result',
+            requestId: msg.requestId,
+            ok: true,
+            value: msg.params?.n,
+          });
+        });
+      }
+    });
+
+    dispatchFromIframe({ type: 'geolibre:ready', version: '3.13.0' });
+    postMessageSpy.mockClear();
+
+    const calls = Array.from({ length: 35 }, (_, i) => ({
+      id: i + 1,
+      method: 'callCommand',
+      args: [],
+      kwargs: { command: 'listLayers', params: { n: i }, callKey: `k${i}` },
+    }));
+    model.set('_js_calls', calls);
+    model.trigger('change:_js_calls');
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const stored = model.get('_command_results') as Record<string, unknown>;
+    const keys = Object.keys(stored);
+    expect(keys).toHaveLength(32);
+    expect(stored.k0).toBeUndefined();
+    expect(stored.k2).toBeUndefined();
+    expect(stored.k3).toBe(3);
+    expect(stored.k34).toBe(34);
   });
 });

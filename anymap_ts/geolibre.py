@@ -56,6 +56,7 @@ class GeoLibreMap(MapWidget):
     plugins = traitlets.List(traitlets.Unicode(), []).tag(sync=True)
     extra_params = traitlets.Dict({}).tag(sync=True)
     _initial_view = traitlets.Dict({}).tag(sync=True)
+    _view_sync_seq = traitlets.Int(0).tag(sync=True)
     _command_results = traitlets.Dict({}).tag(sync=True)
 
     def __init__(
@@ -84,6 +85,12 @@ class GeoLibreMap(MapWidget):
             center: Optional map center as ``(longitude, latitude)``. When
                 omitted with ``project`` or ``data``, GeoLibre's automatic
                 framing is preserved; otherwise defaults to ``(0.0, 0.0)``.
+                When combined with startup ``project`` or ``data`` URLs, the
+                explicit view is applied via a best-effort heuristic after the
+                first layer attaches (or a 1.5 s fallback) because GeoLibre
+                does not emit a dedicated startup-complete event; call
+                :meth:`set_view` afterwards if a slow remote project overrides
+                it.
             zoom: Optional initial zoom level. Defaults to ``2.0`` when no
                 startup ``project`` or ``data`` is provided.
             width: Widget width as a CSS string.
@@ -242,15 +249,26 @@ class GeoLibreMap(MapWidget):
         if center is not None:
             params["center"] = list(center)
         if zoom is not None:
-            params["zoom"] = zoom
+            params["zoom"] = float(zoom)
         if bearing is not None:
-            self.bearing = bearing
-            params["bearing"] = bearing
+            params["bearing"] = float(bearing)
         if pitch is not None:
-            self.pitch = pitch
-            params["pitch"] = pitch
-        if params:
-            self.call_js_method("setView", **params)
+            params["pitch"] = float(pitch)
+        if not params:
+            return
+
+        with self.hold_sync():
+            if center is not None or zoom is not None:
+                self._view_sync_seq += 1
+            if center is not None:
+                self.center = list(center)
+            if zoom is not None:
+                self.zoom = float(zoom)
+            if bearing is not None:
+                self.bearing = float(bearing)
+            if pitch is not None:
+                self.pitch = float(pitch)
+        self.call_js_method("setView", **params)
 
     def fly_to(
         self,
@@ -282,16 +300,28 @@ class GeoLibreMap(MapWidget):
             kwargs["duration"] = duration
         self.call_js_method("flyTo", lng, lat, **kwargs)
 
-    def fit_bounds(self, bounds: Sequence[float]) -> None:
+    def fit_bounds(
+        self,
+        bounds: Sequence[float],
+        padding: int = 50,
+        duration: int = 1000,
+    ) -> None:
         """Fit the camera to ``[west, south, east, north]`` bounds.
 
         Args:
             bounds: Bounding box as ``[west, south, east, north]``.
+            padding: Accepted for :class:`MapWidget` API compatibility.
+                GeoLibre's ``fitBounds`` command uses its own default padding
+                and ignores this parameter.
+            duration: Accepted for :class:`MapWidget` API compatibility.
+                GeoLibre's ``fitBounds`` command uses its own default animation
+                duration and ignores this parameter.
         """
         if len(bounds) != 4:
             raise ValueError(
                 "bounds must contain 4 numbers: [west, south, east, north]"
             )
+        del padding, duration
         self.call_js_method("fitBounds", list(bounds))
 
     def zoom_to_layer(self, layer_id: str) -> None:
@@ -565,8 +595,8 @@ class GeoLibreMap(MapWidget):
         Runs detached from the serial UI call queue so long-running operations
         such as ``runAlgorithm`` or ``runWhiteboxTool`` do not block subsequent
         map calls. Results are stored in
-        ``self._command_results[call_key or method]`` and emitted as
-        ``command_result`` events.
+        ``self._command_results[call_key or method]`` (retaining up to the 32
+        most recent keys) and emitted as ``command_result`` events.
 
         Args:
             method: GeoLibre scripting API method name (for example
@@ -612,6 +642,7 @@ class GeoLibreMap(MapWidget):
             "plugins": self.plugins,
             "extra_params": self.extra_params,
             "_initial_view": self._initial_view,
+            "_view_sync_seq": self._view_sync_seq,
             "layers": self._layers,
             "js_calls": self._js_calls,
         }

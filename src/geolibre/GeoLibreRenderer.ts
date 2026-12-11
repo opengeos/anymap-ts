@@ -12,6 +12,7 @@ import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import type { MapWidgetModel } from '../types/anywidget';
 
 export const DEFAULT_GEOLIBRE_APP_URL = 'https://web.geolibre.app/';
+const MAX_COMMAND_RESULTS = 32;
 
 interface PendingCommand {
   resolve: (value: unknown) => void;
@@ -119,6 +120,9 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private deferredViewTimer: ReturnType<typeof setTimeout> | null = null;
   private deferredInitialView: Record<string, unknown> | null = null;
+  private errorBannerEl: HTMLDivElement | null = null;
+  private lastViewSyncSeq: number = 0;
+  private viewSyncAckScheduled: boolean = false;
   private isDestroyed: boolean = false;
   protected commandTimeoutMs: number = 30_000;
   protected readyTimeoutMs: number = 20_000;
@@ -176,9 +180,44 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     this.processJsCalls();
   }
 
+  protected override setupModelListeners(): void {
+    super.setupModelListeners();
+    this.lastViewSyncSeq = Number(this.model.get('_view_sync_seq') ?? 0);
+    const onViewSyncSeqChange = () => {
+      this.shouldSuppressViewTraitChange();
+    };
+    this.model.on('change:_view_sync_seq', onViewSyncSeqChange);
+    this.modelListeners.push(() =>
+      this.model.off('change:_view_sync_seq', onViewSyncSeqChange),
+    );
+  }
+
+  /**
+   * Suppress trait-driven flyTo calls that originate from set_view()'s
+   * hold_sync() update of center/zoom, while advancing the sequence counter
+   * right after the synchronous model update batch finishes.
+   */
+  private shouldSuppressViewTraitChange(): boolean {
+    const seq = Number(this.model.get('_view_sync_seq') ?? 0);
+    if (seq !== this.lastViewSyncSeq) {
+      if (!this.viewSyncAckScheduled) {
+        this.viewSyncAckScheduled = true;
+        queueMicrotask(() => {
+          this.viewSyncAckScheduled = false;
+          if (!this.isDestroyed) {
+            this.lastViewSyncSeq = Number(this.model.get('_view_sync_seq') ?? 0);
+          }
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Start a handshake deadline so a non-GeoLibre or unreachable iframe URL
-   * surfaces a visible failure instead of silently accumulating pending calls.
+   * surfaces a visible failure. Listeners remain active so a slow cold load
+   * that eventually sends `geolibre:ready` clears the banner and recovers.
    */
   private startReadyTimeout(): void {
     this.clearReadyTimeout();
@@ -189,8 +228,7 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       const appUrl = (this.model.get('app_url') as string) || DEFAULT_GEOLIBRE_APP_URL;
       const message = `Timed out waiting for GeoLibre iframe (${appUrl}) to report ready after ${this.readyTimeoutMs}ms`;
       console.error(`[GeoLibre] ${message}`);
-      this.pendingCalls = [];
-      this.removeModelListeners();
+      this.clearErrorBanner();
       if (this.mapContainer) {
         const banner = document.createElement('div');
         banner.dataset.geolibreError = 'ready-timeout';
@@ -198,9 +236,17 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
           'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(254,242,242,0.96);color:#991b1b;font-family:sans-serif;font-size:13px;text-align:center;';
         banner.textContent = message;
         this.mapContainer.appendChild(banner);
+        this.errorBannerEl = banner;
       }
       this.sendEvent('error', { message });
     }, this.readyTimeoutMs);
+  }
+
+  private clearErrorBanner(): void {
+    if (this.errorBannerEl) {
+      this.errorBannerEl.remove();
+      this.errorBannerEl = null;
+    }
   }
 
   private clearReadyTimeout(): void {
@@ -215,6 +261,11 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       clearTimeout(this.deferredViewTimer);
       this.deferredViewTimer = null;
     }
+  }
+
+  private clearDeferredInitialView(): void {
+    this.clearDeferredViewTimer();
+    this.deferredInitialView = null;
   }
 
   /**
@@ -296,6 +347,8 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   private onIframeReady(readyPayload: Record<string, unknown>): void {
     if (this.isMapReady) return;
     this.clearReadyTimeout();
+    this.clearErrorBanner();
+    this.lastViewSyncSeq = Number(this.model.get('_view_sync_seq') ?? 0);
     this.isMapReady = true;
 
     const projectData = this.model.get('project_data') as Record<string, unknown> | undefined;
@@ -319,8 +372,10 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       }
     } else if (hasStartupContent) {
       if (hasExplicitView) {
-        // Apply explicit camera overrides after startup URL data/project layers
-        // finish attaching (with a fallback timer if no layer-change arrives).
+        // GeoLibre does not emit a dedicated "startup content loaded" embed
+        // event, so explicit constructor camera overrides wait for the first
+        // layer-change (or a 1500 ms fallback) as a best-effort heuristic. Any
+        // newer camera or project command cancels this deferred view.
         this.deferredInitialView = initialView;
         this.deferredViewTimer = setTimeout(() => {
           this.flushDeferredInitialView();
@@ -539,7 +594,8 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   // ---------------------------------------------------------------------------
 
   protected onCenterChange(): void {
-    if (!this.isMapReady) return;
+    if (!this.isMapReady || this.shouldSuppressViewTraitChange()) return;
+    this.clearDeferredInitialView();
     const center = this.model.get('center');
     void this.sendCommand('flyTo', { center }).catch((err) => {
       if (!this.isDestroyed) {
@@ -549,7 +605,8 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   protected onZoomChange(): void {
-    if (!this.isMapReady) return;
+    if (!this.isMapReady || this.shouldSuppressViewTraitChange()) return;
+    this.clearDeferredInitialView();
     const zoom = this.model.get('zoom');
     void this.sendCommand('flyTo', { zoom }).catch((err) => {
       if (!this.isDestroyed) {
@@ -575,6 +632,7 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   // ---------------------------------------------------------------------------
 
   private async handleSetCenter(args: unknown[]): Promise<void> {
+    this.clearDeferredInitialView();
     const [lng, lat, zoom] = args as [number, number, number | undefined];
     const params: Record<string, unknown> = { center: [lng, lat] };
     if (typeof zoom === 'number') {
@@ -584,11 +642,13 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   private async handleSetZoom(args: unknown[]): Promise<void> {
+    this.clearDeferredInitialView();
     const [zoom] = args as [number];
     await this.sendCommand('flyTo', { zoom });
   }
 
   private async handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
+    this.clearDeferredInitialView();
     const [lng, lat] = args as [number, number];
     const params: Record<string, unknown> = { center: [lng, lat] };
     if (kwargs.zoom !== undefined) params.zoom = kwargs.zoom;
@@ -599,15 +659,19 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   private async handleFitBounds(args: unknown[]): Promise<void> {
+    this.clearDeferredInitialView();
     const [bounds] = args as [[number, number, number, number]];
     await this.sendCommand('fitBounds', { bounds });
   }
 
   private async handleSetView(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
+    this.clearDeferredInitialView();
+    this.lastViewSyncSeq = Number(this.model.get('_view_sync_seq') ?? 0);
     await this.sendCommand('setView', kwargs);
   }
 
   private async handleZoomToLayer(args: unknown[]): Promise<void> {
+    this.clearDeferredInitialView();
     const [idOrName] = args as [string];
     await this.sendCommand('zoomToLayer', { layerId: this.resolveLayerId(idOrName) });
   }
@@ -642,8 +706,10 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       this.layerNameToId.set(name, layerId);
       if (kwargs.fitBounds) {
         if (kwargs.bounds) {
+          this.clearDeferredInitialView();
           await this.sendCommand('fitBounds', { bounds: kwargs.bounds });
         } else if (resolvedFromUrl) {
+          this.clearDeferredInitialView();
           await this.sendCommand('zoomToLayer', { layerId });
         }
       }
@@ -735,6 +801,7 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   private async handleLoadProject(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
+    this.clearDeferredInitialView();
     if (kwargs.project && typeof kwargs.project === 'object') {
       this.postLoadProject(kwargs.project as Record<string, unknown>);
       return;
@@ -775,7 +842,13 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     const value = await this.sendCommand(method, params, timeoutMs);
     if (!this.isDestroyed) {
       const existing = (this.model.get('_command_results') as Record<string, unknown>) || {};
-      this.model.set('_command_results', { ...existing, [callKey]: value });
+      const entries = Object.entries(existing).filter(([key]) => key !== callKey);
+      entries.push([callKey, value]);
+      const bounded =
+        entries.length > MAX_COMMAND_RESULTS
+          ? entries.slice(entries.length - MAX_COMMAND_RESULTS)
+          : entries;
+      this.model.set('_command_results', Object.fromEntries(bounded));
       this.model.save_changes();
       this.sendEvent('command_result', { method, callKey, value });
     }
@@ -788,8 +861,8 @@ export class GeoLibreRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     this.isDestroyed = true;
     this.isMapReady = false;
     this.clearReadyTimeout();
-    this.clearDeferredViewTimer();
-    this.deferredInitialView = null;
+    this.clearDeferredInitialView();
+    this.clearErrorBanner();
     this.removeModelListeners();
 
     if (this.messageListener) {

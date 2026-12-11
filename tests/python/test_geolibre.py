@@ -228,8 +228,33 @@ class TestGeoLibreMapMethods:
 
     def test_fit_bounds_validation(self):
         m = GeoLibreMap()
+        m.fit_bounds([-122.5, 37.7, -122.3, 37.9], padding=20, duration=500)
+        assert m._js_calls[-1]["method"] == "fitBounds"
+        assert m._js_calls[-1]["args"] == [[-122.5, 37.7, -122.3, 37.9]]
         with pytest.raises(ValueError, match="4 numbers"):
             m.fit_bounds([-122, 37])
+
+    def test_set_view_keeps_camera_traits_coherent_for_later_set_zoom(self):
+        m = GeoLibreMap(center=(0.0, 0.0), zoom=2.0)
+        zoom_changes: list[float] = []
+        center_changes: list[list[float]] = []
+        m.observe(lambda change: zoom_changes.append(change["new"]), names="zoom")
+        m.observe(lambda change: center_changes.append(change["new"]), names="center")
+
+        m.set_view(center=(-122.4, 37.8), zoom=12.0, bearing=15.0, pitch=30.0)
+        assert m.center == [-122.4, 37.8]
+        assert m.zoom == 12.0
+        assert m.bearing == 15.0
+        assert m.pitch == 30.0
+        assert m._view_sync_seq == 1
+        assert m._js_calls[-1]["method"] == "setView"
+
+        # Returning to the original constructor values must still trigger trait changes.
+        m.set_zoom(2.0)
+        m.set_center(0.0, 0.0)
+        assert zoom_changes == [12.0, 2.0]
+        assert center_changes == [[-122.4, 37.8], [0.0, 0.0]]
+        assert m._view_sync_seq == 1
 
     def test_to_html_local_and_cdn(self):
         m = GeoLibreMap(center=(-122.4, 37.8), zoom=10, layout="viewer")
