@@ -262,7 +262,7 @@ class CesiumMap(MapWidget):
         """Add GeoJSON data.
 
         Args:
-            data: GeoJSON dict or file path.
+            data: GeoJSON dict, file path, or URL.
             name: Data source name.
             stroke: Stroke color.
             stroke_width: Stroke width.
@@ -272,6 +272,9 @@ class CesiumMap(MapWidget):
             **kwargs: Additional options.
         """
         geojson = to_geojson(data)
+        if geojson.get("type") == "url":
+            # Cesium's GeoJsonDataSource.load fetches a URL string itself.
+            geojson = geojson["url"]
         layer_id = name or f"geojson-{len(self._layers)}"
 
         self.call_js_method(

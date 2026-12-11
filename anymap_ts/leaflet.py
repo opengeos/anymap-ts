@@ -9,7 +9,7 @@ import traitlets
 
 from .base import MapWidget, json_for_script
 from .basemaps import get_basemap_url
-from .utils import to_geojson, get_bounds, infer_layer_type
+from .utils import fetch_geojson, to_geojson, get_bounds, infer_layer_type
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -204,10 +204,10 @@ class LeafletMap(MapWidget):
     ) -> None:
         """Add vector data to the map.
 
-        Supports GeoJSON dicts, GeoDataFrames, or file paths.
+        Supports GeoJSON dicts, GeoDataFrames, file paths, or GeoJSON URLs.
 
         Args:
-            data: GeoJSON dict, GeoDataFrame, or path to vector file.
+            data: GeoJSON dict, GeoDataFrame, path to vector file, or URL.
             style: Leaflet style properties.
             name: Layer name.
             fit_bounds: Whether to fit map to data bounds.
@@ -219,16 +219,7 @@ class LeafletMap(MapWidget):
         geojson = to_geojson(data)
 
         if geojson.get("type") == "url":
-            self.add_geojson(
-                geojson["url"],
-                style=style,
-                name=name,
-                fit_bounds=fit_bounds,
-                popup_properties=popup_properties,
-                tooltip_property=tooltip_property,
-                **kwargs,
-            )
-            return
+            geojson = fetch_geojson(geojson["url"])
 
         layer_id = name or f"vector-{len(self._layers)}"
 
@@ -236,7 +227,7 @@ class LeafletMap(MapWidget):
             layer_type = _infer_leaflet_type(geojson)
             style = _get_default_style(layer_type)
 
-        bounds = get_bounds(data) if fit_bounds else None
+        bounds = get_bounds(geojson) if fit_bounds else None
 
         js_kwargs: Dict[str, Any] = {
             "data": geojson,

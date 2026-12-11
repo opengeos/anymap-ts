@@ -58,3 +58,30 @@ def feature_collection(geojson_point, geojson_polygon, geojson_line):
         "type": "FeatureCollection",
         "features": [geojson_point, geojson_polygon, geojson_line],
     }
+
+
+# Environment variables that MapLibreMap.add_geoagent_control reads. Tests that
+# need one set it explicitly, so values from the developer's shell must not leak in.
+_GEOAGENT_ENV_VARS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "BEDROCK_API_KEY",
+    "AWS_BEDROCK_API_KEY",
+    "GEE_OAUTH_CLIENT_ID",
+    "GEE_PROJECT_ID",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_geoagent_env(monkeypatch):
+    """Remove GeoAgent provider credentials from the test environment.
+
+    Args:
+        monkeypatch: Pytest fixture used to delete the variables.
+    """
+    for name in _GEOAGENT_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)

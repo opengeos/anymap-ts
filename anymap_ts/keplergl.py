@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import traitlets
 
 from .base import MapWidget, json_for_script
+from .utils import gdf_to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -146,7 +147,7 @@ class KeplerGLMap(MapWidget):
             # Check if it's a GeoDataFrame
             if hasattr(data, "geometry"):
                 # Convert to GeoJSON for geometry columns
-                geojson = json.loads(data.to_json())
+                geojson = gdf_to_geojson(data)
                 return {
                     "type": "geojson",
                     "data": geojson,
