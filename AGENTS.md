@@ -77,11 +77,11 @@ anymap-ts/
 - **Build tools**: esbuild (library bundles), Vite (examples)
 - **Testing**: vitest with jsdom environment
 - **Key dependencies**:
-  - maplibre-gl >=5.16.0
-  - mapbox-gl ^3.18.1
+  - maplibre-gl ^6.22.0 (ESM only; its worker is inlined by `src/core/maplibreWorker.ts`)
+  - mapbox-gl 3.37.0 (loaded from Mapbox's CDN, see `src/mapbox/mapboxGlLoader.ts`)
   - leaflet ^1.9.4
-  - deck.gl 9.2.6
-  - cesium ^1.138.0
+  - deck.gl 9.4.2 (MapLibre maps use `MapLibreOverlay` from `@deck.gl/maplibre`)
+  - cesium ^1.148.1 (keep the CDN URL in `build:cesium` on the same minor)
   - ol (OpenLayers) ^10.8.0
 
 ## Build Commands

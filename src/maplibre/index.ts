@@ -2,6 +2,8 @@
  * MapLibre module entry point for anywidget.
  */
 
+// Must run before any map is created: MapLibre 6 needs its worker URL set.
+import '../core/maplibreWorker';
 import { MapLibreRenderer } from './MapLibreRenderer';
 import type { AnyModel } from '@anywidget/types';
 import { addProtocol } from 'maplibre-gl';

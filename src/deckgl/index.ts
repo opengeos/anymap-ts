@@ -3,6 +3,8 @@
  * Extends MapLibre with deck.gl visualization layers.
  */
 
+// Must run before any map is created: MapLibre 6 needs its worker URL set.
+import '../core/maplibreWorker';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { DeckGLRenderer } from './DeckGLRenderer';
 import type { RenderContext } from '../types/anywidget';

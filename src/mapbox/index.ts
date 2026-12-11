@@ -2,6 +2,8 @@
  * Mapbox module entry point for anywidget.
  */
 
+// maplibre-gl-components bundles MapLibre, which needs its worker URL set.
+import '../core/maplibreWorker';
 import { MapboxRenderer } from './MapboxRenderer';
 import type { AnyModel } from '@anywidget/types';
 

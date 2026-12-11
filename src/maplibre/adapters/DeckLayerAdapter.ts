@@ -3,7 +3,7 @@
  */
 
 import type { CustomLayerAdapter, LayerState } from 'maplibre-gl-layer-control';
-import type { MapboxOverlay } from '@deck.gl/mapbox';
+import type { MapLibreOverlay } from '@deck.gl/maplibre';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 
 /**
@@ -63,11 +63,11 @@ export class DeckLayerAdapter implements CustomLayerAdapter {
   ];
 
   private map: MapLibreMap;
-  private deckOverlay: MapboxOverlay;
+  private deckOverlay: MapLibreOverlay;
   private deckLayers: globalThis.Map<string, unknown>;
   private changeCallbacks: Array<(event: 'add' | 'remove', layerId: string) => void> = [];
 
-  constructor(map: MapLibreMap, deckOverlay: MapboxOverlay, deckLayers: globalThis.Map<string, unknown>) {
+  constructor(map: MapLibreMap, deckOverlay: MapLibreOverlay, deckLayers: globalThis.Map<string, unknown>) {
     this.map = map;
     this.deckOverlay = deckOverlay;
     this.deckLayers = deckLayers;

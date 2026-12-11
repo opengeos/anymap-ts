@@ -13,12 +13,11 @@
     "sourceMap": true,
     "outDir": "./dist",
     "rootDir": "./src",
-    "baseUrl": "./src",
     "paths": {
-      "@core/*": ["core/*"],
-      "@maplibre/*": ["maplibre/*"],
-      "@types/*": ["types/*"],
-      "cesium": ["../node_modules/cesium/Source/Cesium.d.ts"]
+      "@core/*": ["./src/core/*"],
+      "@maplibre/*": ["./src/maplibre/*"],
+      "@types/*": ["./src/types/*"],
+      "cesium": ["./node_modules/cesium/Source/Cesium.d.ts"]
     },
     "types": ["node", "@anywidget/types"],
     "noEmit": true,

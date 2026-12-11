@@ -7,7 +7,8 @@
  * multiple concurrent layers and dynamic restyling without re-uploading bytes.
  */
 
-import maplibregl, { type Map as MapLibreMap, type RasterTileSource } from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
+import type { Map as MapLibreMap, RasterTileSource } from 'maplibre-gl';
 
 export const COG_TILER_WASM_VERSION = '0.6.1';
 export const COG_TILER_WASM_URL = `https://esm.sh/cog-tiler-wasm@${COG_TILER_WASM_VERSION}`;
