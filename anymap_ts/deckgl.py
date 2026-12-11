@@ -8,7 +8,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .maplibre import MapLibreMap
+from .base import json_for_script
+from .maplibre import (
+    MapLibreMap,
+    _redact_geoagent_secrets_in_calls,
+    _redact_geoagent_secrets_in_controls,
+)
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -2260,10 +2265,10 @@ class DeckGLMap(MapLibreMap):
             "height": self.height,
             "layers": self._layers,
             "sources": self._sources,
-            "controls": self._controls,
+            "controls": _redact_geoagent_secrets_in_controls(self._controls),
             "deckLayers": self._deck_layers,
-            "js_calls": self._js_calls,
+            "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         return template

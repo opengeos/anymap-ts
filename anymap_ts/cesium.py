@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, json_for_script
 from .utils import to_geojson
 
 # Path to bundled static assets
@@ -434,7 +433,7 @@ class CesiumMap(MapWidget):
             "js_calls": self._js_calls,
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         template = template.replace("{{access_token}}", self.access_token)
         return template
 

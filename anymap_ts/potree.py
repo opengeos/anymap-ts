@@ -6,13 +6,12 @@ No CDN loading required — everything is bundled by esbuild.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, json_for_script
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -311,7 +310,7 @@ class PotreeViewer(MapWidget):
             "js_calls": self._js_calls,
         }
 
-        template = template.replace("{{state}}", json.dumps(state, indent=2))
+        template = template.replace("{{state}}", json_for_script(state))
         return template
 
     def _get_default_template(self) -> str:
