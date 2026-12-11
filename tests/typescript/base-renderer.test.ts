@@ -65,6 +65,10 @@ class TestRenderer extends BaseMapRenderer<Record<string, unknown>> {
     return this.flushCallQueue();
   }
 
+  public testSetAsyncCallTimeoutMs(ms: number) {
+    this.asyncCallTimeoutMs = ms;
+  }
+
   public testExecuteMethod(method: string, args: unknown[], kwargs: Record<string, unknown>) {
     this.executeMethod(method, args, kwargs);
   }
@@ -416,6 +420,28 @@ describe('BaseMapRenderer', () => {
 
       renderer.testExecuteMethod('syncMethod', [], {});
       expect(order).toEqual(['sync']);
+    });
+
+    it('unblocks subsequent calls if an async handler times out', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const order: string[] = [];
+      renderer.testSetAsyncCallTimeoutMs(25);
+
+      renderer.testRegisterMethod('stalled', () => new Promise<void>(() => {}));
+      renderer.testRegisterMethod('afterStall', () => {
+        order.push('afterStall');
+      });
+
+      renderer.testExecuteMethod('stalled', [], {});
+      renderer.testExecuteMethod('afterStall', [], {});
+      await renderer.testFlushCallQueue();
+
+      expect(order).toEqual(['afterStall']);
+      expect(consoleSpy).toHaveBeenCalledWith(
+        'Error executing method stalled:',
+        expect.objectContaining({ message: expect.stringContaining('timed out') }),
+      );
+      consoleSpy.mockRestore();
     });
   });
 });

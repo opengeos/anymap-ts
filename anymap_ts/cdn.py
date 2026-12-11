@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -28,6 +29,24 @@ _global_use_cdn: Optional[bool] = None
 _global_cdn_url: Optional[str] = None
 
 
+def _is_dev_version(version: str) -> bool:
+    """Return True if ``version`` looks like an unreleased development build."""
+    lower = version.lower()
+    return ".dev" in lower or "+" in lower
+
+
+def _js_str(value: str) -> str:
+    """JSON-encode ``value`` as a JS string literal safe inside ``<script>``."""
+    return (
+        json.dumps(value)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def _parse_bool_env(value: Optional[str]) -> Optional[bool]:
     """Parse a boolean environment variable string."""
     if value is None:
@@ -40,11 +59,29 @@ def _parse_bool_env(value: Optional[str]) -> Optional[bool]:
     return None
 
 
+def _normalize_base_url(url: str) -> Optional[str]:
+    """Normalize a CDN base URL, preserving ``"/"`` while treating blanks as None."""
+    stripped = url.strip()
+    if not stripped:
+        return None
+    if stripped == "/":
+        return "/"
+    return stripped.rstrip("/")
+
+
 def set_cdn(
     enabled: Optional[bool] = True,
     base_url: Optional[str] = None,
 ) -> None:
     """Configure process-wide CDN module loading for all new map widgets.
+
+    Note that ``enabled`` defaults to ``True``, so calling
+    ``set_cdn(base_url="https://...")`` both sets the custom base URL and
+    enables CDN loading globally. Pass ``enabled=False`` (or ``enabled=None``)
+    to configure a base URL without enabling CDN by default.
+
+    Security note: ``base_url`` must point to a trusted host because widgets
+    dynamically import JavaScript modules from that URL.
 
     Args:
         enabled: ``True`` to load widget bundles from CDN, ``False`` to embed
@@ -57,8 +94,7 @@ def set_cdn(
     global _global_use_cdn, _global_cdn_url
     _global_use_cdn = enabled
     if base_url is not None:
-        cleaned = base_url.strip().rstrip("/")
-        _global_cdn_url = cleaned or None
+        _global_cdn_url = _normalize_base_url(base_url)
 
 
 def is_cdn_enabled() -> bool:
@@ -84,8 +120,10 @@ def get_cdn_base_url(cdn_url: Optional[str] = None) -> str:
         Base URL without a trailing slash.
     """
     for candidate in (cdn_url, _global_cdn_url, os.environ.get("ANYMAP_CDN_URL")):
-        if candidate and candidate.strip():
-            return candidate.strip().rstrip("/")
+        if candidate is not None:
+            normalized = _normalize_base_url(candidate)
+            if normalized is not None:
+                return normalized
     return DEFAULT_CDN_BASE_URL
 
 
@@ -117,7 +155,21 @@ def resolve_cdn_settings(
         enabled = True if (cdn_url and cdn_url.strip()) else is_cdn_enabled()
     else:
         enabled = bool(use_cdn)
-    return enabled, get_cdn_base_url(cdn_url)
+    resolved_url = get_cdn_base_url(cdn_url)
+    if (
+        enabled
+        and resolved_url == DEFAULT_CDN_BASE_URL
+        and _is_dev_version(__version__)
+    ):
+        warnings.warn(
+            f"anymap-ts {__version__} is a development build and is not "
+            "published to npm/jsDelivr; falling back to the local bundle. "
+            "Pass cdn_url=... explicitly to load from a custom static server.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return False, resolved_url
+    return enabled, resolved_url
 
 
 def extract_static_filename(asset: Any) -> Optional[str]:
@@ -169,17 +221,22 @@ def build_cdn_esm(
     Returns:
         ES module source string.
     """
-    js_literal = json.dumps(js_url)
+    js_literal = _js_str(js_url)
     if fallback_js_url and fallback_js_url != js_url:
-        fallback_literal = json.dumps(fallback_js_url)
+        fallback_literal = _js_str(fallback_js_url)
         load_mod_fn = (
             f"const _jsUrl = new URL({js_literal}, globalThis.location?.href).href;\n"
             f"const _fallbackJsUrl = new URL({fallback_literal}, globalThis.location?.href).href;\n"
             "async function _loadModule() {\n"
             "  try {\n"
             "    return await import(_jsUrl);\n"
-            "  } catch {\n"
-            "    return await import(_fallbackJsUrl);\n"
+            "  } catch (primaryErr) {\n"
+            "    try {\n"
+            "      return await import(_fallbackJsUrl);\n"
+            "    } catch (fallbackErr) {\n"
+            "      console.error('[anymap-ts] Primary CDN load failed:', _jsUrl, primaryErr);\n"
+            "      throw new Error(`Failed to load ${_jsUrl} and fallback ${_fallbackJsUrl}`, { cause: fallbackErr });\n"
+            "    }\n"
             "  }\n"
             "}\n"
         )
@@ -192,7 +249,7 @@ def build_cdn_esm(
         )
 
     if css_url:
-        css_literal = json.dumps(css_url)
+        css_literal = _js_str(css_url)
         return (
             load_mod_fn
             + f"const _cssUrl = new URL({css_literal}, globalThis.location?.href).href;\n"
@@ -214,7 +271,12 @@ def build_cdn_esm(
             "    link.href = _cssUrl;\n"
             "    link.dataset.anymapCss = _cssUrl;\n"
             "    link.onload = () => resolve();\n"
-            "    link.onerror = () => resolve();\n"
+            "    link.onerror = () => {\n"
+            "      console.warn('[anymap-ts] Failed to load stylesheet from CDN:', _cssUrl);\n"
+            "      link.remove();\n"
+            "      map.delete(_cssUrl);\n"
+            "      resolve();\n"
+            "    };\n"
             "    target.appendChild(link);\n"
             "  });\n"
             "  map.set(_cssUrl, p);\n"

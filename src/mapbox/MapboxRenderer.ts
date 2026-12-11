@@ -1136,7 +1136,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
   private async handleAddDrawControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
     if (!this.map) return;
-    const { default: MapboxDraw } = await import('@mapbox/mapbox-gl-draw');
+    const { default: MapboxDrawCtor } = await import('@mapbox/mapbox-gl-draw');
     if (this.destroyed || !this.map) return;
     const position = (kwargs.position as ControlPosition) || 'top-right';
 
@@ -1144,7 +1144,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       this.map.removeControl(this.mapboxDraw as unknown as mapboxgl.IControl);
     }
 
-    this.mapboxDraw = new MapboxDraw({
+    this.mapboxDraw = new MapboxDrawCtor({
       displayControlsDefault: false,
       controls: {
         point: true,

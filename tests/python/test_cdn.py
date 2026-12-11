@@ -69,6 +69,12 @@ class TestCdnConfiguration:
         set_cdn(True, base_url="https://example.com/static/")
         assert get_cdn_base_url() == "https://example.com/static"
 
+        set_cdn(True, base_url="/")
+        assert get_cdn_base_url() == "/"
+        m_root = MapLibreMap()
+        assert '"/cdn/maplibre.js"' in m_root._esm
+        assert '"/maplibre.js"' in m_root._esm
+
         set_cdn(True, base_url="")
         assert get_cdn_base_url() == DEFAULT_CDN_BASE_URL
 
@@ -101,13 +107,13 @@ class TestCdnWidgetPayload:
     ):
         m = map_cls(use_cdn=True)
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
         assert m._css == ""
         assert js_name in m._esm
         assert DEFAULT_CDN_BASE_URL in m._esm
         if fallback_js:
             assert "_fallbackJsUrl" in m._esm
-            assert f"/{fallback_js}" in m._esm
+            assert f"{DEFAULT_CDN_BASE_URL.rstrip('/')}/{fallback_js}" in m._esm
         else:
             assert "_fallbackJsUrl" not in m._esm
         if css_name:
@@ -123,7 +129,7 @@ class TestCdnWidgetPayload:
     def test_cdn_url_argument_implicitly_enables_cdn(self):
         m = MapLibreMap(cdn_url="/static/anymap/")
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
         assert "/static/anymap/" in m._esm
         assert "maplibre.js" in m._esm
         assert "maplibre.css" in m._esm
@@ -138,13 +144,13 @@ class TestCdnWidgetPayload:
         set_cdn(True)
         m = MapLibreMap()
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
 
     def test_env_var_applies_to_new_widgets(self, monkeypatch):
         monkeypatch.setenv("ANYMAP_USE_CDN", "1")
         m = DeckGLMap()
         assert m._use_cdn is True
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
         assert "deckgl.js" in m._esm
 
     def test_inline_esm_subclass_unaffected_by_use_cdn(self):
@@ -155,6 +161,7 @@ class TestCdnWidgetPayload:
                 return ""
 
         w = _CustomWidget(use_cdn=True)
+        assert w._use_cdn is False
         assert w._esm == "export default { render() {} };"
 
 
@@ -185,7 +192,7 @@ class TestCdnHtmlExport:
         assert len(html) > 100_000
         assert DEFAULT_CDN_BASE_URL not in html
         # Widget's own _esm remains tiny CDN loader
-        assert len(m._esm) < 2500
+        assert len(m._esm) < 3500
 
     def test_to_html_custom_cdn_url(self):
         m = MapLibreMap()
@@ -194,17 +201,82 @@ class TestCdnHtmlExport:
         assert len(html) < 20_000
         assert "https://cdn.example.org/anymap/" in html
 
+    def test_to_html_whitespace_cdn_url_uses_configured_base_url(self):
+        m = MapLibreMap()
+        html = m.to_html(use_cdn=True, cdn_url="   ")
+        assert html is not None
+        assert len(html) < 20_000
+        assert DEFAULT_CDN_BASE_URL in html
+
+        # Whitespace-only cdn_url without use_cdn=True does not enable CDN
+        html_local = m.to_html(cdn_url="   ")
+        assert html_local is not None
+        assert len(html_local) > 100_000
+
+    def test_to_html_dev_version_falls_back_to_local_with_warning(self, monkeypatch):
+        import anymap_ts.cdn as cdn_mod
+
+        monkeypatch.setattr(cdn_mod, "__version__", "0.18.1.dev0")
+        m = MapLibreMap()
+        with pytest.warns(UserWarning, match="development build"):
+            html = m.to_html(use_cdn=True)
+        assert html is not None
+        assert len(html) > 100_000
+
+    def test_to_html_preserves_widget_cdn_url_after_global_change(self):
+        m = MapLibreMap()
+        set_cdn(True, base_url="https://other.example/static")
+        html = m.to_html(use_cdn=True)
+        assert html is not None
+        assert DEFAULT_CDN_BASE_URL in html
+        assert "https://other.example/static" not in html
+
 
 class TestCdnHelpers:
     """Tests for low-level helper functions."""
 
-    def test_build_cdn_esm_escapes_urls(self):
+    def test_build_cdn_esm_escapes_urls_and_html_markup(self):
         code = build_cdn_esm(
-            'https://example.com/a"b.js',
-            'https://example.com/a"b.css',
+            'https://example.com/a"b</script><!--&>.js',
+            'https://example.com/a"b</script>&>.css',
+            fallback_js_url="https://example.com/fallback<tag>.js",
         )
-        assert 'a\\"b.js' in code
-        assert 'a\\"b.css' in code
+        assert 'a\\"b' in code
+        assert "</script" not in code
+        assert "<!--" not in code
+        assert "\\u003c" in code
+        assert "\\u003e" in code
+        assert "\\u0026" in code
+        assert "_fallbackJsUrl" in code
+
+    def test_build_cdn_esm_fallback_branch_and_dedup(self):
+        with_fallback = build_cdn_esm(
+            "https://example.com/cdn/maplibre.js",
+            fallback_js_url="https://example.com/maplibre.js",
+        )
+        assert "_fallbackJsUrl" in with_fallback
+        assert "import(_fallbackJsUrl)" in with_fallback
+
+        same_url = build_cdn_esm(
+            "https://example.com/maplibre.js",
+            fallback_js_url="https://example.com/maplibre.js",
+        )
+        assert "_fallbackJsUrl" not in same_url
+
+    def test_dev_version_falls_back_to_local_with_warning(self, monkeypatch):
+        import anymap_ts.cdn as cdn_mod
+
+        monkeypatch.setattr(cdn_mod, "__version__", "0.18.1.dev0")
+        with pytest.warns(UserWarning, match="development build"):
+            enabled, _ = cdn_mod.resolve_cdn_settings(use_cdn=True)
+        assert enabled is False
+
+        # Explicit custom cdn_url still works on dev builds without warning
+        enabled_custom, url = cdn_mod.resolve_cdn_settings(
+            use_cdn=True, cdn_url="http://localhost:8000/static"
+        )
+        assert enabled_custom is True
+        assert url == "http://localhost:8000/static"
 
     def test_extract_static_filename_handles_none_and_inline_string(self):
         assert extract_static_filename(None) is None

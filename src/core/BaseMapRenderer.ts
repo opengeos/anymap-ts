@@ -33,6 +33,8 @@ export abstract class BaseMapRenderer<TMap> {
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
   private callChain: Promise<void> | null = null;
+  /** Maximum time an async method handler may hold the serialized call queue. */
+  protected asyncCallTimeoutMs: number = 60_000;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     this.model = model;
@@ -215,7 +217,7 @@ export abstract class BaseMapRenderer<TMap> {
       const result = invoke();
       if (result && typeof (result as Promise<void>).then === 'function') {
         let chain!: Promise<void>;
-        chain = Promise.resolve(result)
+        chain = this.awaitWithTimeout(Promise.resolve(result), method)
           .catch((error) => {
             console.error(`Error executing method ${method}:`, error);
           })
@@ -231,7 +233,13 @@ export abstract class BaseMapRenderer<TMap> {
 
     let chain!: Promise<void>;
     chain = this.callChain
-      .then(() => invoke())
+      .then(() => {
+        const result = invoke();
+        if (result && typeof (result as Promise<void>).then === 'function') {
+          return this.awaitWithTimeout(Promise.resolve(result), method);
+        }
+        return undefined;
+      })
       .catch((error) => {
         console.error(`Error executing method ${method}:`, error);
       })
@@ -244,7 +252,31 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
-   * Wait until all queued async method handlers have settled.
+   * Race an async method handler against ``asyncCallTimeoutMs`` so a stalled
+   * dynamic import cannot permanently block subsequent queued calls.
+   */
+  private awaitWithTimeout(promise: Promise<void>, method: string): Promise<void> {
+    if (this.asyncCallTimeoutMs <= 0) {
+      return promise;
+    }
+    // Avoid an unhandled rejection if the underlying promise rejects after timeout.
+    promise.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Method ${method} timed out after ${this.asyncCallTimeoutMs}ms`));
+      }, this.asyncCallTimeoutMs);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    });
+  }
+
+  /**
+   * Helper for subclasses and unit tests to wait until all queued async
+   * method handlers have settled.
    */
   protected async flushCallQueue(): Promise<void> {
     while (this.callChain !== null) {

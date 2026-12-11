@@ -296,6 +296,8 @@ Python handles events in `MapWidget._handle_js_events()`.
 |----------|---------|-------------|
 | `MAPBOX_TOKEN` | MapboxMap, KeplerGLMap | Mapbox access token |
 | `CESIUM_TOKEN` | CesiumMap | Cesium Ion access token |
+| `ANYMAP_USE_CDN` | All MapWidget subclasses | Enable external CDN bundle loading (`1`/`true`/`yes`/`on`) |
+| `ANYMAP_CDN_URL` | All MapWidget subclasses | Custom base URL for CDN static assets (defaults to jsDelivr) |
 
 ## Documentation
 
