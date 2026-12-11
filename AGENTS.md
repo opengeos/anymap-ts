@@ -100,6 +100,9 @@ anymap-ts/
 - **Deliberately held back**: TypeScript on 6.0.x (typescript-eslint supports `<6.1`),
   three on 0.178 (`@dvt3d/maplibre-three-plugin` pins it), loaders.gl on 4.x (deck.gl 9.4),
   leaflet on 1.9 (2.0 is beta). Check these constraints before bumping.
+- **`xmlhttprequest-ssl` override**: pinned to 2.1.2 in `overrides` because the npm registry
+  lists 2.1.3 (pulled in by `@google/earthengine`) but serves 404 for its tarball, which breaks
+  every `npm install`. Drop the override once 2.1.3 downloads again or earthengine moves on.
 - **MapLibre 6 compatibility shim**: `src/maplibre/legacyTransformShim.ts` restores
   `map.painter.transform` for `@dvt3d/maplibre-three-plugin`. Remove it once that plugin
   supports MapLibre 6.
