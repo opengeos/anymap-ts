@@ -36,8 +36,6 @@ import type {
   LayerConfig,
   SourceConfig,
   ControlPosition,
-  FlyToOptions,
-  FitBoundsOptions,
   SkySpecification,
 } from '../types/maplibre';
 import type { Feature, FeatureCollection } from 'geojson';
@@ -74,9 +72,6 @@ import type {
 
 /** A paint property name, typed as MapLibre 6's style setters expect. */
 type PaintPropertyName = Parameters<MapLibreMap['setPaintProperty']>[1];
-
-/** A layout property name, typed as MapLibre 6's style setters expect. */
-type LayoutPropertyName = Parameters<MapLibreMap['setLayoutProperty']>[1];
 
 /**
  * MapLibre GL JS map renderer.

@@ -106,9 +106,8 @@ describe('Shared GL architecture (BaseGLRenderer, helpers, lazyPlugins)', () => 
       center: [-122.4, 37.8],
       zoom: 12,
       pitch: 40,
-      essential: true,
     });
-    expect(buildFlyToOptions([], { center: [-74.0, 40.7], duration: 800 })).toEqual({
+    expect(buildFlyToOptions([], { center: [-74.0, 40.7], duration: 800, essential: true })).toEqual({
       center: [-74.0, 40.7],
       duration: 800,
       essential: true,

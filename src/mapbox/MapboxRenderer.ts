@@ -20,8 +20,6 @@ import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   ControlPosition,
-  FlyToOptions,
-  FitBoundsOptions,
   LayerConfig,
   SourceConfig,
 } from '../types/mapbox';

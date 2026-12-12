@@ -92,8 +92,8 @@ export function buildFlyToOptions(
 
   const opts: GLFlyToParams = {
     center: [lng, lat],
-    essential: kwargs.essential !== false,
   };
+  if (typeof kwargs.essential === 'boolean') opts.essential = kwargs.essential;
   if (typeof kwargs.zoom === 'number') opts.zoom = kwargs.zoom;
   if (typeof kwargs.bearing === 'number') opts.bearing = kwargs.bearing;
   if (typeof kwargs.pitch === 'number') opts.pitch = kwargs.pitch;
