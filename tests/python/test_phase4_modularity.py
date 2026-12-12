@@ -1,0 +1,79 @@
+"""Tests for Phase 4 modularity: shared mixins and local static asset server."""
+
+from __future__ import annotations
+
+from urllib.request import urlopen
+
+from anymap_ts import MapboxMap, MapLibreMap
+from anymap_ts.cdn import get_cdn_config, set_cdn
+from anymap_ts.mixins import (
+    AnimationMixin,
+    DataPipelineMixin,
+    GLDeckOverlayMixin,
+    LidarMixin,
+)
+from anymap_ts.static_server import (
+    enable_local_static_server,
+    get_static_server_url,
+    start_static_server,
+    stop_static_server,
+)
+
+
+class TestSharedMixins:
+    """Verify MapLibreMap and MapboxMap inherit shared modular mixins."""
+
+    def test_mixin_inheritance(self) -> None:
+        for cls in (MapLibreMap, MapboxMap):
+            assert issubclass(cls, DataPipelineMixin)
+            assert issubclass(cls, GLDeckOverlayMixin)
+            assert issubclass(cls, LidarMixin)
+            assert issubclass(cls, AnimationMixin)
+
+    def test_shared_methods_execute_on_both_backends(self) -> None:
+        for widget in (
+            MapLibreMap(controls={}),
+            MapboxMap(access_token="test", controls={}),
+        ):
+            widget.add_arc_layer(
+                data=[{"source": [-122.4, 37.8], "target": [-74.0, 40.7]}],
+                name="arcs",
+            )
+            widget.add_lidar_control()
+            anim_id = widget.animate_along_route([[-122.4, 37.8], [-122.3, 37.7]])
+            assert anim_id.startswith("animation-")
+            methods = [c["method"] for c in widget._js_calls]
+            assert "addArcLayer" in methods
+            assert "addLidarControl" in methods
+            assert "animateAlongRoute" in methods
+
+
+class TestLocalStaticServer:
+    """Verify lightweight localhost static asset server serves static bundles."""
+
+    def test_start_serve_and_stop(self, tmp_path) -> None:
+        stop_static_server()
+        (tmp_path / "hello.js").write_text("export default 42;", encoding="utf-8")
+        try:
+            url = start_static_server(static_dir=tmp_path)
+            assert url.startswith("http://127.0.0.1:")
+            assert get_static_server_url() == url
+            with urlopen(f"{url}/hello.js", timeout=5) as resp:
+                assert resp.status == 200
+                assert resp.read().decode("utf-8") == "export default 42;"
+                assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+        finally:
+            stop_static_server()
+            assert get_static_server_url() is None
+
+    def test_enable_local_static_server_configures_cdn(self) -> None:
+        prev = get_cdn_config()
+        stop_static_server()
+        try:
+            url = enable_local_static_server()
+            cfg = get_cdn_config()
+            assert cfg["enabled"] is True
+            assert cfg["base_url"] == url
+        finally:
+            stop_static_server()
+            set_cdn(prev["enabled"], base_url="")
