@@ -8,7 +8,7 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget, _redact_calls
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .utils import fetch_geojson, get_bounds, to_geojson
 
@@ -33,6 +33,18 @@ class GoogleMapsMap(MapWidget):
     overlays, GeoJSON data layers, XSS-safe markers and info windows, vector
     shapes, ground overlays, heatmaps, Traffic/Transit/Bicycling layers,
     Street View panoramas, 3D tilt/heading, and box/lasso selection.
+
+    Security notes:
+        - Restrict your ``GOOGLE_MAPS_API_KEY`` by HTTP referrer in Google
+          Cloud Console and clear notebook outputs/widget state before
+          committing ``.ipynb`` files, because ``api_key`` is a synced widget
+          trait.
+        - ``to_html()`` redacts ``api_key`` and URL secrets by default
+          (``include_api_key=False``).
+        - ``to_image()`` / ``to_pdf()`` capture a temporary ``file://`` page
+          in headless Chromium, which does not send an HTTP ``Referer`` header;
+          website-restricted keys will be rejected by Google during ``file://``
+          static capture.
 
     Example:
         >>> from anymap_ts import GoogleMapsMap
@@ -157,7 +169,11 @@ class GoogleMapsMap(MapWidget):
         tilt: float | None = None,
         heading: float | None = None,
     ) -> None:
-        """Pan smoothly to ``(lng, lat)`` with optional zoom, tilt, and heading."""
+        """Pan smoothly to ``(lng, lat)`` with optional zoom, tilt, and heading.
+
+        ``duration`` is accepted for cross-backend ``MapWidget`` API parity;
+        Google Maps' ``panTo()`` manages its own transition timing.
+        """
         kwargs: dict[str, Any] = {"duration": duration}
         if zoom is not None:
             kwargs["zoom"] = float(zoom)
@@ -755,8 +771,8 @@ class GoogleMapsMap(MapWidget):
             "transit_enabled": self.transit_enabled,
             "bicycling_enabled": self.bicycling_enabled,
             "api_key": self.api_key if self._include_api_key_in_html else "",
-            "layers": self._layers,
-            "controls": self._controls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
             "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

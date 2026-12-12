@@ -503,8 +503,8 @@ class MapSpec:
         elif (
             layer.encoding is not None
             and layer.encoding.opacity is not None
+            and getattr(widget, "_backend_name", lambda: "")() == "googlemaps"
             and _has_explicit_param(fn, "style")
-            and not _has_explicit_param(fn, "paint")
         ):
             op = float(layer.encoding.opacity)
             add_kwargs["style"] = {

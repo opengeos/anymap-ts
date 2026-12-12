@@ -229,6 +229,14 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       if (typeof zoom === 'number') {
         this.model.set('current_zoom', zoom);
       }
+      const tilt = typeof this.map.getTilt === 'function' ? this.map.getTilt() : undefined;
+      if (typeof tilt === 'number' && Number.isFinite(tilt)) {
+        this.model.set('tilt', tilt);
+      }
+      const heading = typeof this.map.getHeading === 'function' ? this.map.getHeading() : undefined;
+      if (typeof heading === 'number' && Number.isFinite(heading)) {
+        this.model.set('heading', heading);
+      }
       let boundsArr: [number, number, number, number] | undefined;
       if (boundsObj) {
         const sw = boundsObj.getSouthWest();
@@ -315,9 +323,8 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     this.registerMethod('setHeading', this.handleSetHeading.bind(this));
     this.registerMethod('setMapStyles', this.handleSetMapStyles.bind(this));
 
-    // Basemap / Tile layers
+    // Tile layers
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
-    this.registerMethod('addBasemap', this.handleAddBasemap.bind(this));
     this.registerMethod('removeTileLayer', this.handleRemoveLayer.bind(this));
 
     // GeoJSON / Vector layers
@@ -417,20 +424,8 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
   }
 
   // -------------------------------------------------------------------------
-  // Tile & Basemap Layers
+  // Tile Layers
   // -------------------------------------------------------------------------
-
-  private handleAddBasemap(args: unknown[], kwargs: Record<string, unknown>): void {
-    const url = String(args[0] || kwargs.url || '');
-    const mapType = String(kwargs.mapType || '').toLowerCase();
-    if (mapType && ['roadmap', 'satellite', 'hybrid', 'terrain'].includes(mapType)) {
-      this.map?.setMapTypeId(mapType as GoogleMapTypeId);
-      return;
-    }
-    if (url) {
-      this.handleAddTileLayer([url], kwargs);
-    }
-  }
 
   private handleAddTileLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map || !this.gmaps) return;
@@ -895,12 +890,15 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
           const zoom = mapRef.getZoom() ?? 0;
           const drawRadius = dissipating
             ? baseRadius
-            : Math.min(512, Math.max(2, baseRadius * Math.pow(2, zoom)));
+            : Math.max(2, baseRadius * Math.pow(2, zoom));
 
-          const left = Math.min(sw.x, ne.x) - drawRadius;
-          const top = Math.min(sw.y, ne.y) - drawRadius;
-          const width = Math.max(1, Math.ceil(Math.abs(ne.x - sw.x) + drawRadius * 2));
-          const height = Math.max(1, Math.ceil(Math.abs(sw.y - ne.y) + drawRadius * 2));
+          // Keep the canvas buffer bounded to viewport + padding while allowing
+          // non-dissipating gradients to exceed the brush bitmap limit.
+          const pad = Math.min(512, Math.ceil(drawRadius));
+          const left = Math.min(sw.x, ne.x) - pad;
+          const top = Math.min(sw.y, ne.y) - pad;
+          const width = Math.max(1, Math.ceil(Math.abs(ne.x - sw.x) + pad * 2));
+          const height = Math.max(1, Math.ceil(Math.abs(sw.y - ne.y) + pad * 2));
 
           this.canvas.style.left = `${left}px`;
           this.canvas.style.top = `${top}px`;
@@ -922,8 +920,9 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
           if (parsedPoints.length === 0) return;
 
           sCtx.clearRect(0, 0, width, height);
-          const brush = this.getBrush(drawRadius);
-          const r = this.brushRadius;
+          const useBrush = drawRadius <= 512;
+          const brush = useBrush ? this.getBrush(drawRadius) : null;
+          const r = useBrush ? this.brushRadius : drawRadius;
           const diameter = r * 2;
 
           for (const pt of parsedPoints) {
@@ -932,8 +931,18 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
             const x = px.x - left;
             const y = px.y - top;
             if (x < -r || x > width + r || y < -r || y > height + r) continue;
-            sCtx.globalAlpha = Math.min(1, Math.max(0.08, pt.weight / maxWeight));
-            sCtx.drawImage(brush, x - r, y - r, diameter, diameter);
+            const alpha = Math.min(1, Math.max(0.08, pt.weight / maxWeight));
+            if (brush) {
+              sCtx.globalAlpha = alpha;
+              sCtx.drawImage(brush, x - r, y - r, diameter, diameter);
+            } else {
+              const grad = sCtx.createRadialGradient(x, y, 0, x, y, drawRadius);
+              grad.addColorStop(0, `rgba(0,0,0,${alpha})`);
+              grad.addColorStop(1, 'rgba(0,0,0,0)');
+              sCtx.globalAlpha = 1;
+              sCtx.fillStyle = grad;
+              sCtx.fillRect(0, 0, width, height);
+            }
           }
           sCtx.globalAlpha = 1;
 

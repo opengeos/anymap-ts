@@ -484,13 +484,13 @@ describe('GoogleMapsLoader & GoogleMapsRenderer', () => {
 
   it('guards async heatmap import races against removeLayer and preserves pending state', async () => {
     installMockGoogleMaps();
-    let resolveViz!: (v: Record<string, unknown>) => void;
+    const resolvers: Array<(v: Record<string, unknown>) => void> = [];
     const createdOverlays: Array<{ map: unknown; opts: Record<string, unknown> }> = [];
     const gmaps = (globalThis as unknown as { google: { maps: Record<string, unknown> } }).google.maps;
     delete gmaps.visualization;
     gmaps.importLibrary = () =>
       new Promise<Record<string, unknown>>((res) => {
-        resolveViz = res;
+        resolvers.push(res);
       });
 
     const el = document.createElement('div');
@@ -523,10 +523,13 @@ describe('GoogleMapsLoader & GoogleMapsRenderer', () => {
       }
     }
 
-    resolveViz({ HeatmapLayer: MockHeatmap });
+    expect(resolvers.length).toBe(2);
+    for (const resolveViz of resolvers) {
+      resolveViz({ HeatmapLayer: MockHeatmap });
+    }
     await new Promise((r) => setTimeout(r, 10));
 
-    // h1 was cancelled before import resolved; only h2 was created and immediately hidden.
+    // h1 was cancelled before its import resolved; only h2 was created and immediately hidden.
     expect(createdOverlays.length).toBe(1);
     expect(createdOverlays[0].map).toBeNull();
 

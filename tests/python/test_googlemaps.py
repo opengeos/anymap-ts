@@ -140,11 +140,17 @@ def test_googlemaps_html_export_redacts_api_key_by_default():
         zoom=12,
         api_key="AIzaSuperSecretKey999",
     )
+    m.add_tile_layer(
+        "https://tiles.example.com/{z}/{x}/{y}.png?key=TileSecret777",
+        name="secret-tiles",
+    )
     html_safe = m.to_html(title="Safe Export") or ""
     assert "AIzaSuperSecretKey999" not in html_safe
+    assert "TileSecret777" not in html_safe
 
     html_with_key = m.to_html(title="Local Preview", include_api_key=True) or ""
     assert "AIzaSuperSecretKey999" in html_with_key
+    assert "TileSecret777" not in html_with_key
 
 
 def test_googlemaps_capabilities_and_explore(monkeypatch):

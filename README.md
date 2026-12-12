@@ -193,7 +193,7 @@ anymap-ts serve ./offline-assets --port 8765
 |----------|---------|-------------|
 | `MAPBOX_TOKEN` | `MapboxMap`, `KeplerGLMap` | Mapbox access token |
 | `CESIUM_TOKEN` | `CesiumMap` | Cesium Ion access token |
-| `GOOGLE_MAPS_API_KEY` | `GoogleMapsMap`, `CesiumMap` | Google Maps JS API key (and optional Google Photorealistic 3D Tiles key for Cesium) |
+| `GOOGLE_MAPS_API_KEY` | `GoogleMapsMap`, `CesiumMap` | Google Maps JS API key (restrict by HTTP referrer in Google Cloud Console; also used optionally for Cesium Google 3D Tiles) |
 | `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
 

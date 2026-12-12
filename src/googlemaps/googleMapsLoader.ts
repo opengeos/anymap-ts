@@ -38,7 +38,7 @@ export function buildGoogleMapsScriptUrl(
   params.set('v', options.version || 'weekly');
   const libs = options.libraries && options.libraries.length > 0
     ? options.libraries
-    : ['visualization', 'places'];
+    : ['visualization'];
   params.set('libraries', libs.join(','));
   params.set('loading', 'async');
   params.set('callback', callbackName);
