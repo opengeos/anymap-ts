@@ -2,11 +2,75 @@
 
 from __future__ import annotations
 
+import copy
+import html
+import inspect
+import re
+import warnings
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .adapters import is_xarray_dataarray
 from .utils import get_bounds, to_geojson
+
+_LNG_KEYS = ("lng", "lon", "longitude", "x")
+_LAT_KEYS = ("lat", "latitude", "y")
+
+
+def _coerce_to_geojson(data: Any) -> dict[str, Any]:
+    """Convert supported geospatial inputs, including lists of coordinate dicts, to GeoJSON."""
+    if isinstance(data, list):
+        if len(data) == 0:
+            return {"type": "FeatureCollection", "features": []}
+        if all(
+            isinstance(item, dict) and item.get("type") == "Feature" for item in data
+        ):
+            return {"type": "FeatureCollection", "features": copy.deepcopy(data)}
+        if all(isinstance(item, dict) for item in data):
+            first = data[0]
+            lng_key = next((k for k in _LNG_KEYS if k in first), None)
+            lat_key = next((k for k in _LAT_KEYS if k in first), None)
+            if lng_key is not None and lat_key is not None:
+                features: list[dict[str, Any]] = []
+                for idx, row in enumerate(data):
+                    if lng_key not in row or lat_key not in row:
+                        raise ValueError(
+                            f"Record at index {idx} is missing coordinate keys "
+                            f"({lng_key!r}, {lat_key!r})."
+                        )
+                    lng = float(row[lng_key])
+                    lat = float(row[lat_key])
+                    props = {
+                        k: v for k, v in row.items() if k not in (lng_key, lat_key)
+                    }
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [lng, lat]},
+                            "properties": copy.deepcopy(props),
+                        }
+                    )
+                return {"type": "FeatureCollection", "features": features}
+    return to_geojson(data)
+
+
+def _serialize_layer_data(data: Any) -> Any:
+    """Return a JSON-safe copy of layer data for ``Layer.to_dict()``."""
+    if data is None or isinstance(data, (str, int, float, bool)):
+        return data
+    if isinstance(data, (dict, list)):
+        return copy.deepcopy(data)
+    if is_xarray_dataarray(data):
+        raise TypeError(
+            "In-memory xarray DataArray cannot be serialized to JSON; "
+            "pass a file path or URL instead."
+        )
+    try:
+        return copy.deepcopy(_coerce_to_geojson(data))
+    except Exception as exc:
+        raise TypeError(
+            f"Layer.data of type {type(data).__name__!r} cannot be serialized to JSON: {exc}"
+        ) from exc
 
 
 @dataclass
@@ -54,15 +118,17 @@ class Layer:
     paint: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize layer spec (preserving JSON-safe data)."""
+        """Serialize layer spec to a JSON-safe dictionary copy."""
         return {
             "name": self.name,
             "kind": self.kind,
-            "data": self.data,
+            "data": _serialize_layer_data(self.data),
             "encoding": self.encoding.to_dict(),
-            "tooltip": self.tooltip,
-            "popup": self.popup,
-            "paint": dict(self.paint) if self.paint else None,
+            "tooltip": (
+                list(self.tooltip) if isinstance(self.tooltip, list) else self.tooltip
+            ),
+            "popup": list(self.popup) if isinstance(self.popup, list) else self.popup,
+            "paint": copy.deepcopy(self.paint) if self.paint else None,
         }
 
     @classmethod
@@ -71,13 +137,17 @@ class Layer:
         enc_raw = spec.get("encoding")
         enc = Encoding.from_dict(enc_raw) if isinstance(enc_raw, dict) else Encoding()
         return cls(
-            data=spec.get("data"),
+            data=copy.deepcopy(spec.get("data")),
             name=spec.get("name"),
             kind=str(spec.get("kind", "auto")),
             encoding=enc,
             tooltip=spec.get("tooltip", True),
             popup=spec.get("popup", True),
-            paint=dict(spec["paint"]) if isinstance(spec.get("paint"), dict) else None,
+            paint=(
+                copy.deepcopy(spec["paint"])
+                if isinstance(spec.get("paint"), dict)
+                else None
+            ),
         )
 
 
@@ -120,23 +190,40 @@ def _estimate_feature_count(data: Any) -> int:
     return 0
 
 
+def _resolve_property_columns(fc: dict[str, Any], spec: bool | list[str]) -> list[str]:
+    if not spec:
+        return []
+    feats = fc.get("features") or []
+    if not feats:
+        return []
+    sample_props = feats[0].get("properties") or {}
+    if isinstance(spec, list):
+        return [str(c) for c in spec if c in sample_props]
+    return [str(k) for k in list(sample_props.keys())[:6]]
+
+
 def _build_tooltip_template(
     fc: dict[str, Any], tooltip: bool | list[str]
 ) -> str | None:
-    if not tooltip:
-        return None
-    feats = fc.get("features") or []
-    if not feats:
-        return None
-    sample_props = feats[0].get("properties") or {}
-    cols = (
-        [c for c in tooltip if c in sample_props]
-        if isinstance(tooltip, list)
-        else list(sample_props.keys())[:6]
-    )
+    cols = [
+        c for c in _resolve_property_columns(fc, tooltip) if re.fullmatch(r"\w+", c)
+    ]
     if not cols:
         return None
-    return "<br>".join(f"<strong>{col}:</strong> {{{col}}}" for col in cols)
+    return "<br>".join(
+        f"<strong>{html.escape(col)}:</strong> {{{col}}}" for col in cols
+    )
+
+
+def _accepts_param(fn: Any, param: str) -> bool:
+    sig = inspect.signature(fn)
+    if param in sig.parameters:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _has_explicit_param(fn: Any, param: str) -> bool:
+    return param in inspect.signature(fn).parameters
 
 
 @dataclass
@@ -155,7 +242,7 @@ class MapSpec:
     legend: bool = True
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize the MapSpec to a plain dictionary."""
+        """Serialize the MapSpec to a JSON-safe plain dictionary."""
         return {
             "basemap": self.basemap,
             "backend": self.backend,
@@ -176,7 +263,7 @@ class MapSpec:
             layers=[Layer.from_dict(item) for item in (spec.get("layers") or [])],
             basemap=spec.get("basemap", "CartoDB.Positron"),
             backend=str(spec.get("backend", "auto")),
-            center=spec.get("center"),
+            center=list(spec["center"]) if spec.get("center") is not None else None,
             zoom=spec.get("zoom"),
             pitch=float(spec.get("pitch", 0.0)),
             bearing=float(spec.get("bearing", 0.0)),
@@ -222,57 +309,82 @@ class MapSpec:
                         opacity=enc.opacity,
                         fit_bounds=False,
                     )
+                else:
+                    warnings.warn(
+                        f"Backend {type(widget).__name__} does not support raster layers "
+                        f"via add_xarray(); skipping layer {layer_name!r}.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 continue
 
             if layer.kind == "geoarrow" and hasattr(widget, "add_geoarrow"):
-                widget.add_geoarrow(
-                    data,
-                    name=layer_name,
-                    opacity=enc.opacity,
-                    fit_bounds=False,
-                )
+                self._add_via_geoarrow(widget, data, layer_name, enc, layer.tooltip)
                 continue
 
-            fc = to_geojson(data)
+            fc = _coerce_to_geojson(data)
             bounds = get_bounds(fc)
             if bounds:
                 all_bounds.append(list(bounds))
 
+            has_polys = _has_polygon_features(fc)
+            needs_3d = bool(enc.extruded or enc.elevation is not None)
+            needs_data_encoding = bool(enc.color or enc.size is not None or needs_3d)
+
+            used_geoarrow = False
             if (
                 enc.color
+                and not needs_3d
                 and hasattr(widget, "add_choropleth")
                 and layer.kind in ("auto", "choropleth")
-                and _has_polygon_features(fc)
+                and has_polys
             ):
-                scheme = enc.scheme.lower()
-                if scheme == "quantiles":
-                    scheme = "quantile"
-                widget.add_choropleth(
-                    fc,
-                    column=enc.color,
-                    cmap=enc.cmap,
-                    classification=scheme,
-                    k=enc.k,
-                    layer_id=layer_name,
-                    fill_opacity=enc.opacity,
-                    fit_bounds=False,
-                    legend=self.legend,
-                )
+                self._add_via_choropleth(widget, fc, layer_name, enc, layer)
+            elif needs_data_encoding and hasattr(widget, "add_geoarrow"):
+                self._add_via_geoarrow(widget, fc, layer_name, enc, layer.tooltip)
+                used_geoarrow = True
             elif hasattr(widget, "add_geojson"):
-                add_kwargs: dict[str, Any] = {"name": layer_name, "fit_bounds": False}
-                if layer.paint:
-                    add_kwargs["paint"] = layer.paint
-                try:
-                    widget.add_geojson(fc, **add_kwargs)
-                except TypeError:
-                    widget.add_geojson(fc, name=layer_name)
+                if needs_data_encoding:
+                    warnings.warn(
+                        f"Backend {type(widget).__name__} cannot apply thematic encoding "
+                        f"(color={enc.color!r}, size={enc.size!r}, elevation={enc.elevation!r}, "
+                        f"extruded={enc.extruded!r}) on layer {layer_name!r}; "
+                        f"rendering with default GeoJSON styling.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                self._add_via_geojson(widget, fc, layer_name, layer)
+            else:
+                warnings.warn(
+                    f"Backend {type(widget).__name__} has no compatible vector layer method "
+                    f"for layer {layer_name!r}.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
-            tmpl = _build_tooltip_template(fc, layer.tooltip)
-            if tmpl and hasattr(widget, "add_tooltip"):
-                try:
-                    widget.add_tooltip(layer_name, template=tmpl)
-                except Exception:
-                    pass
+            if not used_geoarrow:
+                tooltip_cols = _resolve_property_columns(fc, layer.tooltip)
+                if tooltip_cols and hasattr(widget, "add_tooltip"):
+                    try:
+                        if _has_explicit_param(widget.add_tooltip, "properties"):
+                            widget.add_tooltip(layer_name, properties=tooltip_cols)
+                        else:
+                            tmpl = _build_tooltip_template(fc, layer.tooltip)
+                            if tmpl:
+                                widget.add_tooltip(layer_name, template=tmpl)
+                    except Exception:
+                        pass
+
+                popup_cols = _resolve_property_columns(fc, layer.popup)
+                if (
+                    popup_cols
+                    and hasattr(widget, "add_popup")
+                    and _has_explicit_param(widget.add_popup, "layer_id")
+                ):
+                    try:
+                        widget.add_popup(layer_name, properties=popup_cols)
+                    except Exception:
+                        pass
 
         if all_bounds and self.center is None and hasattr(widget, "fit_bounds"):
             merged = [
@@ -284,6 +396,105 @@ class MapSpec:
             widget.fit_bounds(merged)
 
         return widget
+
+    def _add_via_choropleth(
+        self,
+        widget: Any,
+        fc: dict[str, Any],
+        layer_name: str,
+        enc: Encoding,
+        layer: Layer,
+    ) -> None:
+        fn = widget.add_choropleth
+        scheme = enc.scheme.lower()
+        if scheme == "quantiles":
+            scheme = "quantile"
+
+        kwargs: dict[str, Any] = {}
+        if _has_explicit_param(fn, "value_column"):
+            kwargs["value_column"] = enc.color
+        else:
+            kwargs["column"] = enc.color
+
+        if _has_explicit_param(fn, "cmap"):
+            kwargs["cmap"] = enc.cmap
+        if _has_explicit_param(fn, "classification"):
+            kwargs["classification"] = scheme
+        if _has_explicit_param(fn, "k"):
+            kwargs["k"] = enc.k
+        elif _has_explicit_param(fn, "n_classes"):
+            kwargs["n_classes"] = enc.k
+        if _has_explicit_param(fn, "layer_id"):
+            kwargs["layer_id"] = layer_name
+        elif _has_explicit_param(fn, "name"):
+            kwargs["name"] = layer_name
+        if _has_explicit_param(fn, "fill_opacity"):
+            kwargs["fill_opacity"] = enc.opacity
+        elif _has_explicit_param(fn, "opacity"):
+            kwargs["opacity"] = enc.opacity
+        if _has_explicit_param(fn, "fit_bounds"):
+            kwargs["fit_bounds"] = False
+        if _has_explicit_param(fn, "legend"):
+            kwargs["legend"] = self.legend
+        if _has_explicit_param(fn, "popup_properties"):
+            popup_cols = _resolve_property_columns(fc, layer.popup)
+            if popup_cols:
+                kwargs["popup_properties"] = popup_cols
+
+        fn(fc, **kwargs)
+
+    def _add_via_geoarrow(
+        self,
+        widget: Any,
+        data: Any,
+        layer_name: str,
+        enc: Encoding,
+        tooltip: bool | list[str],
+    ) -> None:
+        kwargs: dict[str, Any] = {
+            "name": layer_name,
+            "opacity": enc.opacity,
+            "fit_bounds": False,
+        }
+        if enc.color:
+            kwargs["color_column"] = enc.color
+            kwargs["colormap"] = enc.cmap
+        if isinstance(enc.size, str):
+            kwargs["radius_column"] = enc.size
+        elif isinstance(enc.size, (int, float)):
+            kwargs["radius"] = float(enc.size)
+        if isinstance(enc.elevation, str):
+            kwargs["elevation_column"] = enc.elevation
+            kwargs["extruded"] = True if enc.extruded or enc.elevation else False
+        elif isinstance(enc.elevation, (int, float)):
+            kwargs["elevation"] = float(enc.elevation)
+            kwargs["extruded"] = bool(enc.extruded)
+        elif enc.extruded:
+            kwargs["extruded"] = True
+        if tooltip is not False:
+            kwargs["tooltip_properties"] = tooltip
+        widget.add_geoarrow(data, **kwargs)
+
+    def _add_via_geojson(
+        self,
+        widget: Any,
+        fc: dict[str, Any],
+        layer_name: str,
+        layer: Layer,
+    ) -> None:
+        fn = widget.add_geojson
+        add_kwargs: dict[str, Any] = {"name": layer_name}
+        if _has_explicit_param(fn, "fit_bounds"):
+            add_kwargs["fit_bounds"] = False
+        if _has_explicit_param(fn, "fly_to"):
+            add_kwargs["fly_to"] = False
+        if layer.paint and _has_explicit_param(fn, "paint"):
+            add_kwargs["paint"] = dict(layer.paint)
+        if _has_explicit_param(fn, "popup_properties"):
+            popup_cols = _resolve_property_columns(fc, layer.popup)
+            if popup_cols:
+                add_kwargs["popup_properties"] = popup_cols
+        fn(fc, **add_kwargs)
 
 
 def _has_polygon_features(fc: dict[str, Any]) -> bool:
@@ -317,6 +528,7 @@ def explore(
 
     Accepts ``GeoDataFrame``, ``pandas.DataFrame``, ``polars.DataFrame``,
     ``pyarrow.Table``, ``duckdb`` relations, ``xarray.DataArray``, GeoJSON dicts,
+    lists of coordinate dicts (with ``lng``/``lon`` and ``lat`` keys),
     and local/remote file paths.
 
     Args:
@@ -326,7 +538,7 @@ def explore(
         scheme: Classification scheme for choropleths (``quantiles``, ``equal_interval``, etc.).
         k: Number of classes when classifying numeric values.
         tooltip: Show hover tooltips (``True`` for auto columns, list of column names, or ``False``).
-        popup: Enable click popups.
+        popup: Enable click popups (``True``, list of column names, or ``False``).
         basemap: Basemap name (default ``"CartoDB.Positron"``; pass ``None`` for blank canvas).
         backend: ``"auto"``, ``"maplibre"``, ``"deckgl"``, ``"leaflet"``, ``"openlayers"``,
             ``"mapbox"``, or ``"cesium"``.

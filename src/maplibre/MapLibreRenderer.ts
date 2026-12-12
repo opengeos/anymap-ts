@@ -15,17 +15,23 @@ import {
   GlobeControl,
 } from 'maplibre-gl';
 import type { MapLibreOverlay } from '@deck.gl/maplibre';
-import along from '@turf/along';
-import length from '@turf/length';
-import { lineString } from '@turf/helpers';
 import type { COGSource } from '../core/cogLayer';
 import { installLegacyTransformShim } from './legacyTransformShim';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
-import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { BaseGLRenderer } from '../gl/BaseGLRenderer';
+import { defaultOpacityPropertyForLayerType, hoverFallback } from '../gl/layerHelpers';
+import {
+  loadGaussianSplatLayer,
+  loadPMTiles,
+  loadTurfRouteHelpers,
+} from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
-import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { binaryToGeoJSON, type GeoArrowPayload, unpackGeoArrow } from '../core/geoarrow';
+import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
-import { createGaussianSplatLayer } from './gaussianSplatLayer';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
+import { StreamLayerInstance } from '../core/streamLayer';
+import type { AttributeTableRow } from '../core/workbenchControl';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -33,8 +39,6 @@ import type {
   LayerConfig,
   SourceConfig,
   ControlPosition,
-  FlyToOptions,
-  FitBoundsOptions,
   SkySpecification,
 } from '../types/maplibre';
 import type { Feature, FeatureCollection } from 'geojson';
@@ -69,35 +73,13 @@ import type {
   ControlGrid,
 } from 'maplibre-gl-components';
 
-// PMTiles for metadata fetching
-import { PMTiles } from 'pmtiles';
-
 /** A paint property name, typed as MapLibre 6's style setters expect. */
 type PaintPropertyName = Parameters<MapLibreMap['setPaintProperty']>[1];
-
-/** A layout property name, typed as MapLibre 6's style setters expect. */
-type LayoutPropertyName = Parameters<MapLibreMap['setLayoutProperty']>[1];
-
-/**
- * Returns the value a hover `case` expression falls back to.
- *
- * A legacy `{stops: ...}` function cannot sit inside an expression, and
- * MapLibre 6 rejects one there, so those and unset values use `fallback`.
- *
- * @param current The layer's current paint value.
- * @param fallback The value to use when `current` cannot be nested.
- * @returns A value that is valid as an expression argument.
- */
-function hoverFallback(current: unknown, fallback: unknown): unknown {
-  if (current === undefined || current === null || current === '' || current === 0) return fallback;
-  if (typeof current === 'object' && !Array.isArray(current)) return fallback;
-  return current;
-}
 
 /**
  * MapLibre GL JS map renderer.
  */
-export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
+export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   private stateManager: StateManager;
   private markersMap: globalThis.Map<string, Marker> = new globalThis.Map();
   private popupsMap: globalThis.Map<string, Popup> = new globalThis.Map();
@@ -108,11 +90,16 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private resizeObserver: ResizeObserver | null = null;
   private layerControlOrderSyncTimer: number | null = null;
   private deckAdaptersRegisteredWithLayerControl = false;
+  private streamLayers: globalThis.Map<string, StreamLayerInstance> = new globalThis.Map();
 
   // Deck.gl overlay for COG layers
   protected deckOverlay: MapLibreOverlay | null = null;
   private deckOverlayInitPromise: Promise<void> | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
+  private geoArrowLayers: globalThis.Map<
+    string,
+    { payload: GeoArrowPayload; kwargs: Record<string, unknown> }
+  > = new globalThis.Map();
 
   // Sentinel layer ID used as ordering anchor for deck.gl layers in interleaved mode.
   // Deck.gl layers render below this sentinel; native MapLibre layers render above it.
@@ -354,28 +341,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     // Move end event
     this.map.on('moveend', () => {
-      if (!this.map) return;
-      const center = this.map.getCenter();
-      const bounds = this.map.getBounds();
-      const zoom = this.map.getZoom();
-
-      if (bounds) {
-        const bbox = [
-          bounds.getWest(),
-          bounds.getSouth(),
-          bounds.getEast(),
-          bounds.getNorth(),
-        ];
-        this.model.set('current_center', [center.lng, center.lat]);
-        this.model.set('current_zoom', zoom);
-        this.model.set('current_bounds', bbox);
-        this.model.set('viewport_bounds', bbox);
-        this.model.save_changes();
-
+      const state = this.syncGLCameraToModel();
+      if (state?.bounds) {
         this.sendEvent('moveend', {
-          center: [center.lng, center.lat],
-          zoom,
-          bounds: bbox,
+          center: state.center,
+          zoom: state.zoom,
+          bounds: state.bounds,
         });
       }
     });
@@ -464,6 +435,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('querySql', this.handleQuerySql.bind(this));
     this.registerMethod('addGaussianSplat', this.handleAddGaussianSplat.bind(this));
     this.registerMethod('removeGaussianSplat', this.handleRemoveLayer.bind(this));
+    this.registerMethod('addStreamLayer', this.handleAddStreamLayer.bind(this));
+    this.registerMethod('pushStreamFeatures', this.handlePushStreamFeatures.bind(this));
+    this.registerMethod('clearStreamLayer', this.handleClearStreamLayer.bind(this));
+    this.registerMethod('removeStreamLayer', this.handleRemoveStreamLayer.bind(this));
 
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
@@ -699,35 +674,17 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   }
 
   private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [lng, lat] = args as [number, number];
-    const options: FlyToOptions = {
-      center: [lng, lat],
+    this.applyGLFlyTo(args, {
+      ...kwargs,
       duration: (kwargs.duration as number | null | undefined) ?? 2000,
-    };
-    // A null zoom/bearing/pitch means "keep the current value"; passing null
-    // through would be coerced to 0 by the camera code.
-    if (kwargs.zoom != null) options.zoom = kwargs.zoom as number;
-    if (kwargs.bearing != null) options.bearing = kwargs.bearing as number;
-    if (kwargs.pitch != null) options.pitch = kwargs.pitch as number;
-    this.map.flyTo(options);
+    });
   }
 
   private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [bounds] = args as [[number, number, number, number]];
-    const options: FitBoundsOptions = {
-      padding: (kwargs.padding as number | null | undefined) ?? 50,
+    this.applyGLFitBounds(args, {
+      ...kwargs,
       duration: (kwargs.duration as number | null | undefined) ?? 1000,
-      maxZoom: (kwargs.maxZoom as number | null | undefined) ?? undefined,
-    };
-    this.map.fitBounds(
-      [
-        [bounds[0], bounds[1]],
-        [bounds[2], bounds[3]],
-      ],
-      options
-    );
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -844,6 +801,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         this.deckLayerAdapter.notifyLayerRemoved(layerId);
       }
       this.deckLayers.delete(layerId);
+      this.geoArrowLayers.delete(layerId);
       this.updateDeckOverlay();
       this.stateManager.removeLayer(layerId);
       return;
@@ -890,12 +848,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       this.cogWasmManager.setLayerVisibility(layerId, visible);
     }
 
-    if (!this.map.getLayer(layerId)) {
-      return;
+    if (this.applyGLSetVisibility(layerId, visible)) {
+      this.stateManager.setLayerVisibility(layerId, visible);
     }
-
-    this.map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
-    this.stateManager.setLayerVisibility(layerId, visible);
   }
 
   private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -927,55 +882,25 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       this.cogWasmManager.setLayerOpacity(layerId, opacity);
     }
 
-    if (!this.map.getLayer(layerId)) {
-      return;
+    if (this.applyGLSetOpacity(layerId, opacity)) {
+      this.stateManager.setLayerOpacity(layerId, opacity);
+    } else if (this.map.getLayer(layerId)) {
+      this.stateManager.setLayerOpacity(layerId, opacity);
     }
-
-    const layer = this.map.getLayer(layerId);
-    if (!layer) return;
-
-    // Set opacity based on layer type
-    const type = layer.type;
-    const opacityProperty = this.getOpacityProperty(type);
-    if (opacityProperty) {
-      this.map.setPaintProperty(layerId, opacityProperty, opacity);
-    }
-    this.stateManager.setLayerOpacity(layerId, opacity);
   }
 
   private getOpacityProperty(layerType: string): PaintPropertyName | null {
-    const opacityMap: Record<string, PaintPropertyName> = {
-      fill: 'fill-opacity',
-      line: 'line-opacity',
-      circle: 'circle-opacity',
-      symbol: 'icon-opacity',
-      raster: 'raster-opacity',
-      'fill-extrusion': 'fill-extrusion-opacity',
-      heatmap: 'heatmap-opacity',
-    };
-    return opacityMap[layerType] || null;
+    return defaultOpacityPropertyForLayerType(layerType) as PaintPropertyName | null;
   }
 
   private handleSetPaintProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
-
-    if (!this.map.getLayer(layerId)) {
-      return;
-    }
-
-    this.map.setPaintProperty(layerId, property as PaintPropertyName, value as never);
+    this.applyGLPaintProperty(layerId, property, value);
   }
 
   private handleSetLayoutProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
-
-    if (!this.map.getLayer(layerId)) {
-      return;
-    }
-
-    this.map.setLayoutProperty(layerId, property as LayoutPropertyName, value as never);
+    this.applyGLLayoutProperty(layerId, property, value);
   }
 
   // -------------------------------------------------------------------------
@@ -1906,9 +1831,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       return;
     }
 
-    if (this.map.getLayer(layerId)) {
-      this.map.moveLayer(layerId, beforeId || undefined);
-    }
+    this.applyGLMoveLayer(layerId, beforeId || undefined);
   }
 
   // -------------------------------------------------------------------------
@@ -3549,7 +3472,13 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const updateFilter = (value: number) => {
       labelEl.textContent = `${label}: ${value}`;
-      if (this.map && layerId && property) {
+      if (!this.map || !layerId || !property) return;
+      const gaEntry = this.geoArrowLayers.get(layerId);
+      if (gaEntry) {
+        this.applyGeoArrowTimeFilter(layerId, gaEntry.payload, gaEntry.kwargs, property, value);
+        return;
+      }
+      if (!this.deckLayers.has(layerId)) {
         this.map.setFilter(layerId, ['<=', property, value]);
       }
     };
@@ -3797,6 +3726,24 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     if (!this.map) return;
     const sourceId = kwargs.sourceId as string;
     if (!sourceId) return;
+
+    const gaKey = this.geoArrowLayers.has(sourceId)
+      ? sourceId
+      : sourceId.endsWith('-source') && this.geoArrowLayers.has(sourceId.slice(0, -7))
+        ? sourceId.slice(0, -7)
+        : null;
+    if (gaKey) {
+      const entry = this.geoArrowLayers.get(gaKey)!;
+      if (this.model) {
+        this.model.set('_queried_features', {
+          type: 'layer_data',
+          sourceId: gaKey,
+          data: binaryToGeoJSON(entry.payload),
+        });
+        this.model.save_changes();
+      }
+      return;
+    }
 
     let features: maplibregl.GeoJSONFeature[] = [];
     let resolvedSourceId = sourceId;
@@ -4638,17 +4585,18 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         // Fit bounds if requested
         if (fitBounds) {
           const opToken = this.beginAsyncLayerOp(layerId);
-          const pmtiles = new PMTiles(archiveUrl);
-          pmtiles.getHeader().then(header => {
-            if (this.isAsyncLayerOpActive(layerId, opToken) && this.map) {
-              this.map.fitBounds(
-                [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
-                { padding: 50, duration: 1000 },
-              );
-            }
-          }).catch(err => {
-            console.warn(`[anymap-ts] Could not fetch PMTiles header for fitBounds:`, err);
-          });
+          loadPMTiles()
+            .then(({ PMTiles }) => new PMTiles(archiveUrl).getHeader())
+            .then(header => {
+              if (this.isAsyncLayerOpActive(layerId, opToken) && this.map) {
+                this.map.fitBounds(
+                  [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
+                  { padding: 50, duration: 1000 },
+                );
+              }
+            }).catch(err => {
+              console.warn(`[anymap-ts] Could not fetch PMTiles header for fitBounds:`, err);
+            });
         }
       } else if (!this.map.getLayer(layerId)) {
         // Explicit style mode (existing behavior)
@@ -4774,17 +4722,18 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         // Fit bounds if requested
         if (fitBounds) {
           const opToken = this.beginAsyncLayerOp(layerId);
-          const pmtiles = new PMTiles(archiveUrl);
-          pmtiles.getHeader().then(header => {
-            if (this.isAsyncLayerOpActive(layerId, opToken) && this.map) {
-              this.map.fitBounds(
-                [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
-                { padding: 50, duration: 1000 },
-              );
-            }
-          }).catch(err => {
-            console.warn(`[anymap-ts] Could not fetch PMTiles header for fitBounds:`, err);
-          });
+          loadPMTiles()
+            .then(({ PMTiles }) => new PMTiles(archiveUrl).getHeader())
+            .then(header => {
+              if (this.isAsyncLayerOpActive(layerId, opToken) && this.map) {
+                this.map.fitBounds(
+                  [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
+                  { padding: 50, duration: 1000 },
+                );
+              }
+            }).catch(err => {
+              console.warn(`[anymap-ts] Could not fetch PMTiles header for fitBounds:`, err);
+            });
         }
       }
     } catch (error) {
@@ -4858,6 +4807,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   ): Promise<void> {
     if (!this.map) return;
 
+    const { PMTiles } = await loadPMTiles();
     const pmtiles = new PMTiles(url);
     const header = await pmtiles.getHeader();
     if (opToken !== undefined && !this.isAsyncLayerOpActive(layerId, opToken)) return;
@@ -5643,123 +5593,136 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Route Animation handlers
   // -------------------------------------------------------------------------
 
-  private handleAnimateAlongRoute(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAnimateAlongRoute(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
 
-    const id = kwargs.id as string;
-    const coordinates = kwargs.coordinates as [number, number][];
-    const duration = (kwargs.duration as number) || 10000;
-    const loop = kwargs.loop !== false;
-    const markerColor = (kwargs.markerColor as string) || '#3388ff';
-    const markerSize = (kwargs.markerSize as number) || 1.0;
-    const showTrail = kwargs.showTrail === true;
-    const trailColor = (kwargs.trailColor as string) || '#3388ff';
-    const trailWidth = (kwargs.trailWidth as number) || 3;
-
-    // Create LineString for route calculations
-    const line = lineString(coordinates);
-    const routeLength = length(line, { units: 'kilometers' });
-
-    // Create marker at start position
-    const marker = new Marker({ color: markerColor, scale: markerSize })
-      .setLngLat(coordinates[0])
-      .addTo(this.map);
-
-    // Add trail if requested
-    let trailSourceId: string | undefined;
-    let trailLayerId: string | undefined;
-    if (showTrail) {
-      trailSourceId = `${id}-trail-source`;
-      trailLayerId = `${id}-trail`;
-
-      if (!this.map.getSource(trailSourceId)) {
-        this.map.addSource(trailSourceId, {
-          type: 'geojson',
-          data: {
-            type: 'Feature',
-            properties: {},
-            geometry: { type: 'LineString', coordinates: [] },
-          },
-        });
-      }
-
-      if (!this.map.getLayer(trailLayerId)) {
-        this.map.addLayer({
-          id: trailLayerId,
-          type: 'line',
-          source: trailSourceId,
-          paint: {
-            'line-color': trailColor,
-            'line-width': trailWidth,
-            'line-opacity': 0.8,
-          },
-        });
-      }
-    }
-
-    const startTime = performance.now();
-    const trailCoords: [number, number][] = [coordinates[0]];
-
-    const animate = (currentTime: number) => {
-      const animation = this.animations.get(id);
-      if (!animation || !this.map) return;
-
-      if (animation.isPaused) {
-        animation.animationId = requestAnimationFrame(animate);
+    return (async () => {
+      let along: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['along'];
+      let length: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['length'];
+      let lineString: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['lineString'];
+      try {
+        ({ along, length, lineString } = await loadTurfRouteHelpers());
+      } catch (err) {
+        console.warn('[anymap-ts] Failed to load Turf route animation helpers:', err);
         return;
       }
+      if (this.isDestroyed || !this.map) return;
 
-      let elapsed = (currentTime - animation.startTime) * animation.speed;
-      if (animation.pausedAt > 0) {
-        elapsed = (currentTime - animation.pausedAt + (animation.pausedAt - animation.startTime)) * animation.speed;
-      }
+      const id = kwargs.id as string;
+      const coordinates = kwargs.coordinates as [number, number][];
+      const duration = (kwargs.duration as number) || 10000;
+      const loop = kwargs.loop !== false;
+      const markerColor = (kwargs.markerColor as string) || '#3388ff';
+      const markerSize = (kwargs.markerSize as number) || 1.0;
+      const showTrail = kwargs.showTrail === true;
+      const trailColor = (kwargs.trailColor as string) || '#3388ff';
+      const trailWidth = (kwargs.trailWidth as number) || 3;
 
-      const progress = (elapsed % animation.duration) / animation.duration;
+      // Create LineString for route calculations
+      const line = lineString(coordinates);
+      const routeLength = length(line, { units: 'kilometers' });
 
-      // Calculate position along route
-      const distance = progress * routeLength;
-      const point = along(line, distance, { units: 'kilometers' });
-      const position = point.geometry.coordinates as [number, number];
+      // Create marker at start position
+      const marker = new Marker({ color: markerColor, scale: markerSize })
+        .setLngLat(coordinates[0])
+        .addTo(this.map);
 
-      // Update marker position
-      animation.marker.setLngLat(position);
+      // Add trail if requested
+      let trailSourceId: string | undefined;
+      let trailLayerId: string | undefined;
+      if (showTrail) {
+        trailSourceId = `${id}-trail-source`;
+        trailLayerId = `${id}-trail`;
 
-      // Update trail
-      if (showTrail && trailSourceId) {
-        trailCoords.push(position);
-        const source = this.map.getSource(trailSourceId) as maplibregl.GeoJSONSource;
-        if (source) {
-          source.setData({
-            type: 'Feature',
-            properties: {},
-            geometry: { type: 'LineString', coordinates: trailCoords },
+        if (!this.map.getSource(trailSourceId)) {
+          this.map.addSource(trailSourceId, {
+            type: 'geojson',
+            data: {
+              type: 'Feature',
+              properties: {},
+              geometry: { type: 'LineString', coordinates: [] },
+            },
+          });
+        }
+
+        if (!this.map.getLayer(trailLayerId)) {
+          this.map.addLayer({
+            id: trailLayerId,
+            type: 'line',
+            source: trailSourceId,
+            paint: {
+              'line-color': trailColor,
+              'line-width': trailWidth,
+              'line-opacity': 0.8,
+            },
           });
         }
       }
 
-      // Check if we should loop or stop
-      if (elapsed >= animation.duration && !loop) {
-        this.handleStopAnimation([id], {});
-        return;
-      }
+      const startTime = performance.now();
+      const trailCoords: [number, number][] = [coordinates[0]];
 
-      animation.animationId = requestAnimationFrame(animate);
-    };
+      const animate = (currentTime: number) => {
+        const animation = this.animations.get(id);
+        if (!animation || !this.map) return;
 
-    // Store animation state
-    this.animations.set(id, {
-      animationId: requestAnimationFrame(animate),
-      marker,
-      isPaused: false,
-      speed: 1,
-      startTime,
-      pausedAt: 0,
-      duration,
-      coordinates,
-      loop,
-      trailSourceId,
-      trailLayerId,
-    });
+        if (animation.isPaused) {
+          animation.animationId = requestAnimationFrame(animate);
+          return;
+        }
+
+        let elapsed = (currentTime - animation.startTime) * animation.speed;
+        if (animation.pausedAt > 0) {
+          elapsed = (currentTime - animation.pausedAt + (animation.pausedAt - animation.startTime)) * animation.speed;
+        }
+
+        const progress = (elapsed % animation.duration) / animation.duration;
+
+        // Calculate position along route
+        const distance = progress * routeLength;
+        const point = along(line, distance, { units: 'kilometers' });
+        const position = point.geometry.coordinates as [number, number];
+
+        // Update marker position
+        animation.marker.setLngLat(position);
+
+        // Update trail
+        if (showTrail && trailSourceId) {
+          trailCoords.push(position);
+          const source = this.map.getSource(trailSourceId) as maplibregl.GeoJSONSource;
+          if (source) {
+            source.setData({
+              type: 'Feature',
+              properties: {},
+              geometry: { type: 'LineString', coordinates: trailCoords },
+            });
+          }
+        }
+
+        // Check if we should loop or stop
+        if (elapsed >= animation.duration && !loop) {
+          this.handleStopAnimation([id], {});
+          return;
+        }
+
+        animation.animationId = requestAnimationFrame(animate);
+      };
+
+      // Store animation state
+      this.animations.set(id, {
+        animationId: requestAnimationFrame(animate),
+        marker,
+        isPaused: false,
+        speed: 1,
+        startTime,
+        pausedAt: 0,
+        duration,
+        coordinates,
+        loop,
+        trailSourceId,
+        trailLayerId,
+      });
+    })();
   }
 
   private handleStopAnimation(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -5927,12 +5890,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       return;
     }
 
-    if (!this.map.getLayer(layerId)) {
+    if (!this.applyGLFilter(layerId, filter)) {
       console.warn(`Layer ${layerId} not found`);
       return;
     }
-
-    this.map.setFilter(layerId, filter as maplibregl.FilterSpecification | null);
     this.stateManager.setLayerFilter(layerId, filter);
   }
 
@@ -7118,33 +7079,129 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     return typeof obj === 'function' ? obj as (...a: unknown[]) => unknown : null;
   }
 
+  /**
+   * Render zero-copy binary GeoArrow buffers (Points, LineStrings, or Polygons)
+   * directly on the GPU via MapLibre's Deck.gl overlay without GeoJSON conversion.
+   */
   private handleAddGeoArrowLayer(
     _args: unknown[],
     kwargs: Record<string, unknown>,
     buffers?: DataView[],
-  ): void {
+  ): void | Promise<void> {
     if (!this.map) return;
     const id = (kwargs.id as string) || `geoarrow-${++this.fallbackIdCounter}`;
-    const payload = unpackGeoArrowPoints(kwargs, buffers);
-    const geojson = binaryPointsToGeoJSON(payload);
-    const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
-    const hexColor =
-      `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
-    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
-      'circle-color': hexColor,
-      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
-      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
-      'circle-stroke-width': 1,
-      'circle-stroke-color': '#ffffff',
-    };
-    this.handleAddGeoJSON([], {
-      name: id,
-      data: geojson,
-      layerType: 'circle',
-      paint,
-      fitBounds: Boolean(kwargs.fitBounds),
-      bounds: payload.bounds || undefined,
+    const payload = unpackGeoArrow(kwargs, buffers);
+
+    // Preserve backward compatibility when callers pass native MapLibre circle paint
+    // on Point GeoArrow layers.
+    if (
+      payload.geometryType === 'Point' &&
+      kwargs.paint &&
+      typeof kwargs.paint === 'object' &&
+      !Array.isArray(kwargs.paint)
+    ) {
+      this.handleAddGeoJSON([], {
+        name: id,
+        data: binaryToGeoJSON(payload),
+        layerType: 'circle',
+        paint: kwargs.paint,
+        fitBounds: Boolean(kwargs.fitBounds),
+      });
+      return;
+    }
+
+    const token = this.beginAsyncLayerOp(id);
+
+    return (async () => {
+      await this.initializeDeckOverlay();
+      if (this.isDestroyed || !this.map || !this.isAsyncLayerOpActive(id, token)) {
+        return;
+      }
+
+      const layer = createGeoArrowDeckLayer(id, payload, kwargs, {
+        onHover: (feature) => {
+          if (typeof this.setHoveredFeature === 'function' && this.model) {
+            this.setHoveredFeature(feature);
+          }
+        },
+        onClick: (feature) => {
+          if (typeof this.setSelectedFeatures === 'function' && this.model) {
+            this.setSelectedFeatures([feature]);
+          }
+          this.sendEvent('click', feature);
+        },
+      });
+
+      if (this.map.getLayer(id)) {
+        this.map.removeLayer(id);
+      }
+      if (this.map.getSource(id)) {
+        this.map.removeSource(id);
+      }
+
+      this.deckLayers.set(id, layer);
+      this.geoArrowLayers.set(id, { payload, kwargs });
+      if (!this.userOverlayLayerIds.includes(id)) {
+        this.userOverlayLayerIds.push(id);
+      }
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+
+      if (kwargs.fitBounds && payload.bounds) {
+        this.handleFitBounds([payload.bounds], { padding: 50 });
+      }
+    })();
+  }
+
+  private applyGeoArrowTimeFilter(
+    id: string,
+    payload: GeoArrowPayload,
+    kwargs: Record<string, unknown>,
+    property: string,
+    maxValue: number,
+  ): void {
+    const propCol = payload.properties?.[property];
+    if (!Array.isArray(propCol) || propCol.length === 0) return;
+    const maskedColors = new Uint8Array(payload.colors);
+    if (payload.geometryType === 'Point') {
+      for (let i = 0; i < payload.length; i++) {
+        const v = Number(propCol[i]);
+        if (!Number.isFinite(v) || v > maxValue) {
+          maskedColors[i * 4 + 3] = 0;
+        }
+      }
+    } else {
+      const starts = payload.startIndices;
+      for (let i = 0; i < payload.length; i++) {
+        const v = Number(propCol[i]);
+        if (!Number.isFinite(v) || v > maxValue) {
+          const s = starts[i];
+          const e = starts[i + 1];
+          for (let vi = s; vi < e; vi++) {
+            maskedColors[vi * 4 + 3] = 0;
+          }
+        }
+      }
+    }
+    const filteredPayload = { ...payload, colors: maskedColors } as GeoArrowPayload;
+    const layer = createGeoArrowDeckLayer(id, filteredPayload, kwargs, {
+      onHover: (feature) => {
+        if (typeof this.setHoveredFeature === 'function' && this.model) {
+          this.setHoveredFeature(feature);
+        }
+      },
+      onClick: (feature) => {
+        if (typeof this.setSelectedFeatures === 'function' && this.model) {
+          this.setSelectedFeatures([feature]);
+        }
+        this.sendEvent('click', feature);
+      },
     });
+    this.deckLayers.set(id, layer);
+    this.updateDeckOverlay();
   }
 
   private handleAddGeoParquetLayer(
@@ -7213,30 +7270,303 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const token = this.beginAsyncLayerOp(id);
     this.runDetached(
       'addGaussianSplat',
-      createGaussianSplatLayer({
-        id,
-        url,
-        lng: Number(kwargs.lng ?? 0),
-        lat: Number(kwargs.lat ?? 0),
-        altitude: Number(kwargs.altitude ?? 0),
-        scale: Number(kwargs.scale ?? 1.0),
-        pointSize: Number(kwargs.pointSize ?? 12.0),
-        opacity: Number(kwargs.opacity ?? 0.95),
-        maxSplats: Number(kwargs.maxSplats ?? 500_000),
-      }).then((layer) => {
-        if (!this.isAsyncLayerOpActive(id, token) || !this.map) return;
-        if (this.map.getLayer(id)) {
-          this.map.removeLayer(id);
-        }
-        this.map.addLayer(layer);
-      }),
+      loadGaussianSplatLayer()
+        .then(({ createGaussianSplatLayer }) =>
+          createGaussianSplatLayer({
+            id,
+            url,
+            lng: Number(kwargs.lng ?? 0),
+            lat: Number(kwargs.lat ?? 0),
+            altitude: Number(kwargs.altitude ?? 0),
+            scale: Number(kwargs.scale ?? 1.0),
+            pointSize: Number(kwargs.pointSize ?? 12.0),
+            opacity: Number(kwargs.opacity ?? 0.95),
+            maxSplats: Number(kwargs.maxSplats ?? 500_000),
+            format: (kwargs.format as 'auto' | 'splat' | 'ply' | 'spz' | undefined) ?? 'auto',
+          }),
+        )
+        .then((layer) => {
+          if (!this.isAsyncLayerOpActive(id, token) || !this.map) return;
+          if (this.map.getLayer(id)) {
+            this.map.removeLayer(id);
+          }
+          this.map.addLayer(layer);
+        }),
     );
+  }
+
+  private savedIndoorFilters: globalThis.Map<string, maplibregl.FilterSpecification | null | undefined> =
+    new globalThis.Map();
+
+  protected override onIndoorFloorChange(
+    floor: string | number,
+    targetLayers: string[],
+    floorProperty: string,
+  ): void {
+    if (!this.map) return;
+    for (const lid of targetLayers) {
+      if (this.map.getLayer(lid)) {
+        if (!this.savedIndoorFilters.has(lid)) {
+          this.savedIndoorFilters.set(lid, this.map.getFilter(lid) ?? null);
+        }
+        this.map.setFilter(lid, ['==', ['get', floorProperty], floor]);
+      }
+    }
+  }
+
+  protected override onIndoorFloorReset(targetLayers: string[]): void {
+    if (!this.map) return;
+    for (const lid of targetLayers) {
+      if (this.map.getLayer(lid)) {
+        const original = this.savedIndoorFilters.has(lid) ? this.savedIndoorFilters.get(lid) : null;
+        this.map.setFilter(lid, original ?? null);
+      }
+      this.savedIndoorFilters.delete(lid);
+    }
+  }
+
+  protected override onSunPositionChange(azimuth: number, altitude: number): void {
+    if (!this.map) return;
+    const polar = Math.max(0, Math.min(90, 90 - altitude));
+    const intensity = altitude > 0 ? Math.min(1, 0.25 + (altitude / 90) * 0.75) : 0.15;
+    try {
+      this.map.setLight({
+        anchor: 'map',
+        position: [1.5, ((azimuth % 360) + 360) % 360, polar],
+        intensity,
+      });
+    } catch {
+      // Ignore if current style lacks 3D light support
+    }
+  }
+
+  private extractRepresentativePoint(geom: GeoJSON.Geometry | null | undefined): [number, number] | null {
+    if (!geom) return null;
+    if (geom.type === 'Point') {
+      return [geom.coordinates[0], geom.coordinates[1]];
+    }
+    const pts: Array<[number, number]> = [];
+    const collect = (node: unknown): void => {
+      if (!Array.isArray(node)) return;
+      if (typeof node[0] === 'number' && typeof node[1] === 'number') {
+        pts.push([node[0], node[1]]);
+      } else {
+        for (const child of node) collect(child);
+      }
+    };
+    if ('coordinates' in geom) {
+      collect(geom.coordinates);
+    }
+    if (pts.length === 0) return null;
+    let sx = 0;
+    let sy = 0;
+    for (const [x, y] of pts) {
+      sx += x;
+      sy += y;
+    }
+    return [sx / pts.length, sy / pts.length];
+  }
+
+  protected override onSpatialSelection(
+    selection: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map) return;
+    const [minX, minY, maxX, maxY] = selection.bbox;
+    const resolvedLayers =
+      targetLayers && targetLayers.length > 0
+        ? targetLayers.filter((lid) => Boolean(this.map?.getLayer(lid)))
+        : this.userOverlayLayerIds.filter((lid) => Boolean(this.map?.getLayer(lid)));
+    if (resolvedLayers.length === 0) {
+      this.setSelectedFeatures([]);
+      return;
+    }
+    let candidates: maplibregl.MapGeoJSONFeature[] = [];
+    try {
+      candidates = this.map.queryRenderedFeatures(
+        [
+          [minX, minY],
+          [maxX, maxY],
+        ],
+        { layers: resolvedLayers },
+      );
+    } catch {
+      return;
+    }
+
+    const selected: Array<Record<string, unknown>> = [];
+    for (const feat of candidates) {
+      if (selection.mode === 'lasso') {
+        const rep = this.extractRepresentativePoint(feat.geometry);
+        if (rep) {
+          const pt = this.map.project(rep);
+          if (!pointInPolygon(pt.x, pt.y, selection.polygon)) {
+            continue;
+          }
+        }
+      }
+      selected.push({
+        id: feat.id,
+        layerId: feat.layer?.id,
+        properties: { ...(feat.properties || {}) },
+      });
+    }
+    this.setSelectedFeatures(selected);
+  }
+
+  protected override onWorkbenchZoomTo(row: AttributeTableRow): void {
+    if (!this.map) return;
+    if (row._bounds && (row._bounds[0] !== row._bounds[2] || row._bounds[1] !== row._bounds[3])) {
+      this.map.fitBounds(
+        [
+          [row._bounds[0], row._bounds[1]],
+          [row._bounds[2], row._bounds[3]],
+        ],
+        { padding: 60, maxZoom: 14, duration: 600 },
+      );
+    } else if (row._center) {
+      this.map.flyTo({ center: row._center, zoom: Math.max(this.map.getZoom(), 11), duration: 600 });
+    }
+  }
+
+  protected override executeWorkbenchSql(sql: string): Promise<FeatureCollection> {
+    return executeDuckDBSpatialSql(sql);
+  }
+
+  protected override onWorkbenchResultLayer(layerId: string, fc: FeatureCollection): void {
+    if (!this.map) return;
+    this.handleAddGeoJSON([], {
+      name: layerId,
+      data: fc,
+      fitBounds: fc.features.length > 0,
+    });
+  }
+
+  protected override onZarrScrubberChange(
+    layerId: string,
+    selector: Record<string, string | number>,
+  ): void {
+    this.handleUpdateZarrLayer([], { id: layerId, selector });
+  }
+
+  protected override getWorkbenchViewportBbox(): [number, number, number, number] | null {
+    if (!this.map) return super.getWorkbenchViewportBbox();
+    const b = this.map.getBounds();
+    if (!b) return null;
+    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  }
+
+  private handleAddStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `stream-${++this.fallbackIdCounter}`;
+    this.handleRemoveStreamLayer([], { id });
+
+    const trailId = `${id}-trails`;
+    const color = (kwargs.color as string) || '#22d3ee';
+    const radius = typeof kwargs.radius === 'number' ? kwargs.radius : 6;
+    const trailLength = typeof kwargs.trailLength === 'number' ? kwargs.trailLength : 0;
+
+    const emptyFc: FeatureCollection = { type: 'FeatureCollection', features: [] };
+    if (!this.map.getSource(id)) {
+      this.map.addSource(id, { type: 'geojson', data: emptyFc });
+    }
+    if (!this.map.getLayer(id)) {
+      this.map.addLayer({
+        id,
+        type: 'circle',
+        source: id,
+        paint: {
+          'circle-color': color,
+          'circle-radius': radius,
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9,
+        },
+      });
+    }
+    if (trailLength > 1) {
+      if (!this.map.getSource(trailId)) {
+        this.map.addSource(trailId, { type: 'geojson', data: emptyFc });
+      }
+      if (!this.map.getLayer(trailId)) {
+        this.map.addLayer(
+          {
+            id: trailId,
+            type: 'line',
+            source: trailId,
+            paint: {
+              'line-color': (kwargs.trailColor as string) || color,
+              'line-width': typeof kwargs.trailWidth === 'number' ? kwargs.trailWidth : 2.5,
+              'line-opacity': 0.65,
+            },
+          },
+          id,
+        );
+      }
+    }
+
+    const instance = new StreamLayerInstance({
+      id,
+      url: kwargs.url as string | undefined,
+      protocol: kwargs.protocol as 'push' | 'websocket' | 'sse' | undefined,
+      maxFeatures: typeof kwargs.maxFeatures === 'number' ? kwargs.maxFeatures : 1000,
+      trailLength,
+      idField: kwargs.idField as string | undefined,
+      onUpdate: (fc, trails) => {
+        if (!this.map) return;
+        const src = this.map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+        src?.setData(fc);
+        if (trailLength > 1) {
+          const tSrc = this.map.getSource(trailId) as maplibregl.GeoJSONSource | undefined;
+          tSrc?.setData(trails);
+        }
+      },
+    });
+    this.streamLayers.set(id, instance);
+
+    if (kwargs.initialFeatures) {
+      instance.push(kwargs.initialFeatures);
+    }
+  }
+
+  private handlePushStreamFeatures(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = kwargs.id as string;
+    const inst = this.streamLayers.get(id);
+    if (!inst) return;
+    inst.push(kwargs.features);
+  }
+
+  private handleClearStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = kwargs.id as string;
+    this.streamLayers.get(id)?.clear();
+  }
+
+  private handleRemoveStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = (kwargs.id as string) || (_args[0] as string);
+    if (!id) return;
+    const inst = this.streamLayers.get(id);
+    if (inst) {
+      inst.dispose();
+      this.streamLayers.delete(id);
+    }
+    const trailId = `${id}-trails`;
+    if (this.map) {
+      if (this.map.getLayer(trailId)) this.map.removeLayer(trailId);
+      if (this.map.getSource(trailId)) this.map.removeSource(trailId);
+      if (this.map.getLayer(id)) this.map.removeLayer(id);
+      if (this.map.getSource(id)) this.map.removeSource(id);
+    }
   }
 
   destroy(): void {
     this.isDestroyed = true;
     this.pendingAsyncOps.clear();
     this.styleChangeToken++;
+
+    for (const stream of this.streamLayers.values()) {
+      stream.dispose();
+    }
+    this.streamLayers.clear();
 
     // Clean up plugins
     this.pluginInstances.forEach((_instance, name) => {
@@ -7346,6 +7676,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       this.deckOverlay = null;
     }
     this.deckLayers.clear();
+    this.geoArrowLayers.clear();
     this.cogAdapter = null;
     this.deckLayerAdapter = null;
     this.deckAdaptersRegisteredWithLayerControl = false;

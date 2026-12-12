@@ -221,4 +221,120 @@ def test_perf_benchmark_script_runs_cleanly():
     assert proc.returncode == 0, proc.stderr
     data = json.loads(proc.stdout)
     assert data["numPoints"] == 10000
+    assert data["sourceModule"] == "src/core/geoarrow.ts"
     assert data["zeroCopyVerified"] is True
+
+    bad = subprocess.run(
+        [
+            "node",
+            str(repo_root / "scripts" / "benchmark_perf.mjs"),
+            "--points",
+            "abc",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 1
+    assert "Invalid --points" in bad.stderr
+
+
+def test_explore_accepts_list_of_coordinate_dicts_and_escapes_tooltip():
+    records = [
+        {"city": "San Francisco", "lng": -122.4194, "lat": 37.7749, "pop": 870000},
+        {"city": "Austin", "lng": -97.7431, "lat": 30.2672, "pop": 960000},
+    ]
+    m = explore(records, tooltip=["city", "pop"], basemap=None)
+    assert isinstance(m, MapLibreMap)
+    assert any(c["method"] == "addGeoJSON" for c in m._js_calls)
+
+    # MapSpec JSON round-trip with deep-copy isolation
+    spec = MapSpec(layers=[Layer(data=records, name="cities", tooltip=["city"])])
+    d = spec.to_dict()
+    assert json.loads(json.dumps(d)) == d
+    d["layers"][0]["data"][0]["city"] = "Mutated"
+    assert records[0]["city"] == "San Francisco"
+
+    # Tooltip passes safe properties list (escaped in JS) and never injects raw HTML template
+    xss_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+                "properties": {"<img src=x onerror=1>": "val", "safe_name": "SF"},
+            }
+        ],
+    }
+    m_xss = explore(xss_fc, tooltip=True, basemap=None)
+    tooltip_calls = [c for c in m_xss._js_calls if c["method"] == "addTooltip"]
+    assert tooltip_calls
+    kw = tooltip_calls[0]["kwargs"]
+    assert kw.get("template") in (None, "")
+    assert "<img src=x onerror=1>" in (kw.get("properties") or [])
+    from anymap_ts.explore import _build_tooltip_template
+
+    tmpl = _build_tooltip_template(xss_fc, True)
+    assert tmpl == "<strong>safe_name:</strong> {safe_name}"
+    assert "<img" not in tmpl
+
+
+def test_explore_thematic_fallback_and_warnings():
+    import pytest
+
+    # DeckGLMap routes column= via add_geoarrow without warning
+    m_dg = explore(
+        _sample_points_fc(),
+        column="pop",
+        backend="deckgl",
+        basemap=None,
+    )
+    assert isinstance(m_dg, DeckGLMap)
+    assert any(c["method"] == "addGeoArrowLayer" for c in m_dg._js_calls)
+
+    # LeafletMap cannot apply column= to point features -> warns loudly
+    with pytest.warns(UserWarning, match="cannot apply thematic encoding"):
+        explore(_sample_points_fc(), column="pop", backend="leaflet", basemap=None)
+
+    # Raster layer on backend without add_xarray -> warns loudly
+    with pytest.warns(UserWarning, match="does not support raster layers"):
+        MapSpec(
+            backend="leaflet",
+            basemap=None,
+            layers=[Layer(data="fake.nc", kind="raster", name="sst")],
+        ).build()
+
+
+def test_to_geolibre_project_redacts_basemap_url_secrets():
+    m = MapLibreMap(
+        style="https://tiles.example.com/style.json?api_key=TOPSECRET123",
+        center=[-122.4, 37.8],
+        zoom=10,
+        controls={},
+    )
+    proj = m.to_geolibre_project(name="Redacted Basemap")
+    assert "TOPSECRET123" not in proj["basemap"]
+
+
+def test_verify_assets_rejects_traversal_and_unexpected_files(tmp_path):
+    asset_dir = tmp_path / "offline-sec"
+    download_assets(asset_dir, packs=["static"])
+
+    # Unexpected extra file on disk fails verification
+    (asset_dir / "injected.js").write_text("alert(1)", encoding="utf-8")
+    ok_unexp, rep_unexp = verify_assets(asset_dir)
+    assert ok_unexp is False
+    assert "injected.js" in rep_unexp["unexpected"]
+    (asset_dir / "injected.js").unlink()
+
+    # Path traversal entry in manifest.json fails verification
+    manifest_path = asset_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"]["../escape.txt"] = {"sha256": "0" * 64, "bytes": 0}
+    manifest["files"]["/etc/passwd"] = {"sha256": "0" * 64, "bytes": 0}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    ok_trav, rep_trav = verify_assets(asset_dir)
+    assert ok_trav is False
+    assert "../escape.txt" in rep_trav["invalid_paths"]
+    assert "/etc/passwd" in rep_trav["invalid_paths"]

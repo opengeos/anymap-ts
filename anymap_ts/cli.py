@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 STATIC_DIR = Path(__file__).parent / "static"
+DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB per remote file
 
 OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
     "static": {
@@ -19,17 +20,23 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
         "source": "local",
     },
     "duckdb": {
-        "description": "DuckDB-Wasm browser runtime metadata for offline GeoParquet & SQL queries.",
+        "description": "DuckDB-Wasm package.json metadata only; the Wasm runtime is not bundled.",
         "source": "remote",
         "files": {
-            "duckdb/package.json": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
+            "duckdb/package.json": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
+                "sha256": "e5815bbbf2c99425e06b4ed7085a33ebf28f23ec65ade403eed5cdb835dbcd76",
+            },
         },
     },
     "cesium": {
-        "description": "CesiumJS release manifest for offline 3D globe deployments.",
+        "description": "CesiumJS package.json metadata only; the full CesiumJS runtime is not bundled.",
         "source": "remote",
         "files": {
-            "cesium/package.json": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/package.json",
+            "cesium/package.json": {
+                "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/package.json",
+                "sha256": "938b270aab8a10327a0d8600655ce74efeb948ba2e825433611e8ba2fcbfc842",
+            },
         },
     },
 }
@@ -42,6 +49,45 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _is_safe_relative_path(root: Path, rel: str) -> tuple[bool, Path | None]:
+    """Ensure ``rel`` is a relative path that resolves strictly inside ``root``."""
+    if not isinstance(rel, str) or not rel:
+        return False, None
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        return False, None
+    try:
+        resolved = (root / rel_path).resolve()
+    except OSError:
+        return False, None
+    if not resolved.is_relative_to(root):
+        return False, None
+    return True, resolved
+
+
+def _read_url_bounded(
+    url: str,
+    *,
+    timeout: float = 30.0,
+    max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+) -> bytes:
+    """Read a remote URL into bytes while enforcing a hard size cap."""
+    chunks: list[bytes] = []
+    total = 0
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Remote asset {url!r} exceeded maximum allowed size of {max_bytes} bytes."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def generate_manifest(asset_dir: str | Path) -> dict[str, Any]:
@@ -66,7 +112,16 @@ def generate_manifest(asset_dir: str | Path) -> dict[str, Any]:
 
 
 def verify_assets(asset_dir: str | Path) -> tuple[bool, dict[str, Any]]:
-    """Verify every file in ``asset_dir/manifest.json`` exists and matches its SHA-256 hash."""
+    """Verify every file in ``asset_dir/manifest.json`` matches its SHA-256 hash.
+
+    Rejects manifest entries that escape ``asset_dir`` (absolute paths, ``..``,
+    or symlinks outside the root) and reports any unexpected files present on
+    disk that are not listed in ``manifest.json``.
+
+    Note: ``manifest.json`` is stored inside ``asset_dir`` itself, so for
+    adversarial threat models verify ``manifest.json`` against an out-of-band
+    checksum or signature before trusting its contents.
+    """
     root = Path(asset_dir).resolve()
     manifest_path = root / "manifest.json"
     if not manifest_path.exists():
@@ -74,15 +129,24 @@ def verify_assets(asset_dir: str | Path) -> tuple[bool, dict[str, Any]]:
             "error": f"Missing manifest.json in {root}",
             "missing": [],
             "corrupted": [],
+            "invalid_paths": [],
+            "unexpected": [],
         }
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries: dict[str, dict[str, Any]] = manifest.get("files") or {}
     missing: list[str] = []
     corrupted: list[str] = []
+    invalid_paths: list[str] = []
+    verified_rels: set[str] = set()
 
     for rel, meta in entries.items():
-        target = root / rel
+        safe, target = _is_safe_relative_path(root, rel)
+        if not safe or target is None:
+            invalid_paths.append(str(rel))
+            continue
+        normalized_rel = target.relative_to(root).as_posix()
+        verified_rels.add(normalized_rel)
         if not target.is_file():
             missing.append(rel)
             continue
@@ -90,12 +154,29 @@ def verify_assets(asset_dir: str | Path) -> tuple[bool, dict[str, Any]]:
         if actual != meta.get("sha256"):
             corrupted.append(rel)
 
-    ok = len(missing) == 0 and len(corrupted) == 0
+    unexpected: list[str] = []
+    for file_path in sorted(root.rglob("*")):
+        if not file_path.is_file():
+            continue
+        disk_rel = file_path.relative_to(root).as_posix()
+        if disk_rel == "manifest.json":
+            continue
+        if disk_rel not in verified_rels:
+            unexpected.append(disk_rel)
+
+    ok = (
+        len(missing) == 0
+        and len(corrupted) == 0
+        and len(invalid_paths) == 0
+        and len(unexpected) == 0
+    )
     return ok, {
-        "verified": len(entries) - len(missing) - len(corrupted),
+        "verified": len(entries) - len(missing) - len(corrupted) - len(invalid_paths),
         "total": len(entries),
         "missing": missing,
         "corrupted": corrupted,
+        "invalid_paths": invalid_paths,
+        "unexpected": unexpected,
     }
 
 
@@ -104,8 +185,13 @@ def download_assets(
     packs: list[str] | tuple[str, ...] = ("static",),
     dry_run: bool = False,
     timeout: float = 30.0,
+    max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) -> dict[str, Any]:
-    """Populate an offline asset directory with local static bundles and/or remote packs."""
+    """Populate an offline asset directory with local static bundles and/or remote packs.
+
+    Remote catalog entries with a pinned ``sha256`` digest are verified in
+    memory before being written to disk.
+    """
     root = Path(asset_dir).resolve()
     copied: list[str] = []
     if not dry_run:
@@ -130,13 +216,28 @@ def download_assets(
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(src, dest)
         else:
-            for rel, url in (entry.get("files") or {}).items():
+            for rel, spec in (entry.get("files") or {}).items():
+                url = spec["url"] if isinstance(spec, dict) else str(spec)
+                expected_sha = spec.get("sha256") if isinstance(spec, dict) else None
                 copied.append(rel)
                 if not dry_run:
-                    dest = root / rel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    with urllib.request.urlopen(url, timeout=timeout) as resp:
-                        dest.write_bytes(resp.read())
+                    payload = _read_url_bounded(
+                        url, timeout=timeout, max_bytes=max_bytes
+                    )
+                    if expected_sha:
+                        actual_sha = hashlib.sha256(payload).hexdigest()
+                        if actual_sha != expected_sha:
+                            raise ValueError(
+                                f"SHA-256 mismatch for {rel!r} from {url!r}: "
+                                f"expected {expected_sha}, got {actual_sha}."
+                            )
+                    safe, remote_dest = _is_safe_relative_path(root, rel)
+                    if not safe or remote_dest is None:
+                        raise ValueError(
+                            f"Unsafe target path {rel!r} in asset catalog."
+                        )
+                    remote_dest.parent.mkdir(parents=True, exist_ok=True)
+                    remote_dest.write_bytes(payload)
 
     manifest = (
         generate_manifest(root)
@@ -238,6 +339,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "DEFAULT_MAX_DOWNLOAD_BYTES",
     "OFFLINE_ASSET_CATALOG",
     "build_parser",
     "download_assets",
