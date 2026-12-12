@@ -23,7 +23,7 @@ import { installLegacyTransformShim } from './legacyTransformShim';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { binaryToGeoJSON, unpackGeoArrow } from '../core/geoarrow';
+import { binaryToGeoJSON, type GeoArrowPayload, unpackGeoArrow } from '../core/geoarrow';
 import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { createGaussianSplatLayer } from './gaussianSplatLayer';
@@ -114,6 +114,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   protected deckOverlay: MapLibreOverlay | null = null;
   private deckOverlayInitPromise: Promise<void> | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
+  private geoArrowLayers: globalThis.Map<
+    string,
+    { payload: GeoArrowPayload; kwargs: Record<string, unknown> }
+  > = new globalThis.Map();
 
   // Sentinel layer ID used as ordering anchor for deck.gl layers in interleaved mode.
   // Deck.gl layers render below this sentinel; native MapLibre layers render above it.
@@ -845,6 +849,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         this.deckLayerAdapter.notifyLayerRemoved(layerId);
       }
       this.deckLayers.delete(layerId);
+      this.geoArrowLayers.delete(layerId);
       this.updateDeckOverlay();
       this.stateManager.removeLayer(layerId);
       return;
@@ -3550,7 +3555,13 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const updateFilter = (value: number) => {
       labelEl.textContent = `${label}: ${value}`;
-      if (this.map && layerId && property && !this.deckLayers.has(layerId)) {
+      if (!this.map || !layerId || !property) return;
+      const gaEntry = this.geoArrowLayers.get(layerId);
+      if (gaEntry) {
+        this.applyGeoArrowTimeFilter(layerId, gaEntry.payload, gaEntry.kwargs, property, value);
+        return;
+      }
+      if (!this.deckLayers.has(layerId)) {
         this.map.setFilter(layerId, ['<=', property, value]);
       }
     };
@@ -3798,6 +3809,24 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     if (!this.map) return;
     const sourceId = kwargs.sourceId as string;
     if (!sourceId) return;
+
+    const gaKey = this.geoArrowLayers.has(sourceId)
+      ? sourceId
+      : sourceId.endsWith('-source') && this.geoArrowLayers.has(sourceId.slice(0, -7))
+        ? sourceId.slice(0, -7)
+        : null;
+    if (gaKey) {
+      const entry = this.geoArrowLayers.get(gaKey)!;
+      if (this.model) {
+        this.model.set('_queried_features', {
+          type: 'layer_data',
+          sourceId: gaKey,
+          data: binaryToGeoJSON(entry.payload),
+        });
+        this.model.save_changes();
+      }
+      return;
+    }
 
     let features: maplibregl.GeoJSONFeature[] = [];
     let resolvedSourceId = sourceId;
@@ -7180,6 +7209,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       }
 
       this.deckLayers.set(id, layer);
+      this.geoArrowLayers.set(id, { payload, kwargs });
       if (!this.userOverlayLayerIds.includes(id)) {
         this.userOverlayLayerIds.push(id);
       }
@@ -7193,6 +7223,54 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         this.handleFitBounds([payload.bounds], { padding: 50 });
       }
     })();
+  }
+
+  private applyGeoArrowTimeFilter(
+    id: string,
+    payload: GeoArrowPayload,
+    kwargs: Record<string, unknown>,
+    property: string,
+    maxValue: number,
+  ): void {
+    const propCol = payload.properties?.[property];
+    if (!Array.isArray(propCol) || propCol.length === 0) return;
+    const maskedColors = new Uint8Array(payload.colors);
+    if (payload.geometryType === 'Point') {
+      for (let i = 0; i < payload.length; i++) {
+        const v = Number(propCol[i]);
+        if (!Number.isFinite(v) || v > maxValue) {
+          maskedColors[i * 4 + 3] = 0;
+        }
+      }
+    } else {
+      const starts = payload.startIndices;
+      for (let i = 0; i < payload.length; i++) {
+        const v = Number(propCol[i]);
+        if (!Number.isFinite(v) || v > maxValue) {
+          const s = starts[i];
+          const e = starts[i + 1];
+          for (let vi = s; vi < e; vi++) {
+            maskedColors[vi * 4 + 3] = 0;
+          }
+        }
+      }
+    }
+    const filteredPayload = { ...payload, colors: maskedColors } as GeoArrowPayload;
+    const layer = createGeoArrowDeckLayer(id, filteredPayload, kwargs, {
+      onHover: (feature) => {
+        if (typeof this.setHoveredFeature === 'function' && this.model) {
+          this.setHoveredFeature(feature);
+        }
+      },
+      onClick: (feature) => {
+        if (typeof this.setSelectedFeatures === 'function' && this.model) {
+          this.setSelectedFeatures([feature]);
+        }
+        this.sendEvent('click', feature);
+      },
+    });
+    this.deckLayers.set(id, layer);
+    this.updateDeckOverlay();
   }
 
   private handleAddGeoParquetLayer(
@@ -7394,6 +7472,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       this.deckOverlay = null;
     }
     this.deckLayers.clear();
+    this.geoArrowLayers.clear();
     this.cogAdapter = null;
     this.deckLayerAdapter = null;
     this.deckAdaptersRegisteredWithLayerControl = false;

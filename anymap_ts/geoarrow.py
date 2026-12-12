@@ -884,15 +884,22 @@ def _classify_geom_type(gtype: str) -> str | None:
     return None
 
 
-def _pick_family_with_warning(families: list[str]) -> str:
+def _pick_family_with_warning(
+    families: list[str], *, point_projects_centroids: bool = False
+) -> str:
     if not families:
         return "Point"
     first = families[0]
     distinct = set(families)
     if len(distinct) > 1:
+        action = (
+            "projecting non-Point geometries to centroids"
+            if first == "Point" and point_projects_centroids
+            else "skipping other families"
+        )
         warnings.warn(
             f"Mixed geometry families detected ({sorted(distinct)}); "
-            f"packing {first!r} geometries and skipping other families.",
+            f"packing {first!r} geometries and {action}.",
             UserWarning,
             stacklevel=3,
         )
@@ -908,7 +915,7 @@ def _infer_geometry_family(data: Any) -> str:
                 fam = _classify_geom_type(str(geom.geom_type))
                 if fam is not None:
                     found.append(fam)
-        return _pick_family_with_warning(found)
+        return _pick_family_with_warning(found, point_projects_centroids=True)
     if isinstance(data, dict):
         feats = (
             data.get("features") or []

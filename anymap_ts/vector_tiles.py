@@ -186,6 +186,19 @@ _tile_server_url: str | None = None
 _tile_server_token: str | None = None
 
 
+def _sanitize_json_value(val: Any) -> Any:
+    """Recursively replace non-finite floats with None so output is strictly valid JSON."""
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, dict):
+        return {k: _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_json_value(v) for v in val]
+    if isinstance(val, tuple):
+        return [_sanitize_json_value(v) for v in val]
+    return val
+
+
 class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
     """Serve indexed GeoJSON tiles and bbox queries over loopback HTTP."""
 
@@ -218,7 +231,10 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
     def _send_json(
         self, payload: dict[str, Any], origin: str | None = None, status: int = 200
     ) -> None:
-        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        safe_payload = _sanitize_json_value(payload)
+        raw = json.dumps(
+            safe_payload, separators=(",", ":"), allow_nan=False, default=str
+        ).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/geo+json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
@@ -300,7 +316,11 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             bbox_raw = (qs.get("bbox") or [""])[0]
             limit_raw = (qs.get("limit") or [""])[0]
-            limit = int(limit_raw) if limit_raw and limit_raw.isdigit() else None
+            limit = (
+                int(limit_raw)
+                if limit_raw and limit_raw.isascii() and limit_raw.isdigit()
+                else None
+            )
             if bbox_raw:
                 try:
                     w, s, e, n = (float(v) for v in bbox_raw.split(","))
@@ -368,7 +388,12 @@ def _ensure_server_locked(host: str = "127.0.0.1", port: int = 0) -> tuple[str, 
 
 
 def start_vector_tile_server(host: str = "127.0.0.1", port: int = 0) -> str:
-    """Start (or return URL of) the loopback local vector tile server."""
+    """Start (or return URL of) the loopback local vector tile server.
+
+    Note:
+        If the server is already running, its existing URL is returned and
+        ``host``/``port`` are ignored until ``stop_vector_tile_server()`` is called.
+    """
     with _registry_lock:
         base_url, _ = _ensure_server_locked(host=host, port=port)
         return base_url

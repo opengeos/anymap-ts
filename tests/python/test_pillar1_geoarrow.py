@@ -277,11 +277,19 @@ def test_local_vector_tile_server_bbox_tiles_and_host_validation():
             urllib.request.urlopen(nan_bbox_url, timeout=5)
         assert exc_nan.value.code == 400
 
-        # Non-ASCII token returns 403 cleanly (no TypeError crash)
-        non_ascii_url = "/".join(base_host) + "/t%C3%B6ken/bbox/test-parcels"
-        with pytest.raises(urllib.error.HTTPError) as exc_na:
-            urllib.request.urlopen(non_ascii_url, timeout=5)
-        assert exc_na.value.code == 403
+        # Literal non-ASCII byte in token path returns 403 cleanly (no TypeError crash)
+        import socket as _sock
+        from urllib.parse import urlsplit as _urlsplit
+
+        parsed_u = _urlsplit(info["bbox_url"])
+        with _sock.create_connection(
+            (parsed_u.hostname or "127.0.0.1", parsed_u.port or 80), timeout=5
+        ) as s:
+            s.sendall(
+                b"GET /t\xf6ken/bbox/test-parcels HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            raw_resp = s.recv(1024).decode("latin-1")
+        assert "403" in raw_resp.splitlines()[0]
 
         # Cross-origin non-loopback Origin header is rejected with 403
         req_origin = urllib.request.Request(

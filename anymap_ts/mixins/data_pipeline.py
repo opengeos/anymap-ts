@@ -179,8 +179,11 @@ class DataPipelineMixin:
         layer_id: str = name or self._next_id("local-vt")  # type: ignore[attr-defined]
         existing_layers = getattr(self, "_layers", {})
         prev_meta = existing_layers.get(layer_id)
-        if isinstance(prev_meta, dict) and prev_meta.get("server_key"):
-            unregister_local_vector_layer(str(prev_meta["server_key"]))
+        prev_server_key = (
+            str(prev_meta["server_key"])
+            if isinstance(prev_meta, dict) and prev_meta.get("server_key")
+            else None
+        )
         server_key = f"{uuid.uuid4().hex[:8]}-{layer_id}"
         info = register_local_vector_layer(
             layer_id=server_key,
@@ -189,6 +192,8 @@ class DataPipelineMixin:
             host=host,
             port=port,
         )
+        if prev_server_key:
+            unregister_local_vector_layer(prev_server_key)
         if info["feature_count"] > max_features_per_tile:
             warnings.warn(
                 f"Layer {layer_id!r} has {info['feature_count']} features, exceeding "
