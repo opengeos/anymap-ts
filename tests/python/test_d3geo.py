@@ -96,3 +96,20 @@ def test_d3geo_roundtrip_html_and_explore():
 
     m_exp = explore(_sample_fc(), backend="d3geo", column="val")
     assert isinstance(m_exp, D3GeoMap)
+
+
+def test_d3geo_projection_validation_and_choropleth_legend_cleanup():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown D3-Geo projection"):
+        D3GeoMap(projection="notARealProjection")
+
+    m = D3GeoMap(projection="equal-earth")
+    assert m.projection == "equalEarth"
+    with pytest.raises(ValueError, match="Unknown D3-Geo projection"):
+        m.set_projection("bogusProj")
+
+    m.add_choropleth(_sample_fc(), column="val", name="demo", legend=True)
+    assert "legend-choropleth-demo" in m._controls
+    m.remove_layer("demo")
+    assert "legend-choropleth-demo" not in m._controls

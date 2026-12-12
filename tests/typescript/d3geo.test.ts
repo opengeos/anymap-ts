@@ -144,4 +144,50 @@ describe('D3GeoRenderer', () => {
     const rewound = rewindFeatureCollectionForD3(rfc7946);
     expect(geoArea(rewound.features[0])).toBeLessThan(1.0);
   });
+
+  it('ignores null/empty choropleth values, guards prototype keys, and removes choropleth legends on layer removal', async () => {
+    const fc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { name: 'Missing', val: null },
+          geometry: { type: 'Polygon', coordinates: [[[-10, 10], [-10, 20], [0, 20], [0, 10], [-10, 10]]] },
+        },
+        {
+          type: 'Feature',
+          properties: { name: 'Empty', val: '' },
+          geometry: { type: 'Polygon', coordinates: [[[10, 10], [10, 20], [20, 20], [20, 10], [10, 10]]] },
+        },
+        {
+          type: 'Feature',
+          properties: { name: 'Valid', val: 50 },
+          geometry: { type: 'Polygon', coordinates: [[[30, 10], [30, 20], [40, 20], [40, 10], [30, 10]]] },
+        },
+      ],
+    };
+
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const { model } = createMockModel({
+      projection: 'constructor',
+      _js_calls: [
+        { id: 1, method: 'addChoropleth', args: [], kwargs: { name: 'choro', data: fc, column: 'val', cmap: 'constructor', legend: true } },
+      ],
+    });
+    const renderer = new D3GeoRenderer(model, el);
+    await renderer.initialize();
+
+    const paths = el.querySelectorAll('g[data-layer="choro"] path');
+    expect(paths.length).toBe(3);
+    expect(paths[0].getAttribute('fill')).toBe('#cbd5e1');
+    expect(paths[1].getAttribute('fill')).toBe('#cbd5e1');
+    expect(paths[2].getAttribute('fill')).not.toBe('#cbd5e1');
+    expect(el.querySelectorAll('.anymap-d3geo-legend').length).toBe(1);
+
+    model.set('_js_calls', [{ id: 2, method: 'removeLayer', args: ['choro'], kwargs: {} }]);
+    expect(el.querySelectorAll('.anymap-d3geo-legend').length).toBe(0);
+
+    renderer.destroy();
+  });
 });

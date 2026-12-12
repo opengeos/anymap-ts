@@ -140,12 +140,24 @@ export function rewindFeatureCollectionForD3(fc: FeatureCollection): FeatureColl
   };
 }
 
+function toFiniteNumber(value: unknown): number {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return NaN;
+  }
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
 export function createD3Projection(name: string): GeoProjection {
   const key = String(name || 'naturalEarth1')
     .trim()
     .toLowerCase()
     .replace(/[\s_-]+/g, '');
-  const factory = PROJECTION_FACTORIES[key] || geoNaturalEarth1;
+  const factory = getOwn(PROJECTION_FACTORIES, key) ?? geoNaturalEarth1;
   return factory();
 }
 
@@ -199,9 +211,14 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private sphereStroke = '#94a3b8';
   private fitFeatureCollection: FeatureCollection | null = null;
   private isDragging = false;
+  private hasCapturedPointer = false;
+  private dragPointerId: number | null = null;
   private dragStart: [number, number] = [0, 0];
   private dragBasePan: [number, number] = [0, 0];
   private dragBaseRot: [number, number, number] = [0, 0, 0];
+  private rafId: number | null = null;
+  private svgSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastHoveredFeature: Feature | null = null;
   private isDestroyed = false;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
@@ -254,12 +271,43 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => {
-        if (!this.isDestroyed) this.redraw();
+        if (!this.isDestroyed) this.scheduleInteractiveRedraw();
       });
       this.resizeObserver.observe(this.mapContainer);
     }
 
     return svg;
+  }
+
+  private scheduleInteractiveRedraw(): void {
+    if (this.isDestroyed) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (this.rafId === null) {
+        this.rafId = requestAnimationFrame(() => {
+          this.rafId = null;
+          this.redraw(false);
+        });
+      }
+    } else {
+      this.redraw(false);
+    }
+    this.scheduleSvgSync();
+  }
+
+  private scheduleSvgSync(): void {
+    if (this.svgSyncTimer !== null) {
+      clearTimeout(this.svgSyncTimer);
+    }
+    this.svgSyncTimer = setTimeout(() => {
+      this.svgSyncTimer = null;
+      this.syncSvgToModel();
+    }, 250);
+  }
+
+  private syncSvgToModel(): void {
+    if (!this.map || this.isDestroyed) return;
+    this.model.set('_last_svg', this.map.outerHTML);
+    this.model.save_changes();
   }
 
   private isGlobeProjection(): boolean {
@@ -273,22 +321,28 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
     svg.addEventListener('pointerdown', (e) => {
       this.isDragging = true;
+      this.hasCapturedPointer = false;
+      this.dragPointerId = e.pointerId;
       this.dragStart = [e.clientX, e.clientY];
       this.dragBasePan = [...this.panOffset] as [number, number];
       this.dragBaseRot = [...this.rotation] as [number, number, number];
-      if (typeof svg.setPointerCapture === 'function') {
-        try {
-          svg.setPointerCapture(e.pointerId);
-        } catch {
-          // jsdom may not implement pointer capture
-        }
-      }
     });
 
     svg.addEventListener('pointermove', (e) => {
       if (!this.isDragging) return;
       const dx = e.clientX - this.dragStart[0];
       const dy = e.clientY - this.dragStart[1];
+      if (!this.hasCapturedPointer) {
+        if (Math.hypot(dx, dy) < 4) return;
+        this.hasCapturedPointer = true;
+        if (typeof svg.setPointerCapture === 'function' && this.dragPointerId !== null) {
+          try {
+            svg.setPointerCapture(this.dragPointerId);
+          } catch {
+            // jsdom may not implement pointer capture
+          }
+        }
+      }
       if (this.isGlobeProjection()) {
         this.rotation = [
           this.dragBaseRot[0] + dx * 0.4,
@@ -298,11 +352,17 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       } else {
         this.panOffset = [this.dragBasePan[0] + dx, this.dragBasePan[1] + dy];
       }
-      this.redraw();
+      this.scheduleInteractiveRedraw();
     });
 
     const stopDrag = (): void => {
+      const wasDragging = this.hasCapturedPointer;
       this.isDragging = false;
+      this.hasCapturedPointer = false;
+      this.dragPointerId = null;
+      if (wasDragging) {
+        this.syncSvgToModel();
+      }
     };
     svg.addEventListener('pointerup', stopDrag);
     svg.addEventListener('pointercancel', stopDrag);
@@ -313,7 +373,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
         this.zoomScale = Math.max(0.5, Math.min(20, this.zoomScale * factor));
-        this.redraw();
+        this.scheduleInteractiveRedraw();
       },
       { passive: false },
     );
@@ -351,7 +411,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   }
 
   private colorForValue(val: unknown, colors: string[], minVal: number, maxVal: number): string {
-    const num = Number(val);
+    const num = toFiniteNumber(val);
     if (!Number.isFinite(num) || colors.length === 0) return '#cbd5e1';
     const span = Math.max(1e-9, maxVal - minVal);
     const t = Math.max(0, Math.min(1, (num - minVal) / span));
@@ -385,7 +445,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     return lines.join('\n');
   }
 
-  public redraw(): void {
+  public redraw(syncSvg = true): void {
     if (!this.map || !this.mapContainer || this.isDestroyed) return;
     const rect = this.mapContainer.getBoundingClientRect();
     const width = Math.max(320, Math.round(rect.width || 800));
@@ -450,7 +510,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
         for (const feat of layer.fc.features) {
           const centroid = pathGen.centroid(feat);
           if (!centroid || !Number.isFinite(centroid[0]) || !Number.isFinite(centroid[1])) continue;
-          const raw = layer.column ? Number(feat.properties?.[layer.column]) : 1;
+          const raw = layer.column ? toFiniteNumber(feat.properties?.[layer.column]) : 1;
           const t = Number.isFinite(raw) ? Math.max(0, Math.min(1, (raw - minV) / span)) : 0.3;
           const r = minR + Math.sqrt(t) * (maxR - minR);
           const circle = document.createElementNS(SVG_NS, 'circle');
@@ -516,9 +576,10 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       svg.appendChild(mg);
     }
 
-    // Persist rendered SVG markup for Python `to_svg()` export
-    this.model.set('_last_svg', svg.outerHTML);
-    this.model.save_changes();
+    // Persist rendered SVG markup for Python `to_svg()` export when not in an interactive frame
+    if (syncSvg) {
+      this.syncSvgToModel();
+    }
   }
 
   private attachFeatureHandlers(
@@ -528,14 +589,25 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   ): void {
     const tipText = this.formatFeatureTooltip(feat, layer.tooltipFields);
     if (tipText) {
+      el.addEventListener('mouseenter', () => {
+        if (this.lastHoveredFeature !== feat) {
+          this.lastHoveredFeature = feat;
+          this.setHoveredFeature({
+            layer: layer.id,
+            properties: feat.properties || {},
+          });
+        }
+      });
       el.addEventListener('mousemove', (e) => {
         this.showTooltip(e as MouseEvent, tipText);
-        this.model.set('hovered_feature', {
-          layer: layer.id,
-          properties: feat.properties || {},
-        });
       });
-      el.addEventListener('mouseleave', () => this.hideTooltip());
+      el.addEventListener('mouseleave', () => {
+        this.hideTooltip();
+        if (this.lastHoveredFeature === feat) {
+          this.lastHoveredFeature = null;
+          this.setHoveredFeature(null);
+        }
+      });
     }
     el.addEventListener('click', () => {
       this.model.set('clicked', {
@@ -757,14 +829,15 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const id = String(kwargs.name || kwargs.id || `choropleth-${Date.now()}`);
     const column = String(kwargs.column || '');
     const cmapKey = String(kwargs.cmap || 'viridis').toLowerCase();
+    const ramp = getOwn(COLOR_RAMPS, cmapKey);
     const colors = Array.isArray(kwargs.colors)
       ? (kwargs.colors as string[])
-      : COLOR_RAMPS[cmapKey] || COLOR_RAMPS.viridis;
+      : ramp ?? COLOR_RAMPS.viridis;
 
     let minVal = Infinity;
     let maxVal = -Infinity;
     for (const f of fc.features) {
-      const v = Number(f.properties?.[column]);
+      const v = toFiniteNumber(f.properties?.[column]);
       if (Number.isFinite(v)) {
         if (v < minVal) minVal = v;
         if (v > maxVal) maxVal = v;
@@ -818,7 +891,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     let minVal = Infinity;
     let maxVal = -Infinity;
     for (const f of fc.features) {
-      const v = Number(f.properties?.[column]);
+      const v = toFiniteNumber(f.properties?.[column]);
       if (Number.isFinite(v)) {
         if (v < minVal) minVal = v;
         if (v > maxVal) maxVal = v;
@@ -892,6 +965,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     this.layers.delete(id);
+    this.handleRemoveLegend([], { id: `choropleth-${id}` });
     this.refreshLayerControl();
     this.redraw();
   }
@@ -902,7 +976,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const pos = String(kwargs.position || 'top-right');
     const el = document.createElement('div');
     el.className = 'anymap-d3geo-layer-control';
-    el.style.cssText = POSITION_STYLES[pos] || POSITION_STYLES['top-right'];
+    el.style.cssText = getOwn(POSITION_STYLES, pos) ?? POSITION_STYLES['top-right'];
     this.mapContainer.appendChild(el);
     this.layerControlEl = el;
     this.refreshLayerControl();
@@ -943,7 +1017,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
     const el = document.createElement('div');
     el.className = 'anymap-legend anymap-d3geo-legend';
-    el.style.cssText = POSITION_STYLES[pos] || POSITION_STYLES['bottom-right'];
+    el.style.cssText = getOwn(POSITION_STYLES, pos) ?? POSITION_STYLES['bottom-right'];
 
     const titleEl = document.createElement('div');
     titleEl.className = 'anymap-d3geo-panel-title';
@@ -978,6 +1052,15 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   destroy(): void {
     this.isDestroyed = true;
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.svgSyncTimer !== null) {
+      clearTimeout(this.svgSyncTimer);
+      this.svgSyncTimer = null;
+    }
+    this.lastHoveredFeature = null;
     this.removeModelListeners();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;

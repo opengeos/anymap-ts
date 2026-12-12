@@ -41,6 +41,25 @@ D3GEO_PROJECTIONS: tuple[str, ...] = (
 )
 
 
+_PROJECTION_LOOKUP: dict[str, str] = {
+    p.lower().replace(" ", "").replace("_", "").replace("-", ""): p
+    for p in D3GEO_PROJECTIONS
+}
+
+
+def _validate_projection(projection: str) -> str:
+    """Validate and normalize a D3-Geo projection name against ``D3GEO_PROJECTIONS``."""
+    raw = str(projection or "").strip()
+    key = raw.lower().replace(" ", "").replace("_", "").replace("-", "")
+    canonical = _PROJECTION_LOOKUP.get(key)
+    if canonical is None:
+        raise ValueError(
+            f"Unknown D3-Geo projection {projection!r}; "
+            f"expected one of {', '.join(D3GEO_PROJECTIONS)}"
+        )
+    return canonical
+
+
 class D3GeoMap(MapWidget):
     """Pure-SVG multi-projection cartographic widget powered by ``d3-geo``.
 
@@ -86,6 +105,7 @@ class D3GeoMap(MapWidget):
         ocean_color: str = "#dbeafe",
         **kwargs: Any,
     ) -> None:
+        canonical_proj = _validate_projection(projection)
         rot = (
             [
                 float(rotate[0]),
@@ -100,8 +120,8 @@ class D3GeoMap(MapWidget):
             zoom=float(zoom),
             width=width,
             height=height,
-            style=str(projection),
-            projection=str(projection),
+            style=canonical_proj,
+            projection=canonical_proj,
             rotate=rot,
             graticule=bool(graticule),
             sphere=bool(sphere),
@@ -120,8 +140,9 @@ class D3GeoMap(MapWidget):
         rotate: tuple[float, float, float] | list[float] | None = None,
     ) -> None:
         """Switch projection (e.g. ``"equalEarth"``, ``"robinson"``, ``"albersUsa"``, ``"orthographic"``)."""
-        self.projection = str(projection)
-        self.style = str(projection)
+        canonical = _validate_projection(projection)
+        self.projection = canonical
+        self.style = canonical
         kwargs: dict[str, Any] = {}
         if rotate is not None:
             rot = [
@@ -131,7 +152,7 @@ class D3GeoMap(MapWidget):
             ]
             self.rotate = rot
             kwargs["rotate"] = rot
-        self.call_js_method("setProjection", str(projection), **kwargs)
+        self.call_js_method("setProjection", canonical, **kwargs)
 
     def set_rotate(self, lon: float, lat: float = 0.0, roll: float = 0.0) -> None:
         """Set projection 3-axis Euler rotation ``[lambda, phi, gamma]`` in degrees."""
@@ -292,6 +313,14 @@ class D3GeoMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "choropleth", "visible": True},
         }
+        if legend:
+            self._controls = {
+                **self._controls,
+                f"legend-choropleth-{layer_id}": {
+                    "type": "legend",
+                    "position": legend_position,
+                },
+            }
         return layer_id
 
     def add_bubbles(
@@ -376,12 +405,17 @@ class D3GeoMap(MapWidget):
         self.call_js_method("setOpacity", layer_id, max(0.0, min(1.0, float(opacity))))
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer by ID."""
+        """Remove a layer by ID (and any associated choropleth legend)."""
         self.call_js_method("removeLayer", layer_id)
         if layer_id in self._layers:
             updated = dict(self._layers)
             del updated[layer_id]
             self._layers = updated
+        legend_key = f"legend-choropleth-{layer_id}"
+        if legend_key in self._controls:
+            updated_controls = dict(self._controls)
+            del updated_controls[legend_key]
+            self._controls = updated_controls
 
     def add_layer_control(self, position: str = "top-right") -> None:
         """Add a floating layer visibility toggle control."""
