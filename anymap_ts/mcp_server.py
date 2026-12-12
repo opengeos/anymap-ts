@@ -211,7 +211,7 @@ class MapMcpServer:
         return str(self._resolve_workspace_path(cleaned))
 
     def _sanitize_data_param(self, raw_data: Any) -> Any:
-        """Confine local file paths passed as ``data`` strictly inside ``self.workspace_dir``."""
+        """Confine local file paths and validate URLs inside ``data`` (str, dict, or list)."""
         if isinstance(raw_data, str):
             cleaned = raw_data.strip()
             lower = cleaned.lower()
@@ -223,6 +223,24 @@ class MapMcpServer:
                 return _validate_remote_url(cleaned)
             if not lower.startswith(("{", "[")):
                 return str(self._resolve_workspace_path(cleaned))
+            return raw_data
+        if isinstance(raw_data, list):
+            return [self._sanitize_data_param(item) for item in raw_data]
+        if isinstance(raw_data, dict):
+            url_keys = {"url", "tile_url", "project_url", "app_url", "pmtiles_url"}
+            path_keys = {"data", "file", "filepath", "path", "project"}
+            out: dict[str, Any] = {}
+            for k, v in raw_data.items():
+                kl = str(k).lower()
+                if kl in url_keys and isinstance(v, str) and v.strip():
+                    out[k] = self._sanitize_url_param(v)
+                elif kl in path_keys and isinstance(v, (str, dict, list)):
+                    out[k] = self._sanitize_data_param(v)
+                elif isinstance(v, (dict, list)):
+                    out[k] = self._sanitize_data_param(v)
+                else:
+                    out[k] = v
+            return out
         return raw_data
 
     def _sanitize_project_spec(self, spec: Any) -> dict[str, Any]:
@@ -247,19 +265,22 @@ class MapMcpServer:
                             self._sanitize_url_param(t) if isinstance(t, str) else t
                             for t in v
                         ]
-                    elif kl in path_keys and isinstance(v, str) and v.strip():
+                    elif kl in path_keys and isinstance(v, (str, dict, list)):
                         out[k] = self._sanitize_data_param(v)
                     else:
                         out[k] = _walk(v)
                 return out
             if isinstance(obj, str):
-                low = obj.strip().lower()
+                cleaned = obj.strip()
+                low = cleaned.lower()
                 if low.startswith("file:"):
                     raise ValueError(
                         "file:// URLs are not allowed in MCP project specs"
                     )
                 if low.startswith(("javascript:", "vbscript:")):
                     raise ValueError("Script URLs are not allowed in MCP project specs")
+                if low.startswith(("http://", "https://")):
+                    return _validate_remote_url(cleaned)
             return obj
 
         sanitized = _walk(spec)
@@ -1159,7 +1180,17 @@ class MapMcpServer:
             return {"layer_id": res}
         if layer_kind == "pmtiles":
             url = str(p.pop("url"))
-            res = widget.add_pmtiles(url, **p)
+            add_pm = getattr(widget, "add_pmtiles_layer", None) or getattr(
+                widget, "add_pmtiles", None
+            )
+            if add_pm is None:
+                raise ValueError(
+                    f"Backend {type(widget).__name__} does not support PMTiles layers."
+                )
+            pm_sig = inspect.signature(add_pm).parameters
+            if "layer_id" in pm_sig and "name" not in pm_sig and "name" in p:
+                p.setdefault("layer_id", p.pop("name"))
+            res = add_pm(url, **p)
             return {"layer_id": res}
         if layer_kind == "arcs":
             data = p.pop("data")
@@ -1354,11 +1385,13 @@ class MapMcpServer:
             out_path = self._resolve_workspace_path(str(args["output_path"]))
             out_path.parent.mkdir(parents=True, exist_ok=True)
             spec = widget.to_dict()
-            out_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+            serialized = json.dumps(spec, indent=2)
+            out_path.write_text(serialized, encoding="utf-8")
             return {
                 "map_id": map_id,
                 "output_path": str(out_path),
                 "bytes": out_path.stat().st_size,
+                "credentials_redacted": "REDACTED" in serialized,
             }
 
         if name == "export_map_html":
@@ -1429,12 +1462,15 @@ class MapMcpServer:
                     "output_path": str(out_path),
                     "bytes": out_path.stat().st_size,
                 }
-            # Ensure Playwright encodes the requested raster format even when
-            # output_path omits or uses an unusual file extension.
+            # Reject mismatched image file extensions so file suffix matches encoded bytes
+            allowed_suffixes = {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
+            if out_path.suffix and out_path.suffix.lower() not in allowed_suffixes:
+                raise ValueError(
+                    f"Output path extension {out_path.suffix!r} does not match "
+                    f"requested format {fmt!r} (expected {sorted(allowed_suffixes)})."
+                )
             desired_suffix = ".jpg" if fmt == "jpeg" else ".png"
-            if out_path.suffix.lower() not in (
-                {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
-            ):
+            if not out_path.suffix:
                 with tempfile.TemporaryDirectory(prefix="anymap_mcp_img_") as tmpdir:
                     tmp_img = Path(tmpdir) / f"render{desired_suffix}"
                     widget.to_image(

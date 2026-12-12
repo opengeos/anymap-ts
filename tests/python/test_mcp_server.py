@@ -697,3 +697,71 @@ def test_mcp_backend_adapters_redaction_geolibre_roundtrip_and_svg_guard(
     # 12. Unknown tool name without map_id reports Unknown MCP tool
     with pytest.raises(ValueError, match="Unknown MCP tool"):
         server.call_tool("does_not_exist", {})
+
+    # 13. Dict-form data URLs and positional project spec args are sanitized
+    with pytest.raises(ValueError, match="file:// URLs are not allowed"):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "ml",
+                "layer_kind": "vector",
+                "params": {"data": {"type": "url", "url": "file:///etc/passwd"}},
+            },
+        )
+    with pytest.raises(ValueError, match="non-public network"):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "ml",
+                "layer_kind": "vector",
+                "params": {
+                    "data": {"type": "url", "url": "http://169.254.169.254/latest/"}
+                },
+            },
+        )
+    pos_spec = {
+        "schema_version": "1.0",
+        "backend": "openlayers",
+        "js_calls": [
+            {
+                "id": 1,
+                "method": "addGeoJSONFromURL",
+                "args": ["http://127.0.0.1:8080/internal.geojson"],
+                "kwargs": {},
+            }
+        ],
+    }
+    pos_proj = tmp_path / "pos_ssrf.anymap.json"
+    pos_proj.write_text(json.dumps(pos_spec), encoding="utf-8")
+    with pytest.raises(ValueError, match="loopback or internal"):
+        server.call_tool(
+            "load_project", {"map_id": "pos-bad", "input_path": "pos_ssrf.anymap.json"}
+        )
+
+    # 14. PMTiles layer works on MapLibreMap (add_pmtiles_layer)
+    pm_res = server.call_tool(
+        "add_layer",
+        {
+            "map_id": "ml",
+            "layer_kind": "pmtiles",
+            "params": {
+                "url": "https://example.com/tiles.pmtiles",
+                "source_layer": "roads",
+                "name": "roads-pm",
+            },
+        },
+    )
+    assert pm_res["ok"] is True
+
+    # 15. Mismatched image extension rejected clearly
+    with pytest.raises(ValueError, match="does not match requested format"):
+        server.call_tool(
+            "export_map_image",
+            {"map_id": "ml", "output_path": "wrong.jpg", "format": "png"},
+        )
+
+    # 16. save_project reports credentials_redacted when secrets were scrubbed
+    saved_secret = server.call_tool(
+        "save_project", {"map_id": "ml", "output_path": "ml_redacted.anymap.json"}
+    )
+    assert saved_secret["credentials_redacted"] is True
