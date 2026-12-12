@@ -6,6 +6,8 @@
 import * as Cesium from 'cesium';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { buildLegendElement, type LegendEntry } from '../gl/legendHelpers';
+import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 
 /**
@@ -15,7 +17,10 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private viewer: Cesium.Viewer | null = null;
   private imageryLayers: Map<string, Cesium.ImageryLayer> = new Map();
   private tilesets: Map<string, Cesium.Cesium3DTileset> = new Map();
-  private dataSources: Map<string, Cesium.GeoJsonDataSource> = new Map();
+  private dataSources: Map<string, Cesium.DataSource> = new Map();
+  private entities: Map<string, Cesium.Entity> = new Map();
+  private legends: Map<string, HTMLDivElement> = new Map();
+  private layerControlEl: HTMLDivElement | null = null;
   private fallbackIdCounter: number = 0;
   private asyncOpSeq: number = 0;
   private pendingAsyncOps: Map<string, number> = new Map();
@@ -77,6 +82,25 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     // Layer management
     this.registerMethod('setVisibility', this.handleSetVisibility.bind(this));
     this.registerMethod('setOpacity', this.handleSetOpacity.bind(this));
+
+    // Extended 3D GIS, CZML/KML, glTF, entities, terrain, clock, clipping, UI
+    this.registerMethod('addCZML', (args, kwargs) => {
+      void this.handleAddCZML(args, kwargs);
+    });
+    this.registerMethod('addKML', (args, kwargs) => {
+      void this.handleAddKML(args, kwargs);
+    });
+    this.registerMethod('addGltfModel', this.handleAddGltfModel.bind(this));
+    this.registerMethod('addEntity', this.handleAddEntity.bind(this));
+    this.registerMethod('removeEntity', this.handleRemoveEntity.bind(this));
+    this.registerMethod('setTerrainExaggeration', this.handleSetTerrainExaggeration.bind(this));
+    this.registerMethod('setClock', this.handleSetClock.bind(this));
+    this.registerMethod('addClippingPlanes', this.handleAddClippingPlanes.bind(this));
+    this.registerMethod('removeClippingPlanes', this.handleRemoveClippingPlanes.bind(this));
+    this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', this.handleRemoveLayerControl.bind(this));
+    this.registerMethod('addLegend', this.handleAddLegend.bind(this));
+    this.registerMethod('removeLegend', this.handleRemoveLegend.bind(this));
   }
 
   /**
@@ -542,6 +566,322 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   }
 
   // -------------------------------------------------------------------------
+  // Extended 3D GIS Handlers (CZML, KML, glTF, Entities, Terrain, Clock, UI)
+  // -------------------------------------------------------------------------
+
+  private async handleAddCZML(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
+    if (!this.viewer) return;
+    const source = kwargs.source as string | Record<string, unknown>[];
+    const name = (kwargs.name as string) || `czml-${++this.fallbackIdCounter}`;
+    const opKey = `datasource:${name}`;
+    const token = this.beginAsyncOp(opKey);
+    try {
+      const ds = await Cesium.CzmlDataSource.load(source);
+      if (!this.isAsyncOpActive(opKey, token) || !this.viewer) return;
+      await this.viewer.dataSources.add(ds);
+      this.dataSources.set(name, ds);
+      if (kwargs.flyTo) {
+        await this.viewer.zoomTo(ds);
+      }
+      this.refreshLayerControl();
+    } catch (err) {
+      console.error('Failed to load CZML:', err);
+    }
+  }
+
+  private async handleAddKML(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
+    if (!this.viewer) return;
+    const source = kwargs.source as string;
+    const name = (kwargs.name as string) || `kml-${++this.fallbackIdCounter}`;
+    const opKey = `datasource:${name}`;
+    const token = this.beginAsyncOp(opKey);
+    try {
+      const ds = await Cesium.KmlDataSource.load(source, {
+        camera: this.viewer.scene.camera,
+        canvas: this.viewer.scene.canvas,
+        clampToGround: kwargs.clampToGround !== false,
+      });
+      if (!this.isAsyncOpActive(opKey, token) || !this.viewer) return;
+      await this.viewer.dataSources.add(ds);
+      this.dataSources.set(name, ds);
+      if (kwargs.flyTo) {
+        await this.viewer.zoomTo(ds);
+      }
+      this.refreshLayerControl();
+    } catch (err) {
+      console.error('Failed to load KML:', err);
+    }
+  }
+
+  private handleAddGltfModel(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const url = kwargs.url as string;
+    const lng = Number(kwargs.lng ?? 0);
+    const lat = Number(kwargs.lat ?? 0);
+    const height = Number(kwargs.height ?? 0);
+    const scale = Number(kwargs.scale ?? 1.0);
+    const heading = Cesium.Math.toRadians(Number(kwargs.heading ?? 0));
+    const pitch = Cesium.Math.toRadians(Number(kwargs.pitch ?? 0));
+    const roll = Cesium.Math.toRadians(Number(kwargs.roll ?? 0));
+    const minimumPixelSize = Number(kwargs.minimumPixelSize ?? 64);
+    const name = (kwargs.name as string) || `gltf-${++this.fallbackIdCounter}`;
+
+    const position = Cesium.Cartesian3.fromDegrees(lng, lat, height);
+    const hpr = new Cesium.HeadingPitchRoll(heading, pitch, roll);
+    const orientation = Cesium.Transforms.headingPitchRollQuaternion(position, hpr);
+
+    const entity = this.viewer.entities.add({
+      id: name,
+      name,
+      position,
+      orientation,
+      model: {
+        uri: url,
+        scale,
+        minimumPixelSize,
+      },
+    });
+    this.entities.set(name, entity);
+    if (kwargs.flyTo) {
+      void this.viewer.zoomTo(entity);
+    }
+    this.refreshLayerControl();
+  }
+
+  private handleAddEntity(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const id = (kwargs.id as string) || `entity-${++this.fallbackIdCounter}`;
+    const entityType = String(kwargs.entityType || 'point').toLowerCase();
+    const lng = Number(kwargs.lng ?? 0);
+    const lat = Number(kwargs.lat ?? 0);
+    const height = Number(kwargs.height ?? 0);
+    const color = Cesium.Color.fromCssColorString(String(kwargs.color || '#3388ff'));
+    const position = Cesium.Cartesian3.fromDegrees(lng, lat, height);
+
+    const opts: Cesium.Entity.ConstructorOptions = {
+      id,
+      name: (kwargs.label as string) || id,
+      position,
+    };
+
+    if (entityType === 'box') {
+      const dims = (kwargs.dimensions as number[] | undefined) || [100, 100, 100];
+      opts.box = {
+        dimensions: new Cesium.Cartesian3(dims[0] ?? 100, dims[1] ?? 100, dims[2] ?? 100),
+        material: color,
+      };
+    } else if (entityType === 'cylinder') {
+      opts.cylinder = {
+        length: Number(kwargs.length ?? 200),
+        topRadius: Number(kwargs.topRadius ?? 50),
+        bottomRadius: Number(kwargs.bottomRadius ?? 50),
+        material: color,
+      };
+    } else if (entityType === 'ellipsoid') {
+      const radii = (kwargs.radii as number[] | undefined) || [100, 100, 100];
+      opts.ellipsoid = {
+        radii: new Cesium.Cartesian3(radii[0] ?? 100, radii[1] ?? 100, radii[2] ?? 100),
+        material: color,
+      };
+    } else {
+      opts.point = {
+        pixelSize: Number(kwargs.pixelSize ?? 10),
+        color,
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 2,
+      };
+    }
+
+    if (kwargs.label) {
+      opts.label = {
+        text: String(kwargs.label),
+        font: '13px sans-serif',
+        pixelOffset: new Cesium.Cartesian2(0, -18),
+      };
+    }
+
+    const entity = this.viewer.entities.add(opts);
+    this.entities.set(id, entity);
+    this.refreshLayerControl();
+  }
+
+  private handleRemoveEntity(args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const [name] = args as [string];
+    const ent = this.entities.get(name);
+    if (ent) {
+      this.viewer.entities.remove(ent);
+      this.entities.delete(name);
+      this.refreshLayerControl();
+    }
+  }
+
+  private handleSetTerrainExaggeration(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const scene = this.viewer.scene as unknown as Record<string, number>;
+    scene.verticalExaggeration = Number(kwargs.exaggeration ?? 1.0);
+    scene.verticalExaggerationRelativeHeight = Number(kwargs.relativeHeight ?? 0.0);
+  }
+
+  private handleSetClock(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const clock = this.viewer.clock;
+    if (kwargs.startTime) {
+      clock.startTime = Cesium.JulianDate.fromIso8601(String(kwargs.startTime));
+    }
+    if (kwargs.stopTime) {
+      clock.stopTime = Cesium.JulianDate.fromIso8601(String(kwargs.stopTime));
+    }
+    if (kwargs.currentTime) {
+      clock.currentTime = Cesium.JulianDate.fromIso8601(String(kwargs.currentTime));
+    }
+    if (typeof kwargs.multiplier === 'number') {
+      clock.multiplier = kwargs.multiplier;
+    }
+    if (typeof kwargs.shouldAnimate === 'boolean') {
+      clock.shouldAnimate = kwargs.shouldAnimate;
+    }
+  }
+
+  private handleAddClippingPlanes(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const target = String(kwargs.target || 'globe');
+    const rawPlanes = (kwargs.planes as Array<{ normal: number[]; distance: number }>) || [];
+    const planes = rawPlanes.map(
+      (p) =>
+        new Cesium.ClippingPlane(
+          new Cesium.Cartesian3(p.normal[0] ?? 0, p.normal[1] ?? 0, p.normal[2] ?? -1),
+          Number(p.distance ?? 0),
+        ),
+    );
+    const collection = new Cesium.ClippingPlaneCollection({
+      planes,
+      edgeColor: Cesium.Color.fromCssColorString(String(kwargs.edgeColor || '#ffffff')),
+      edgeWidth: Number(kwargs.edgeWidth ?? 1.0),
+    });
+
+    if (target === 'globe') {
+      this.viewer.scene.globe.clippingPlanes = collection;
+    } else {
+      const tileset = this.tilesets.get(target);
+      if (tileset) {
+        tileset.clippingPlanes = collection;
+      }
+    }
+  }
+
+  private handleRemoveClippingPlanes(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.viewer) return;
+    const target = String(kwargs.target || 'globe');
+    if (target === 'globe') {
+      this.viewer.scene.globe.clippingPlanes?.removeAll();
+    } else {
+      const tileset = this.tilesets.get(target);
+      tileset?.clippingPlanes?.removeAll();
+    }
+  }
+
+  private positionOverlay(el: HTMLElement, position: string): void {
+    el.style.position = 'absolute';
+    el.style.zIndex = '1000';
+    if (position.includes('top')) el.style.top = '10px';
+    else el.style.bottom = '14px';
+    if (position.includes('left')) el.style.left = '10px';
+    else el.style.right = '10px';
+  }
+
+  private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveLayerControl([], {});
+    const position = String(kwargs.position || 'top-right');
+    const panel = document.createElement('div');
+    panel.className = 'anymap-cesium-layer-control';
+    panel.style.cssText =
+      'background:rgba(15,23,42,0.88);color:#f8fafc;padding:10px 12px;border-radius:6px;' +
+      'font-size:12px;font-family:system-ui,sans-serif;min-width:170px;max-height:280px;' +
+      'overflow-y:auto;box-shadow:0 2px 8px rgba(0,0,0,0.35);';
+    this.positionOverlay(panel, position);
+    this.mapContainer.appendChild(panel);
+    this.layerControlEl = panel;
+    this.refreshLayerControl();
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControlEl) return;
+    const panel = this.layerControlEl;
+    panel.innerHTML = '';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-weight:700;margin-bottom:6px;';
+    title.textContent = 'Layers';
+    panel.appendChild(title);
+
+    const addRow = (label: string, checked: boolean, onToggle: (v: boolean) => void) => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin:3px 0;cursor:pointer;';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = checked;
+      cb.addEventListener('change', () => onToggle(cb.checked));
+      const span = document.createElement('span');
+      span.innerHTML = escapeHtml(label);
+      row.appendChild(cb);
+      row.appendChild(span);
+      panel.appendChild(row);
+    };
+
+    this.imageryLayers.forEach((layer, id) =>
+      addRow(id, layer.show, (v) => {
+        layer.show = v;
+      }),
+    );
+    this.tilesets.forEach((ts, id) =>
+      addRow(id, ts.show, (v) => {
+        ts.show = v;
+      }),
+    );
+    this.dataSources.forEach((ds, id) =>
+      addRow(id, ds.show, (v) => {
+        ds.show = v;
+      }),
+    );
+    this.entities.forEach((ent, id) =>
+      addRow(id, ent.show, (v) => {
+        ent.show = v;
+      }),
+    );
+  }
+
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.layerControlEl) {
+      this.layerControlEl.remove();
+      this.layerControlEl = null;
+    }
+  }
+
+  private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    const id = String(kwargs.id || 'legend');
+    this.handleRemoveLegend([], { id });
+    const items = (kwargs.items as LegendEntry[]) || [];
+    const legendEl = buildLegendElement({
+      title: kwargs.title as string | undefined,
+      items,
+    });
+    this.positionOverlay(legendEl, String(kwargs.position || 'bottom-right'));
+    this.mapContainer.appendChild(legendEl);
+    this.legends.set(id, legendEl);
+  }
+
+  private handleRemoveLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(kwargs.id || 'legend');
+    const el = this.legends.get(id);
+    if (el) {
+      el.remove();
+      this.legends.delete(id);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Cleanup
   // -------------------------------------------------------------------------
 
@@ -558,6 +898,10 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       this.mapContainer.parentNode.removeChild(this.mapContainer);
       this.mapContainer = null;
     }
+    this.handleRemoveLayerControl([], {});
+    this.legends.forEach((el) => el.remove());
+    this.legends.clear();
+    this.entities.clear();
     this.imageryLayers.clear();
     this.tilesets.clear();
     this.dataSources.clear();

@@ -18,6 +18,27 @@ body.hide-table .show-data-table{display:none}</style>
 <script src="https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.js" crossorigin="anonymous" integrity="sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B"></script>
 </body></html>`;
 
+function buildRuntime(assetBaseUrl?: string): string {
+  const base = (assetBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!base) {
+    return runtime;
+  }
+  const safeBase = base.replace(/"/g, '&quot;');
+  return `<!doctype html><html><head>
+<style>body{margin:0;overflow:hidden;font:14px sans-serif}
+body.hide-table .show-data-table{display:none}</style>
+<link rel="stylesheet" href="${safeBase}/keplergl.min.css">
+</head><body><div id="app" role="status">Loading Kepler.gl…</div>
+<script src="${safeBase}/react.production.min.js"></script>
+<script src="${safeBase}/react-dom.production.min.js"></script>
+<script src="${safeBase}/redux.min.js"></script>
+<script src="${safeBase}/react-redux.min.js"></script>
+<script src="${safeBase}/react-is.production.min.js"></script>
+<script src="${safeBase}/styled-components.min.js"></script>
+<script src="${safeBase}/keplergl.min.js"></script>
+</body></html>`;
+}
+
 interface Config {
   mapState?: MapState;
   visState?: VisState;
@@ -273,6 +294,15 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
           model.set('zoom', zoom);
         }
         model.set('config', model.get('config')?.config ? local : config);
+        const vis = store.getState()?.keplerGl?.map?.visState;
+        if (vis) {
+          if (Array.isArray(vis.filters)) {
+            model.set('active_filters', vis.filters);
+          }
+          if (vis.clicked && vis.clicked.object) {
+            model.set('selected_features', [vis.clicked.object]);
+          }
+        }
         model.save_changes();
         describeView();
       } finally {
@@ -446,7 +476,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     ...(buffered && { reply_if_empty: true }),
   });
   frame.onload = mount;
-  frame.srcdoc = runtime;
+  frame.srcdoc = buildRuntime(model.get('asset_base_url') as string | undefined);
   el.append(description, frame);
   return () => {
     frame.onload = null;

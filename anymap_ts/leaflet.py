@@ -1157,6 +1157,128 @@ class LeafletMap(MapWidget):
         self.call_js_method("removeLegend", name)
 
     # -------------------------------------------------------------------------
+    # Clustering, Drawing, Measurement, Fullscreen, Locate, Minimap, Query
+    # -------------------------------------------------------------------------
+
+    def add_cluster_layer(
+        self,
+        data: Any,
+        name: str | None = None,
+        cluster_radius: int = 60,
+        max_zoom: int = 16,
+        color: str = "#3388ff",
+        fit_bounds: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Add a clustered point layer to the Leaflet map."""
+        layer_id = name or self._next_id("cluster")
+        geojson = to_geojson(data)
+        self.call_js_method(
+            "addClusterLayer",
+            name=layer_id,
+            data=geojson,
+            clusterRadius=cluster_radius,
+            maxZoom=max_zoom,
+            color=color,
+            fitBounds=fit_bounds,
+            **kwargs,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "cluster"},
+        }
+        return layer_id
+
+    def add_draw_control(
+        self,
+        position: str = "topleft",
+        modes: list[str] | None = None,
+    ) -> None:
+        """Add an interactive drawing toolbar (point, polyline, polygon) syncing to ``_draw_data``."""
+        mode_list = modes or ["point", "polyline", "polygon"]
+        self.call_js_method("addDrawControl", position=position, modes=mode_list)
+        self._controls = {
+            **self._controls,
+            "draw": {"position": position, "modes": mode_list},
+        }
+
+    def get_draw_data(self) -> dict[str, Any]:
+        """Return currently drawn GeoJSON FeatureCollection."""
+        if self._draw_data:
+            return dict(self._draw_data)
+        return {"type": "FeatureCollection", "features": []}
+
+    def clear_draw_data(self) -> None:
+        """Clear all drawn features from the Leaflet draw layer."""
+        self._draw_data = {"type": "FeatureCollection", "features": []}
+        self.call_js_method("clearDrawData")
+
+    def add_measure_control(
+        self,
+        position: str = "topleft",
+        unit: str = "metric",
+    ) -> None:
+        """Add an interactive distance measurement tool."""
+        self.call_js_method("addMeasureControl", position=position, unit=unit)
+        self._controls = {
+            **self._controls,
+            "measure": {"position": position, "unit": unit},
+        }
+
+    def add_fullscreen_control(self, position: str = "topleft") -> None:
+        """Add a browser Fullscreen toggle control."""
+        self.call_js_method("addFullscreenControl", position=position)
+        self._controls = {
+            **self._controls,
+            "fullscreen": {"position": position},
+        }
+
+    def add_locate_control(self, position: str = "topleft") -> None:
+        """Add a geolocation button to center the map on the user's location."""
+        self.call_js_method("addLocateControl", position=position)
+        self._controls = {
+            **self._controls,
+            "locate": {"position": position},
+        }
+
+    def add_minimap_control(
+        self,
+        position: str = "bottomright",
+        width: int = 150,
+        height: int = 150,
+        zoom_offset: int = -5,
+    ) -> None:
+        """Add a synchronized inset overview minimap control."""
+        self.call_js_method(
+            "addMinimapControl",
+            position=position,
+            width=width,
+            height=height,
+            zoomOffset=zoom_offset,
+        )
+        self._controls = {
+            **self._controls,
+            "minimap": {
+                "position": position,
+                "width": width,
+                "height": height,
+                "zoomOffset": zoom_offset,
+            },
+        }
+
+    def get_visible_features(
+        self,
+        layers: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Query GeoJSON features currently inside the map viewport."""
+        if layers is not None or not self._queried_features:
+            self._call_js_method_ephemeral("getVisibleFeatures", layers=layers)
+        if self._queried_features and "data" in self._queried_features:
+            result: dict[str, Any] = self._queried_features["data"]
+            return result
+        return None
+
+    # -------------------------------------------------------------------------
     # HTML Export
     # -------------------------------------------------------------------------
 

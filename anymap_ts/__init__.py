@@ -15,6 +15,7 @@ from anymap_ts.geolibre import GeoLibreMap
 from anymap_ts.handles import LayerHandle
 from anymap_ts.keplergl import KeplerGLMap
 from anymap_ts.leaflet import LeafletMap
+from anymap_ts.linked import GridMap, MapLink, link_maps
 from anymap_ts.mapbox import MapboxMap
 from anymap_ts.maplibre import MapLibreMap
 from anymap_ts.openlayers import OpenLayersMap
@@ -33,9 +34,12 @@ __all__ = [
     "__version__",
     "DEFAULT_CDN_BASE_URL",
     "BACKEND_CAPABILITIES",
+    "GridMap",
     "LayerHandle",
+    "MapLink",
     "MapProtocol",
     "MapWidget",
+    "link_maps",
     "set_cdn",
     "is_cdn_enabled",
     "get_cdn_base_url",

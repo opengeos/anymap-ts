@@ -53,6 +53,8 @@ class KeplerGLMap(MapWidget):
     datasets = traitlets.Dict({}).tag(sync=True)
     read_only = traitlets.Bool(False).tag(sync=True)
     show_data_table = traitlets.Bool(True).tag(sync=True)
+    active_filters: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
+    asset_base_url = traitlets.Unicode("").tag(sync=True)
 
     # Mapbox token for basemaps
     mapbox_token = traitlets.Unicode("").tag(sync=True)
@@ -67,6 +69,7 @@ class KeplerGLMap(MapWidget):
         read_only: bool = False,
         show_data_table: bool = True,
         mapbox_token: str | None = None,
+        asset_base_url: str = "",
         **kwargs,
     ):
         """Initialize a KeplerGL map.
@@ -97,6 +100,7 @@ class KeplerGLMap(MapWidget):
             read_only=read_only,
             show_data_table=show_data_table,
             mapbox_token=mapbox_token,
+            asset_base_url=asset_base_url,
             **kwargs,
         )
         self.datasets = {}
