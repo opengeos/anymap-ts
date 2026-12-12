@@ -28,6 +28,7 @@ from anymap_ts.geoarrow import (
     pack_geoarrow_polygons,
 )
 from anymap_ts.geolibre import GeoLibreMap
+from anymap_ts.globegl import GlobeGLMap
 from anymap_ts.googlemaps import GoogleMapsMap
 from anymap_ts.handles import LayerHandle
 from anymap_ts.keplergl import KeplerGLMap
@@ -132,4 +133,5 @@ __all__ = [
     "RustGISMap",
     "ArcGISMap",
     "D3GeoMap",
+    "GlobeGLMap",
 ]

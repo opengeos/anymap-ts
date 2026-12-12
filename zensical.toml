@@ -167,6 +167,9 @@ nav = [
     { "D3Geo" = [
       { "d3geo" = "d3geo/d3geo.md" },
     ] },
+    { "GlobeGL" = [
+      { "globegl" = "globegl/globegl.md" },
+    ] },
   ] },
   { "TypeScript" = [
     { "Overview" = "typescript/index.md" },
@@ -209,6 +212,7 @@ nav = [
       { "rustgis" = "rustgis.md" },
       { "arcgis" = "arcgis.md" },
       { "d3geo" = "d3geo.md" },
+      { "globegl" = "globegl.md" },
     ] },
     { "Data & Analytics" = [
       { "adapters" = "adapters.md" },
