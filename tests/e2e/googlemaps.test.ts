@@ -116,10 +116,15 @@ if live_key:
       await page.waitForTimeout(2000);
 
       const refererBlocked = consoleErrors.some((msg) => msg.includes('RefererNotAllowedMapError'));
-      if (!refererBlocked) {
-        await expect(page.locator('.gm-style')).toBeVisible({ timeout: 15000 });
-        await expect(page.locator('.gm-err-container')).toHaveCount(0);
+      if (refererBlocked) {
+        test.skip(
+          true,
+          `GOOGLE_MAPS_API_KEY rejected http://localhost:${port}/ (RefererNotAllowedMapError); set ANYMAP_GMAPS_PORT to an allowlisted port`,
+        );
       }
+
+      await expect(page.locator('.gm-style')).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('.gm-err-container')).toHaveCount(0);
 
       const shot = await page.screenshot();
       expect(shot.byteLength).toBeGreaterThan(5000);

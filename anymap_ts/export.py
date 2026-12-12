@@ -228,6 +228,25 @@ def _render_via_playwright_cli(
     return False, detail
 
 
+def _render_html_for_capture(
+    widget: MapWidget,
+    title: str,
+    use_cdn: bool | None,
+    cdn_url: str | None,
+) -> str:
+    """Render temporary HTML for headless image/PDF capture.
+
+    Backends such as ``GoogleMapsMap`` redact API keys from user-facing
+    ``to_html()`` files by default, so they can expose ``_to_html_for_capture``
+    to include their key only in the short-lived temporary file rendered by
+    Playwright.
+    """
+    capture_fn = getattr(widget, "_to_html_for_capture", None)
+    if callable(capture_fn):
+        return str(capture_fn(title=title, use_cdn=use_cdn, cdn_url=cdn_url) or "")
+    return str(widget.to_html(title=title, use_cdn=use_cdn, cdn_url=cdn_url) or "")
+
+
 def export_map_image(
     widget: MapWidget,
     filepath: str | Path,
@@ -248,9 +267,8 @@ def export_map_image(
     """Render a map widget to a high-DPI PNG/JPEG/WEBP image via headless Chromium."""
     out = Path(filepath)
     out.parent.mkdir(parents=True, exist_ok=True)
-    raw_html = (
-        widget.to_html(title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url)
-        or ""
+    raw_html = _render_html_for_capture(
+        widget, title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url
     )
     html_doc = build_cartographic_html(
         raw_html,
@@ -304,9 +322,8 @@ def export_map_pdf(
     """Render a map widget to a publication-ready PDF document."""
     out = Path(filepath)
     out.parent.mkdir(parents=True, exist_ok=True)
-    raw_html = (
-        widget.to_html(title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url)
-        or ""
+    raw_html = _render_html_for_capture(
+        widget, title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url
     )
     html_doc = build_cartographic_html(
         raw_html,

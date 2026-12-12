@@ -481,4 +481,55 @@ describe('GoogleMapsLoader & GoogleMapsRenderer', () => {
     expect(setMapCalledWith).toBeNull();
     expect(overlayPane.querySelector('canvas')).toBeNull();
   });
+
+  it('guards async heatmap import races against removeLayer and preserves pending state', async () => {
+    installMockGoogleMaps();
+    let resolveViz!: (v: Record<string, unknown>) => void;
+    const createdOverlays: Array<{ map: unknown; opts: Record<string, unknown> }> = [];
+    const gmaps = (globalThis as unknown as { google: { maps: Record<string, unknown> } }).google.maps;
+    delete gmaps.visualization;
+    gmaps.importLibrary = () =>
+      new Promise<Record<string, unknown>>((res) => {
+        resolveViz = res;
+      });
+
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const { model } = createMockModel({
+      _js_calls: [
+        { id: 1, method: 'addHeatmap', args: [], kwargs: { name: 'h1', data: [[-122.4, 37.78, 1]] } },
+        { id: 2, method: 'removeLayer', args: ['h1'], kwargs: {} },
+        { id: 3, method: 'addHeatmap', args: [], kwargs: { name: 'h2', data: [[-122.4, 37.78, 1]] } },
+        { id: 4, method: 'setVisibility', args: ['h2', false], kwargs: {} },
+      ],
+    });
+
+    const renderer = new GoogleMapsRenderer(model, el);
+    await renderer.initialize();
+
+    class MockHeatmap {
+      map: unknown;
+      opts: Record<string, unknown>;
+      constructor(opts: Record<string, unknown>) {
+        this.opts = opts;
+        this.map = opts.map;
+        createdOverlays.push(this);
+      }
+      setMap(m: unknown) {
+        this.map = m;
+      }
+      setOptions(o: Record<string, unknown>) {
+        Object.assign(this.opts, o);
+      }
+    }
+
+    resolveViz({ HeatmapLayer: MockHeatmap });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // h1 was cancelled before import resolved; only h2 was created and immediately hidden.
+    expect(createdOverlays.length).toBe(1);
+    expect(createdOverlays[0].map).toBeNull();
+
+    renderer.destroy();
+  });
 });

@@ -155,6 +155,58 @@ def test_googlemaps_capabilities_and_explore(monkeypatch):
     assert caps["vector_geojson"] is True
     assert caps["offline_bundle"] is False
 
-    m = explore(_sample_fc(), backend="googlemaps", basemap="roadmap")
+    m = explore(
+        _sample_fc(), backend="googlemaps", basemap="roadmap", opacity=0.0, popup=False
+    )
     assert isinstance(m, GoogleMapsMap)
-    assert any(c["method"] == "addGeoJSON" for c in m._js_calls)
+    geojson_calls = [c for c in m._js_calls if c["method"] == "addGeoJSON"]
+    assert geojson_calls
+    assert geojson_calls[-1]["kwargs"]["style"]["fillOpacity"] == 0.0
+    assert geojson_calls[-1]["kwargs"]["popupProperties"] is False
+
+
+def test_googlemaps_project_roundtrip_and_marker_counter(monkeypatch):
+    from anymap_ts.base import MapWidget
+    from anymap_ts.export import _render_html_for_capture
+
+    monkeypatch.delenv("GOOGLE_MAPS_API_KEY", raising=False)
+    m = GoogleMapsMap(
+        center=[-122.4194, 37.7749],
+        zoom=13,
+        map_type="satellite",
+        tilt=45,
+        heading=90,
+        map_id="DEMO_MAP_ID",
+        traffic=True,
+        transit=True,
+        bicycling=False,
+        api_key="AIzaRoundTripSecret",
+    )
+    m0 = m.add_marker(-122.4194, 37.7749, popup="First")
+    assert m0 == "marker-0"
+
+    # Capture helper keeps key for short-lived Playwright PNG/PDF capture
+    capture_html = _render_html_for_capture(
+        m, title="Export", use_cdn=False, cdn_url=None
+    )
+    assert "AIzaRoundTripSecret" in capture_html
+
+    spec = m.to_dict()
+    assert spec["backend"] == "googlemaps"
+    assert "AIzaRoundTripSecret" not in str(spec)
+
+    # Restore via base MapWidget.from_dict() AND verify Google settings + marker ID counter
+    restored = MapWidget.from_dict(spec)
+    assert isinstance(restored, GoogleMapsMap)
+    assert restored.map_type == "satellite"
+    assert restored.style == "satellite"
+    assert restored.tilt == 45.0
+    assert restored.heading == 90.0
+    assert restored.map_id == "DEMO_MAP_ID"
+    assert restored.traffic_enabled is True
+    assert restored.transit_enabled is True
+    assert restored.bicycling_enabled is False
+    assert restored.api_key == ""
+
+    m1 = restored.add_marker(-122.41, 37.78, popup="Second")
+    assert m1 == "marker-1"

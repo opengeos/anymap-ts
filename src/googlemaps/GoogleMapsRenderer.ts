@@ -21,6 +21,7 @@ import type {
   GoogleMapsNamespace,
   GoogleMarkerInstance,
   GoogleOverlayInstance,
+  GoogleOverlayViewInstance,
 } from '../types/googlemaps';
 import { loadGoogleMaps } from './googleMapsLoader';
 
@@ -73,6 +74,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
   private bicyclingLayer: GoogleOverlayInstance | null = null;
   private layerControlEl: HTMLElement | null = null;
   private legendElements: globalThis.Map<string, HTMLElement> = new globalThis.Map();
+  private projectionOverlay: GoogleOverlayViewInstance | null = null;
+  private pendingHeatmapTokens: globalThis.Map<string, number> = new globalThis.Map();
+  private pendingHeatmapState: globalThis.Map<string, { visible?: boolean; opacity?: number }> =
+    new globalThis.Map();
+  private heatmapTokenSeq = 0;
   private isSyncingFromMap = false;
   private isDestroyed = false;
 
@@ -91,6 +97,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     try {
       this.gmaps = await loadGoogleMaps({ apiKey });
     } catch (err) {
+      if (this.isDestroyed) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.renderErrorBanner(msg);
       this.sendEvent('error', { message: msg });
@@ -100,6 +107,16 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     if (this.isDestroyed || !this.mapContainer) return;
 
     this.map = this.createMap();
+    if (this.gmaps?.OverlayView) {
+      const OverlayBase = this.gmaps.OverlayView;
+      class ProjectionHelperOverlay extends OverlayBase {
+        override onAdd(): void {}
+        override draw(): void {}
+        override onRemove(): void {}
+      }
+      this.projectionOverlay = new ProjectionHelperOverlay();
+      this.projectionOverlay.setMap(this.map);
+    }
     this.setupMapEvents();
     this.setupModelListeners();
     this.isMapReady = true;
@@ -118,6 +135,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     this.processJsCalls();
     this.processPendingCalls();
     await this.flushCallQueue();
+    if (this.isDestroyed || !this.map) return;
     this.syncCameraToModel();
     this.sendEvent('load', {});
   }
@@ -750,35 +768,107 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const id = String(kwargs.name || kwargs.id || `heatmap-${Date.now()}`);
     this.handleRemoveLayer([id], {});
 
-    const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.7;
-    const radius = Math.max(4, Number(kwargs.radius ?? 20));
+    const token = ++this.heatmapTokenSeq;
+    this.pendingHeatmapTokens.set(id, token);
+    this.pendingHeatmapState.delete(id);
+
+    const initialOpacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.7;
+    const baseRadius = Math.max(4, Number(kwargs.radius ?? 20));
+    const dissipating = kwargs.dissipating !== false;
     const maxIntensity =
       kwargs.maxIntensity !== undefined && kwargs.maxIntensity !== null
         ? Number(kwargs.maxIntensity)
         : undefined;
 
+    const isStale = (): boolean =>
+      this.isDestroyed || !this.map || !this.gmaps || this.pendingHeatmapTokens.get(id) !== token;
+
+    const finalizeOverlay = (overlay: GoogleOverlayInstance): void => {
+      if (isStale()) {
+        overlay.setMap(null);
+        return;
+      }
+      const pending = this.pendingHeatmapState.get(id);
+      this.pendingHeatmapTokens.delete(id);
+      this.pendingHeatmapState.delete(id);
+
+      const finalOpacity = pending?.opacity !== undefined ? pending.opacity : initialOpacity;
+      const finalVisible = pending?.visible !== undefined ? pending.visible : true;
+      if (pending?.opacity !== undefined) {
+        if (typeof overlay.setOpacity === 'function') {
+          overlay.setOpacity(finalOpacity);
+        } else if (typeof overlay.setOptions === 'function') {
+          overlay.setOptions({ opacity: finalOpacity });
+        }
+      }
+      if (!finalVisible) {
+        overlay.setMap(null);
+      }
+      this.trackedLayers.set(id, {
+        id,
+        kind: 'heatmap',
+        visible: finalVisible,
+        opacity: finalOpacity,
+        overlay,
+      });
+      this.refreshLayerControl();
+    };
+
     const createCanvasFallback = (): void => {
-      if (!this.gmaps || !this.map || this.isDestroyed) return;
+      if (isStale() || !this.gmaps || !this.map) return;
       const gmaps = this.gmaps;
       const mapRef = this.map;
       const OverlayBase = gmaps.OverlayView;
-      if (!OverlayBase) return;
+      if (!OverlayBase) {
+        this.pendingHeatmapTokens.delete(id);
+        this.pendingHeatmapState.delete(id);
+        return;
+      }
 
-      const parsedPoints = points.map((pt) => ({
-        lat: Number(pt[1]),
-        lng: Number(pt[0]),
-        weight: pt.length >= 3 && pt[2] !== undefined ? Math.max(0.05, Number(pt[2])) : 1.0,
-      }));
-      const maxWeight =
-        maxIntensity && maxIntensity > 0
-          ? maxIntensity
-          : Math.max(1e-6, ...parsedPoints.map((p) => p.weight));
+      const parsedPoints: Array<{ latLng: GoogleLatLng; weight: number }> = [];
+      let maxObserved = 1e-6;
+      for (const pt of points) {
+        const rawWeight = pt.length >= 3 && pt[2] !== undefined ? Number(pt[2]) : 1.0;
+        if (!Number.isFinite(rawWeight) || rawWeight <= 0) continue;
+        const weight = Math.max(0.05, rawWeight);
+        parsedPoints.push({
+          latLng: new gmaps.LatLng(Number(pt[1]), Number(pt[0])),
+          weight,
+        });
+        if (weight > maxObserved) maxObserved = weight;
+      }
+      const maxWeight = maxIntensity && maxIntensity > 0 ? maxIntensity : maxObserved;
 
-      let currentOpacity = opacity;
+      let currentOpacity = initialOpacity;
       const palette = buildHeatmapPalette();
 
       class CanvasHeatmapOverlay extends OverlayBase {
         private canvas: HTMLCanvasElement | null = null;
+        private shadowCanvas: HTMLCanvasElement | null = null;
+        private brushCanvas: HTMLCanvasElement | null = null;
+        private brushRadius = 0;
+
+        private getBrush(r: number): HTMLCanvasElement {
+          const rounded = Math.max(2, Math.round(r));
+          if (this.brushCanvas && this.brushRadius === rounded) {
+            return this.brushCanvas;
+          }
+          const size = rounded * 2;
+          const brush = document.createElement('canvas');
+          brush.width = size;
+          brush.height = size;
+          const bCtx = brush.getContext('2d');
+          if (bCtx) {
+            const grad = bCtx.createRadialGradient(rounded, rounded, 0, rounded, rounded, rounded);
+            grad.addColorStop(0, 'rgba(0,0,0,1)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            bCtx.fillStyle = grad;
+            bCtx.fillRect(0, 0, size, size);
+          }
+          this.brushCanvas = brush;
+          this.brushRadius = rounded;
+          return brush;
+        }
 
         override onAdd(): void {
           const panes = this.getPanes();
@@ -788,11 +878,12 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
           canvas.style.pointerEvents = 'none';
           canvas.style.opacity = String(currentOpacity);
           this.canvas = canvas;
+          this.shadowCanvas = document.createElement('canvas');
           panes.overlayLayer.appendChild(canvas);
         }
 
         override draw(): void {
-          if (!this.canvas) return;
+          if (!this.canvas || !this.shadowCanvas) return;
           const projection = this.getProjection();
           const bounds = mapRef.getBounds();
           if (!projection || !bounds) return;
@@ -801,10 +892,15 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
           const ne = projection.fromLatLngToDivPixel(bounds.getNorthEast());
           if (!sw || !ne) return;
 
-          const left = Math.min(sw.x, ne.x) - radius;
-          const top = Math.min(sw.y, ne.y) - radius;
-          const width = Math.max(1, Math.ceil(Math.abs(ne.x - sw.x) + radius * 2));
-          const height = Math.max(1, Math.ceil(Math.abs(sw.y - ne.y) + radius * 2));
+          const zoom = mapRef.getZoom() ?? 0;
+          const drawRadius = dissipating
+            ? baseRadius
+            : Math.min(512, Math.max(2, baseRadius * Math.pow(2, zoom)));
+
+          const left = Math.min(sw.x, ne.x) - drawRadius;
+          const top = Math.min(sw.y, ne.y) - drawRadius;
+          const width = Math.max(1, Math.ceil(Math.abs(ne.x - sw.x) + drawRadius * 2));
+          const height = Math.max(1, Math.ceil(Math.abs(sw.y - ne.y) + drawRadius * 2));
 
           this.canvas.style.left = `${left}px`;
           this.canvas.style.top = `${top}px`;
@@ -814,32 +910,32 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
             this.canvas.width = width;
             this.canvas.height = height;
           }
+          if (this.shadowCanvas.width !== width || this.shadowCanvas.height !== height) {
+            this.shadowCanvas.width = width;
+            this.shadowCanvas.height = height;
+          }
 
           const ctx = this.canvas.getContext('2d');
-          if (!ctx) return;
+          const sCtx = this.shadowCanvas.getContext('2d');
+          if (!ctx || !sCtx) return;
           ctx.clearRect(0, 0, width, height);
+          if (parsedPoints.length === 0) return;
 
-          const shadow = document.createElement('canvas');
-          shadow.width = width;
-          shadow.height = height;
-          const sCtx = shadow.getContext('2d');
-          if (!sCtx) return;
+          sCtx.clearRect(0, 0, width, height);
+          const brush = this.getBrush(drawRadius);
+          const r = this.brushRadius;
+          const diameter = r * 2;
 
           for (const pt of parsedPoints) {
-            const px = projection.fromLatLngToDivPixel(new gmaps.LatLng(pt.lat, pt.lng));
+            const px = projection.fromLatLngToDivPixel(pt.latLng);
             if (!px) continue;
             const x = px.x - left;
             const y = px.y - top;
-            if (x < -radius || x > width + radius || y < -radius || y > height + radius) continue;
-            const alpha = Math.min(1, Math.max(0.08, pt.weight / maxWeight));
-            const grad = sCtx.createRadialGradient(x, y, 0, x, y, radius);
-            grad.addColorStop(0, `rgba(0,0,0,${alpha})`);
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            sCtx.fillStyle = grad;
-            sCtx.beginPath();
-            sCtx.arc(x, y, radius, 0, Math.PI * 2);
-            sCtx.fill();
+            if (x < -r || x > width + r || y < -r || y > height + r) continue;
+            sCtx.globalAlpha = Math.min(1, Math.max(0.08, pt.weight / maxWeight));
+            sCtx.drawImage(brush, x - r, y - r, diameter, diameter);
           }
+          sCtx.globalAlpha = 1;
 
           const img = sCtx.getImageData(0, 0, width, height);
           const data = img.data;
@@ -860,6 +956,8 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
             this.canvas.remove();
             this.canvas = null;
           }
+          this.shadowCanvas = null;
+          this.brushCanvas = null;
         }
 
         override setOptions(opts: Record<string, unknown>): void {
@@ -874,14 +972,13 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
 
       const overlay = new CanvasHeatmapOverlay();
       overlay.setMap(mapRef);
-      this.trackedLayers.set(id, { id, kind: 'heatmap', visible: true, opacity, overlay });
-      this.refreshLayerControl();
+      finalizeOverlay(overlay);
     };
 
     const createHeatmap = (
       HeatmapCtor: new (options: Record<string, unknown>) => GoogleOverlayInstance,
     ): void => {
-      if (!this.gmaps || !this.map || this.isDestroyed) return;
+      if (isStale() || !this.gmaps || !this.map) return;
       const gmaps = this.gmaps;
       const data = points.map((pt) => {
         const loc = new gmaps.LatLng(Number(pt[1]), Number(pt[0]));
@@ -894,13 +991,12 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
         const overlay = new HeatmapCtor({
           data,
           map: this.map,
-          radius,
-          opacity,
-          dissipating: kwargs.dissipating !== false,
+          radius: baseRadius,
+          opacity: initialOpacity,
+          dissipating,
           ...(maxIntensity !== undefined ? { maxIntensity } : {}),
         });
-        this.trackedLayers.set(id, { id, kind: 'heatmap', visible: true, opacity, overlay });
-        this.refreshLayerControl();
+        finalizeOverlay(overlay);
       } catch {
         // Google Maps JS API v3.65+ removed visualization.HeatmapLayer; fall back to Canvas OverlayView.
         createCanvasFallback();
@@ -919,6 +1015,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
         'addHeatmap',
         importLib('visualization')
           .then((viz) => {
+            if (isStale()) return;
             const Ctor = viz.HeatmapLayer as
               | (new (options: Record<string, unknown>) => GoogleOverlayInstance)
               | undefined;
@@ -929,6 +1026,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
             }
           })
           .catch(() => {
+            if (isStale()) return;
             createCanvasFallback();
           }),
       );
@@ -999,6 +1097,9 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
 
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(args[0] || kwargs.id || kwargs.name || '');
+    // Invalidate any in-flight async heatmap import for this layer ID.
+    this.pendingHeatmapTokens.delete(id);
+    this.pendingHeatmapState.delete(id);
     const entry = this.trackedLayers.get(id);
     if (!entry) return;
     if (entry.dataLayer) entry.dataLayer.setMap(null);
@@ -1013,7 +1114,13 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const id = String(args[0] || kwargs.id || kwargs.name || '');
     const visible = Boolean(args[1] ?? kwargs.visible ?? true);
     const entry = this.trackedLayers.get(id);
-    if (!entry) return;
+    if (!entry) {
+      if (this.pendingHeatmapTokens.has(id)) {
+        const prev = this.pendingHeatmapState.get(id) || {};
+        this.pendingHeatmapState.set(id, { ...prev, visible });
+      }
+      return;
+    }
     entry.visible = visible;
     if (entry.dataLayer) {
       entry.dataLayer.setMap(visible ? this.map : null);
@@ -1032,7 +1139,13 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const id = String(args[0] || kwargs.id || kwargs.name || '');
     const opacity = Math.max(0, Math.min(1, Number(args[1] ?? kwargs.opacity ?? 1)));
     const entry = this.trackedLayers.get(id);
-    if (!entry) return;
+    if (!entry) {
+      if (this.pendingHeatmapTokens.has(id)) {
+        const prev = this.pendingHeatmapState.get(id) || {};
+        this.pendingHeatmapState.set(id, { ...prev, opacity });
+      }
+      return;
+    }
     entry.opacity = opacity;
     if (entry.dataLayer) {
       const style = entry.style || {};
@@ -1177,9 +1290,22 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const minLat = sw.lat();
     const maxLat = ne.lat();
 
+    const projection = this.projectionOverlay?.getProjection() ?? null;
+    const mercatorY = (lat: number): number => {
+      const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
+      const rad = (clamped * Math.PI) / 180;
+      return Math.log(Math.tan(Math.PI / 4 + rad / 2));
+    };
+    const minMercY = mercatorY(minLat);
+    const maxMercY = mercatorY(maxLat);
+
     const toPixel = (ll: GoogleLatLng): [number, number] => {
+      if (projection && typeof projection.fromLatLngToContainerPixel === 'function') {
+        const pt = projection.fromLatLngToContainerPixel(ll);
+        if (pt) return [pt.x, pt.y];
+      }
       const x = ((ll.lng() - minLng) / Math.max(1e-9, maxLng - minLng)) * w;
-      const y = ((maxLat - ll.lat()) / Math.max(1e-9, maxLat - minLat)) * h;
+      const y = ((maxMercY - mercatorY(ll.lat())) / Math.max(1e-9, maxMercY - minMercY)) * h;
       return [x, y];
     };
 
@@ -1248,6 +1374,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       this.handleRemoveLayer([id], {});
     }
     this.trackedLayers.clear();
+
+    this.pendingHeatmapTokens.clear();
+    this.pendingHeatmapState.clear();
+    this.projectionOverlay?.setMap(null);
+    this.projectionOverlay = null;
 
     this.trafficLayer?.setMap(null);
     this.transitLayer?.setMap(null);

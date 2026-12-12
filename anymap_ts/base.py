@@ -1386,6 +1386,7 @@ class MapWidget(anywidget.AnyWidget):
                 CesiumMap,
                 DeckGLMap,
                 GeoLibreMap,
+                GoogleMapsMap,
                 KeplerGLMap,
                 LeafletMap,
                 MapboxMap,
@@ -1404,10 +1405,13 @@ class MapWidget(anywidget.AnyWidget):
                 "keplergl": KeplerGLMap,
                 "potree": PotreeViewer,
                 "geolibre": GeoLibreMap,
+                "googlemaps": GoogleMapsMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")
             target_cls = registry[backend]
+            if target_cls.from_dict.__func__ is not MapWidget.from_dict.__func__:  # type: ignore[attr-defined]
+                return target_cls.from_dict(spec, allow_plugins=allow_plugins)
 
         init_kwargs: dict[str, Any] = {}
         if "width" in spec:
@@ -1453,6 +1457,13 @@ class MapWidget(anywidget.AnyWidget):
                     )
                 call_args = list(call.get("args") or [])
                 call_kwargs = dict(call.get("kwargs") or {})
+                # Advance _id_counter past restored marker IDs (which are not in _layers).
+                if method == "addMarker" and "id" in call_kwargs:
+                    m_marker = re.search(r"[-_](\d+)$", str(call_kwargs["id"]))
+                    if m_marker:
+                        widget._id_counter = max(
+                            widget._id_counter, int(m_marker.group(1)) + 1
+                        )
                 b64_bufs = call_kwargs.pop("buffersBase64", None)
                 if isinstance(b64_bufs, list) and b64_bufs:
                     decoded = [base64.b64decode(str(s)) for s in b64_bufs]

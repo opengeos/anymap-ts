@@ -500,10 +500,25 @@ class MapSpec:
             add_kwargs["fly_to"] = False
         if layer.paint and _has_explicit_param(fn, "paint"):
             add_kwargs["paint"] = dict(layer.paint)
+        elif (
+            layer.encoding is not None
+            and layer.encoding.opacity is not None
+            and _has_explicit_param(fn, "style")
+            and not _has_explicit_param(fn, "paint")
+        ):
+            op = float(layer.encoding.opacity)
+            add_kwargs["style"] = {
+                "fillOpacity": op,
+                "strokeOpacity": op,
+                "opacity": op,
+            }
         if _has_explicit_param(fn, "popup_properties"):
-            popup_cols = _resolve_property_columns(fc, layer.popup)
-            if popup_cols:
-                add_kwargs["popup_properties"] = popup_cols
+            if layer.popup is False or layer.popup == []:
+                add_kwargs["popup_properties"] = False
+            else:
+                popup_cols = _resolve_property_columns(fc, layer.popup)
+                if popup_cols:
+                    add_kwargs["popup_properties"] = popup_cols
         fn(fc, **add_kwargs)
 
 

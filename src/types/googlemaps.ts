@@ -147,6 +147,7 @@ export interface GoogleMapInstance {
 
 export interface GoogleMapCanvasProjection {
   fromLatLngToDivPixel(latLng: GoogleLatLng): { x: number; y: number } | null;
+  fromLatLngToContainerPixel?(latLng: GoogleLatLng): { x: number; y: number } | null;
 }
 
 export interface GoogleMapPanes {

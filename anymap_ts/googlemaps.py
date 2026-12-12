@@ -129,6 +129,7 @@ class GoogleMapsMap(MapWidget):
         """Switch the base Google map type (``roadmap``, ``satellite``, ``hybrid``, ``terrain``)."""
         norm = self._validate_map_type(map_type)
         self.map_type = norm
+        self.style = norm
         self.call_js_method("setMapType", norm)
 
     def set_tilt(self, tilt: float) -> None:
@@ -638,8 +639,77 @@ class GoogleMapsMap(MapWidget):
             self._controls = ctrls
 
     # -------------------------------------------------------------------------
-    # HTML Export (API key redacted by default)
+    # Project Serialization & HTML Export (API key redacted by default)
     # -------------------------------------------------------------------------
+
+    def to_dict(self, include_calls: bool = True) -> dict[str, Any]:
+        """Serialize this Google Maps widget without exposing ``api_key``."""
+        spec = super().to_dict(include_calls=include_calls)
+        spec["googlemaps_options"] = {
+            "map_type": str(self.map_type),
+            "tilt": float(self.tilt),
+            "heading": float(self.heading),
+            "map_id": str(self.map_id),
+            "map_styles": list(self.map_styles),
+            "traffic": bool(self.traffic_enabled),
+            "transit": bool(self.transit_enabled),
+            "bicycling": bool(self.bicycling_enabled),
+        }
+        return spec
+
+    @classmethod
+    def from_dict(
+        cls,
+        spec: dict[str, Any],
+        *,
+        allow_plugins: bool = False,
+    ) -> GoogleMapsMap:
+        """Restore a :class:`GoogleMapsMap` including non-secret Google settings."""
+        widget = super().from_dict(spec, allow_plugins=allow_plugins)
+        assert isinstance(widget, GoogleMapsMap)
+        opts = spec.get("googlemaps_options")
+        if isinstance(opts, dict):
+            if "map_type" in opts and opts["map_type"]:
+                norm = cls._validate_map_type(str(opts["map_type"]))
+                widget.map_type = norm
+                widget.style = norm
+            if "tilt" in opts and opts["tilt"] is not None:
+                widget.tilt = float(opts["tilt"])
+            if "heading" in opts and opts["heading"] is not None:
+                widget.heading = float(opts["heading"]) % 360.0
+            if "map_id" in opts and opts["map_id"] is not None:
+                widget.map_id = str(opts["map_id"])
+            if "map_styles" in opts and isinstance(opts["map_styles"], list):
+                widget.map_styles = list(opts["map_styles"])
+            if "traffic" in opts:
+                widget.traffic_enabled = bool(opts["traffic"])
+            if "transit" in opts:
+                widget.transit_enabled = bool(opts["transit"])
+            if "bicycling" in opts:
+                widget.bicycling_enabled = bool(opts["bicycling"])
+        elif (
+            isinstance(spec.get("style"), str)
+            and spec["style"].lower() in GOOGLE_MAP_TYPES
+        ):
+            norm = cls._validate_map_type(spec["style"])
+            widget.map_type = norm
+            widget.style = norm
+        return widget
+
+    def _to_html_for_capture(
+        self,
+        title: str = "Google Maps",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+    ) -> str | None:
+        """Internal HTML export including ``api_key`` for short-lived Playwright PNG/PDF capture."""
+        return self.to_html(
+            filepath=None,
+            title=title,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+            include_api_key=True,
+        )
 
     def to_html(
         self,
