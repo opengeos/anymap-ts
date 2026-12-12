@@ -878,9 +878,12 @@ export class PotreeUI {
       this.shapeSelect.value = s.shape;
     }
     if (this.colorTypeSelect) {
-      let normalized: PointColorTypeName = s.pointColorType;
-      if (normalized === 'height') normalized = 'elevation';
-      else if (normalized === 'level_of_detail') normalized = 'lod';
+      const rawMode = String(s.pointColorType).toLowerCase();
+      let normalized: PointColorTypeName = rawMode as PointColorTypeName;
+      if (rawMode === 'height') normalized = 'elevation';
+      else if (rawMode === 'level_of_detail') normalized = 'lod';
+      else if (rawMode === 'rgba') normalized = 'rgb';
+      else if (rawMode === 'normals') normalized = 'normal';
       this.colorTypeSelect.value = normalized;
       this.updateColorSubfields(normalized);
     }
@@ -912,8 +915,9 @@ export class PotreeUI {
   private renderCloudList(clouds: Array<{ name: string; visible: boolean; loaded: boolean }>): void {
     if (!this.cloudListEl) return;
 
-    // Remember keyboard focus inside the cloud list before updating rows
-    const active = document.activeElement as HTMLElement | null;
+    // Remember keyboard focus inside the cloud list (supports Shadow DOM roots)
+    const rootNode = this.container.getRootNode() as Document | ShadowRoot;
+    const active = (rootNode.activeElement ?? document.activeElement) as HTMLElement | null;
     const focusedCloud = active?.dataset.cloudName;
     const focusedRole = active?.dataset.cloudRole;
 
@@ -1023,24 +1027,30 @@ export class PotreeUI {
 
     for (const ann of annotations) {
       let el = this.annotationNodes.get(ann.id);
+      let pinBtn: HTMLButtonElement | null = null;
+      let descEl: HTMLDivElement | null = null;
       if (!el) {
         el = document.createElement('div');
         el.className = 'anymap-potree-annotation';
         el.dataset.annotationId = ann.id;
         this.stopCanvasPropagation(el);
+
+        pinBtn = document.createElement('button');
+        pinBtn.type = 'button';
+        pinBtn.className = 'anymap-potree-annotation-pin';
+        el.appendChild(pinBtn);
+
         this.annotationsEl.appendChild(el);
         this.annotationNodes.set(ann.id, el);
+      } else {
+        pinBtn = el.querySelector('.anymap-potree-annotation-pin');
+        descEl = el.querySelector('.anymap-potree-annotation-desc');
       }
 
-      const descHtml = ann.description
-        ? `<div class="anymap-potree-annotation-desc">${escapeHtml(ann.description)}</div>`
-        : '';
-      el.innerHTML = `<button type="button" class="anymap-potree-annotation-pin">${escapeHtml(ann.title)}</button>${descHtml}`;
-
-      const nodeRef = el;
-      const annCopy = ann;
-      const pinBtn = el.querySelector('.anymap-potree-annotation-pin') as HTMLButtonElement | null;
       if (pinBtn) {
+        pinBtn.textContent = ann.title;
+        const nodeRef = el;
+        const annCopy = ann;
         pinBtn.onclick = (e: MouseEvent) => {
           e.stopPropagation();
           if (annCopy.description) {
@@ -1048,6 +1058,18 @@ export class PotreeUI {
           }
           this.callbacks.onAnnotationClick(annCopy);
         };
+      }
+
+      if (ann.description) {
+        if (!descEl) {
+          descEl = document.createElement('div');
+          descEl.className = 'anymap-potree-annotation-desc';
+          el.appendChild(descEl);
+        }
+        descEl.textContent = ann.description;
+      } else if (descEl) {
+        descEl.remove();
+        el.classList.remove('expanded');
       }
     }
   }

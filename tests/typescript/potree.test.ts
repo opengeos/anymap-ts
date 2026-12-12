@@ -399,6 +399,28 @@ describe('PotreeRequestManager', () => {
     expect(res.status).toBe(206);
     expect(Array.from(new Uint8Array(await res.arrayBuffer()))).toEqual([1, 2]);
     rm.dispose();
+
+    // Two consecutive body-read failures trigger the circuit breaker
+    const alwaysBroken = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers(),
+      arrayBuffer: () => Promise.reject(new Error('stream interrupted')),
+    })) as unknown as typeof fetch;
+    globalThis.fetch = alwaysBroken;
+    const rm2 = new PotreeRequestManager('http://localhost:8000/pc/');
+    await expect(
+      rm2.fetch('http://localhost:8000/pc/broken.bin', { headers: { Range: 'bytes=0-1' } })
+    ).rejects.toThrow(/stream interrupted/);
+    await expect(
+      rm2.fetch('http://localhost:8000/pc/broken.bin', { headers: { Range: 'bytes=0-1' } })
+    ).rejects.toThrow(/stream interrupted/);
+    await expect(
+      rm2.fetch('http://localhost:8000/pc/broken.bin', { headers: { Range: 'bytes=0-1' } })
+    ).rejects.toThrow(/Aborted repeated fetch/);
+    expect(alwaysBroken).toHaveBeenCalledTimes(2);
+    rm2.dispose();
   });
 });
 

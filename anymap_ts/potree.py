@@ -14,10 +14,11 @@ import re
 import secrets
 import threading
 import warnings
+from collections.abc import Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Optional, Union
 from urllib.parse import quote, unquote, urlparse
 from urllib.request import url2pathname
 
@@ -99,99 +100,104 @@ class _LocalPotreeServer:
 
     @property
     def port(self) -> int:
-        self._ensure_started()
-        assert self._httpd is not None
-        return int(self._httpd.server_address[1])
+        with self._lock:
+            self._ensure_started_locked()
+            assert self._httpd is not None
+            return int(self._httpd.server_address[1])
 
-    def _ensure_started(self) -> None:
+    def _ensure_started_locked(self) -> None:
         if self._httpd is not None:
             return
-        with self._lock:
-            if self._httpd is not None:
+        server_ref = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                # Suppress noisy stdout/stderr logging in Jupyter notebooks.
                 return
-            server_ref = self
 
-            class _Handler(BaseHTTPRequestHandler):
-                protocol_version = "HTTP/1.1"
+            def _send_cors_headers(self) -> None:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
+                self.send_header(
+                    "Access-Control-Expose-Headers",
+                    "Content-Length, Content-Range, Accept-Ranges",
+                )
 
-                def log_message(self, format: str, *args: Any) -> None:
-                    # Suppress noisy stdout/stderr logging in Jupyter notebooks.
-                    return
+            def _resolve_target(self) -> Optional[Path]:
+                parsed = urlparse(self.path)
+                raw_path = unquote(parsed.path)
+                if "\x00" in raw_path:
+                    return None
+                parts = [p for p in raw_path.split("/") if p]
+                if len(parts) < 3 or parts[0] != "pc":
+                    return None
+                token = parts[1]
+                rel_parts = parts[2:]
+                if any(p in (".", "..") for p in rel_parts):
+                    return None
+                root = server_ref._get_mount(token)
+                if root is None:
+                    return None
+                try:
+                    candidate = root.joinpath(*rel_parts).resolve(strict=True)
+                except OSError:
+                    return None
+                if not candidate.is_file():
+                    return None
+                if candidate.suffix.lower() not in _ALLOWED_POTREE_EXTENSIONS:
+                    return None
+                try:
+                    candidate.relative_to(root)
+                except ValueError:
+                    return None
+                return candidate
 
-                def _send_cors_headers(self) -> None:
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    self.send_header(
-                        "Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"
-                    )
-                    self.send_header(
-                        "Access-Control-Allow-Headers", "Range, Content-Type"
-                    )
-                    self.send_header(
-                        "Access-Control-Expose-Headers",
-                        "Content-Length, Content-Range, Accept-Ranges",
-                    )
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self._send_cors_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
-                def _resolve_target(self) -> Optional[Path]:
-                    parsed = urlparse(self.path)
-                    raw_path = unquote(parsed.path)
-                    if "\x00" in raw_path:
-                        return None
-                    parts = [p for p in raw_path.split("/") if p]
-                    if len(parts) < 3 or parts[0] != "pc":
-                        return None
-                    token = parts[1]
-                    rel_parts = parts[2:]
-                    if any(p in (".", "..") for p in rel_parts):
-                        return None
-                    root = server_ref._get_mount(token)
-                    if root is None:
-                        return None
-                    try:
-                        candidate = root.joinpath(*rel_parts).resolve(strict=True)
-                    except OSError:
-                        return None
-                    if not candidate.is_file():
-                        return None
-                    if candidate.suffix.lower() not in _ALLOWED_POTREE_EXTENSIONS:
-                        return None
-                    try:
-                        candidate.relative_to(root)
-                    except ValueError:
-                        return None
-                    return candidate
+            def do_HEAD(self) -> None:  # noqa: N802
+                self._serve_file(send_body=False)
 
-                def do_OPTIONS(self) -> None:  # noqa: N802
-                    self.send_response(HTTPStatus.NO_CONTENT)
+            def do_GET(self) -> None:  # noqa: N802
+                self._serve_file(send_body=True)
+
+            def _serve_file(self, send_body: bool) -> None:
+                target = self._resolve_target()
+                if target is None:
+                    self.send_response(HTTPStatus.NOT_FOUND)
                     self._send_cors_headers()
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                    return
 
-                def do_HEAD(self) -> None:  # noqa: N802
-                    self._serve_file(send_body=False)
+                file_size = target.stat().st_size
+                content_type = _guess_potree_mime(target)
+                range_header = self.headers.get("Range")
 
-                def do_GET(self) -> None:  # noqa: N802
-                    self._serve_file(send_body=True)
+                start = 0
+                end = file_size - 1
+                status = HTTPStatus.OK
 
-                def _serve_file(self, send_body: bool) -> None:
-                    target = self._resolve_target()
-                    if target is None:
-                        self.send_response(HTTPStatus.NOT_FOUND)
+                if range_header:
+                    match = _BYTE_RANGE_RE.match(range_header.strip())
+                    if not match or (not match.group(1) and not match.group(2)):
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                         self._send_cors_headers()
+                        self.send_header("Content-Range", f"bytes */{file_size}")
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
 
-                    file_size = target.stat().st_size
-                    content_type = _guess_potree_mime(target)
-                    range_header = self.headers.get("Range")
-
-                    start = 0
-                    end = file_size - 1
-                    status = HTTPStatus.OK
-
-                    if range_header:
-                        match = _BYTE_RANGE_RE.match(range_header.strip())
-                        if not match or (not match.group(1) and not match.group(2)):
+                    start_str, end_str = match.group(1), match.group(2)
+                    if start_str == "":
+                        suffix_len = int(end_str)
+                        if suffix_len <= 0 or file_size == 0:
                             self.send_response(
                                 HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
                             )
@@ -200,81 +206,62 @@ class _LocalPotreeServer:
                             self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
-
-                        start_str, end_str = match.group(1), match.group(2)
-                        if start_str == "":
-                            suffix_len = int(end_str)
-                            if suffix_len <= 0 or file_size == 0:
-                                self.send_response(
-                                    HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
-                                )
-                                self._send_cors_headers()
-                                self.send_header(
-                                    "Content-Range", f"bytes */{file_size}"
-                                )
-                                self.send_header("Content-Length", "0")
-                                self.end_headers()
-                                return
-                            start = max(0, file_size - suffix_len)
-                            end = file_size - 1
-                        else:
-                            start = int(start_str)
-                            end = (
-                                int(end_str) if end_str != "" else max(file_size - 1, 0)
+                        start = max(0, file_size - suffix_len)
+                        end = file_size - 1
+                    else:
+                        start = int(start_str)
+                        end = int(end_str) if end_str != "" else max(file_size - 1, 0)
+                        if start >= file_size or end < start:
+                            self.send_response(
+                                HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
                             )
-                            if start >= file_size or end < start:
-                                self.send_response(
-                                    HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
-                                )
-                                self._send_cors_headers()
-                                self.send_header(
-                                    "Content-Range", f"bytes */{file_size}"
-                                )
-                                self.send_header("Content-Length", "0")
-                                self.end_headers()
-                                return
-                            end = min(end, file_size - 1)
-                        status = HTTPStatus.PARTIAL_CONTENT
+                            self._send_cors_headers()
+                            self.send_header("Content-Range", f"bytes */{file_size}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        end = min(end, file_size - 1)
+                    status = HTTPStatus.PARTIAL_CONTENT
 
-                    content_length = 0 if file_size == 0 else (end - start + 1)
+                content_length = 0 if file_size == 0 else (end - start + 1)
 
-                    self.send_response(status)
-                    self._send_cors_headers()
-                    self.send_header("Content-Type", content_type)
-                    self.send_header("Accept-Ranges", "bytes")
-                    if status == HTTPStatus.PARTIAL_CONTENT:
-                        self.send_header(
-                            "Content-Range", f"bytes {start}-{end}/{file_size}"
-                        )
-                    self.send_header("Content-Length", str(content_length))
-                    self.end_headers()
+                self.send_response(status)
+                self._send_cors_headers()
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                if status == HTTPStatus.PARTIAL_CONTENT:
+                    self.send_header(
+                        "Content-Range", f"bytes {start}-{end}/{file_size}"
+                    )
+                self.send_header("Content-Length", str(content_length))
+                self.end_headers()
 
-                    if not send_body or content_length == 0:
-                        return
+                if not send_body or content_length == 0:
+                    return
 
-                    try:
-                        with target.open("rb") as fh:
-                            fh.seek(start)
-                            remaining = content_length
-                            while remaining > 0:
-                                chunk = fh.read(min(_STREAM_CHUNK_SIZE, remaining))
-                                if not chunk:
-                                    break
-                                self.wfile.write(chunk)
-                                remaining -= len(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
+                try:
+                    with target.open("rb") as fh:
+                        fh.seek(start)
+                        remaining = content_length
+                        while remaining > 0:
+                            chunk = fh.read(min(_STREAM_CHUNK_SIZE, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
-            httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-            httpd.daemon_threads = True
-            thread = threading.Thread(
-                target=httpd.serve_forever,
-                name="anymap-potree-local-server",
-                daemon=True,
-            )
-            thread.start()
-            self._httpd = httpd
-            self._thread = thread
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        httpd.daemon_threads = True
+        thread = threading.Thread(
+            target=httpd.serve_forever,
+            name="anymap-potree-local-server",
+            daemon=True,
+        )
+        thread.start()
+        self._httpd = httpd
+        self._thread = thread
 
     def _get_mount(self, token: str) -> Optional[Path]:
         with self._lock:
@@ -286,14 +273,15 @@ class _LocalPotreeServer:
         if not resolved.is_file():
             raise FileNotFoundError(f"Potree metadata file not found: {file_path}")
         root_dir = resolved.parent
-        self._ensure_started()
         with self._lock:
+            self._ensure_started_locked()
+            assert self._httpd is not None
             token = self._tokens_by_dir.get(root_dir)
             if token is None:
                 token = secrets.token_urlsafe(12)
                 self._tokens_by_dir[root_dir] = token
                 self._mounts_by_token[token] = root_dir
-            port = int(self._httpd.server_address[1])  # type: ignore[union-attr]
+            port = int(self._httpd.server_address[1])
         encoded_name = quote(resolved.name)
         return f"http://127.0.0.1:{port}/pc/{token}/{encoded_name}"
 
@@ -366,12 +354,14 @@ def _resolve_point_cloud_url(
         return _local_potree_server.mount_file(entry)
 
     raw = url_or_path.strip()
+    if not raw:
+        raise ValueError("Point cloud URL or path cannot be empty.")
     if not require_local and _REMOTE_URL_RE.match(raw):
         return raw
 
     if raw.lower().startswith("file://"):
         parsed = urlparse(raw)
-        local_path = Path(url2pathname(unquote(parsed.path)))
+        local_path = Path(url2pathname(parsed.path))
         entry = _resolve_local_potree_entry(local_path)
         return _local_potree_server.mount_file(entry)
 
@@ -500,7 +490,7 @@ class PotreeViewer(MapWidget):
         color: Optional[str] = None,
         point_color_type: Optional[str] = None,
         gradient: Optional[str] = None,
-        elevation_range: Optional[Tuple[float, float]] = None,
+        elevation_range: Optional[tuple[float, float]] = None,
         opacity: Optional[float] = None,
         fit_to_screen: bool = True,
         **kwargs,
@@ -593,7 +583,7 @@ class PotreeViewer(MapWidget):
         color: Optional[str] = None,
         point_color_type: Optional[str] = None,
         gradient: Optional[str] = None,
-        elevation_range: Optional[Tuple[float, float]] = None,
+        elevation_range: Optional[tuple[float, float]] = None,
         opacity: Optional[float] = None,
         fit_to_screen: bool = True,
         **kwargs,
@@ -630,10 +620,11 @@ class PotreeViewer(MapWidget):
         if name is None:
             raw = str(path).strip()
             if raw.lower().startswith("file://"):
-                p = Path(url2pathname(unquote(urlparse(raw).path)))
+                p = Path(url2pathname(urlparse(raw).path)).resolve()
             else:
-                p = Path(path).expanduser()
-            name = p.name if p.is_dir() else p.parent.name
+                p = Path(path).expanduser().resolve()
+            candidate_name = p.name if p.is_dir() else p.parent.name
+            name = candidate_name or None
         return self.load_point_cloud(
             url=resolved_url,
             name=name,

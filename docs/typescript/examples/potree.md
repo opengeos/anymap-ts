@@ -26,7 +26,8 @@ viewer.load_point_cloud(
     shape="circle",
 )
 
-# Local Potree directories or metadata files are served automatically over localhost:
+# Local Potree directories or metadata files are served automatically on 127.0.0.1
+# (requires the browser to run on the same machine as the Python kernel):
 # viewer.load_local_point_cloud("/path/to/pointcloud_dir")
 
 # Adjust visualization settings

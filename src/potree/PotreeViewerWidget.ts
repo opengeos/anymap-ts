@@ -220,6 +220,7 @@ export class PotreeViewerWidget {
 
   private hasUserCameraOverride = false;
   private cameraCommandVersion = 0;
+  private lastErrorCloudName: string | null = null;
   private cameraAnimation: CameraAnimation | null = null;
   private lastSceneRadius = 10;
 
@@ -777,7 +778,8 @@ export class PotreeViewerWidget {
       current.fitToScreen = fitToScreen;
       const existing = this.pointClouds.get(name);
       if (existing) {
-        this.applyPointCloudConfig(existing, current.material, current.visible);
+        const effectiveMaterial = this.buildEffectiveMaterial(current.material);
+        this.applyPointCloudConfig(existing, effectiveMaterial, current.visible);
         this.syncCloudListUI();
       }
       return existing ?? (this.loadingPromises.get(name) ?? null);
@@ -788,6 +790,7 @@ export class PotreeViewerWidget {
       this.removePointCloud(name);
     }
 
+    const loadCameraVersion = this.cameraCommandVersion;
     const source: PointCloudSource = {
       url,
       material: { ...material },
@@ -795,7 +798,10 @@ export class PotreeViewerWidget {
       fitToScreen,
     };
     this.pointCloudSources.set(name, source);
-    this.ui?.clearError();
+    if (this.lastErrorCloudName === name) {
+      this.ui?.clearError();
+      this.lastErrorCloudName = null;
+    }
     this.ui?.setLoading(true, `Loading ${name}...`);
     this.syncCloudListUI();
 
@@ -810,6 +816,7 @@ export class PotreeViewerWidget {
           parsed.search,
           (errMsg) => {
             if (!this.disposed && this.pointCloudSources.get(name) === source) {
+              this.lastErrorCloudName = name;
               this.ui?.showError(errMsg);
             }
           }
@@ -849,20 +856,7 @@ export class PotreeViewerWidget {
         this.applyAutoIntensityRange(pco);
 
         // Apply latest material & visibility config (may have been updated while loading).
-        // Strip null/undefined entries from source.material so defaults like Python's
-        // `color: None` do not clobber explicit global overrides.
-        const definedSourceMaterial = Object.fromEntries(
-          Object.entries(source.material).filter(([, v]) => v != null)
-        ) as PointCloudMaterialConfig;
-        const effectiveMaterial: PointCloudMaterialConfig = {
-          size: this.currentPointSize,
-          pointSizeType: this.currentPointSizeType,
-          shape: this.currentShape,
-          ...(this.hasGlobalColorTypeOverride ? { pointColorType: this.currentColorType } : {}),
-          ...(this.hasGlobalSolidColorOverride ? { color: this.currentSolidColor } : {}),
-          ...(this.hasGlobalGradientOverride ? { gradient: this.currentGradient } : {}),
-          ...definedSourceMaterial,
-        };
+        const effectiveMaterial = this.buildEffectiveMaterial(source.material);
         this.applyPointCloudConfig(pco, effectiveMaterial, source.visible);
 
         // Apply any active clip boxes and clip mode
@@ -871,10 +865,17 @@ export class PotreeViewerWidget {
         this.scene.add(pco);
         this.pointClouds.set(name, pco);
         this.pointCloudList = Array.from(this.pointClouds.values());
-        this.ui?.clearError();
+        if (this.lastErrorCloudName === name) {
+          this.ui?.clearError();
+          this.lastErrorCloudName = null;
+        }
 
-        // Frame camera smartly unless caller opted out or set an explicit camera
-        if (source.fitToScreen && !this.hasUserCameraOverride) {
+        // Frame camera smartly unless caller opted out or moved the camera since load began
+        if (
+          source.fitToScreen &&
+          !this.hasUserCameraOverride &&
+          this.cameraCommandVersion === loadCameraVersion
+        ) {
           this.autoFrameAfterLoad(name);
         }
 
@@ -902,6 +903,7 @@ export class PotreeViewerWidget {
         const msg = error instanceof Error ? error.message : String(error);
         if (isCurrentSource && !this.disposed) {
           console.error(`Error loading point cloud "${name}" from ${url}:`, error);
+          this.lastErrorCloudName = name;
           this.ui?.showError(`Failed to load "${name}": ${msg}`);
           this.syncCloudListUI();
           this.sendEvent('point_cloud_error', { name, url, error: msg });
@@ -920,6 +922,29 @@ export class PotreeViewerWidget {
       }
     });
     return loadPromise;
+  }
+
+  private buildEffectiveMaterial(sourceMaterial: PointCloudMaterialConfig): PointCloudMaterialConfig {
+    const definedSourceMaterial = Object.fromEntries(
+      Object.entries(sourceMaterial).filter(([, v]) => v != null)
+    ) as PointCloudMaterialConfig;
+    // If the cloud supplies an explicit solid color without a color mode, do not
+    // let a global mode like 'elevation' prevent applyPointCloudConfig from using COLOR.
+    const hasExplicitColorOnly =
+      Boolean(definedSourceMaterial.color) &&
+      !definedSourceMaterial.pointColorType &&
+      !definedSourceMaterial.activeAttributeName;
+    return {
+      size: this.currentPointSize,
+      pointSizeType: this.currentPointSizeType,
+      shape: this.currentShape,
+      ...(this.hasGlobalColorTypeOverride && !hasExplicitColorOnly
+        ? { pointColorType: this.currentColorType }
+        : {}),
+      ...(this.hasGlobalSolidColorOverride ? { color: this.currentSolidColor } : {}),
+      ...(this.hasGlobalGradientOverride ? { gradient: this.currentGradient } : {}),
+      ...definedSourceMaterial,
+    };
   }
 
   private async detectEntryFile(requestManager: PotreeRequestManager): Promise<string> {
@@ -1044,15 +1069,14 @@ export class PotreeViewerWidget {
         material.pointColorType ?? material.activeAttributeName
       )?.toLowerCase();
 
-      if (
-        requestedColorMode &&
-        Object.prototype.hasOwnProperty.call(POINT_COLOR_TYPE_MAP, requestedColorMode)
-      ) {
+      if (requestedColorMode && Object.prototype.hasOwnProperty.call(POINT_COLOR_TYPE_MAP, requestedColorMode)) {
         pco.material.pointColorType = POINT_COLOR_TYPE_MAP[requestedColorMode];
       } else if (material.color) {
         pco.material.pointColorType = PointColorType.COLOR;
       } else if (!this.hasRgbAttribute(pco)) {
         pco.material.pointColorType = PointColorType.ELEVATION;
+      } else {
+        pco.material.pointColorType = PointColorType.RGB;
       }
 
       if (material.color) {

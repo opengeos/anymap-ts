@@ -192,9 +192,12 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
     if (byteRange) {
       while (this.rangeProbes.has(urlStr)) {
         await this.rangeProbes.get(urlStr);
-        if (this.abortController.signal.aborted) {
+        if (this.abortController.signal.aborted || callerSignal?.aborted) {
           throw new DOMException('Request aborted', 'AbortError');
         }
+      }
+      if (this.permanentFailures.has(cacheKey) || this.permanentFailures.has(urlStr)) {
+        throw new Error(`Aborted repeated fetch for failed resource: ${urlStr}`);
       }
       if (this.fullFileCache.has(urlStr)) {
         return this.serveFromFullCache(urlStr, byteRange, cacheKey);
@@ -279,13 +282,7 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
         }
 
         if (!this.fullFileCache.has(urlStr)) {
-          const fullPromise = response.arrayBuffer().then((buf) => {
-            if (this.totalCachedBytes + buf.byteLength > MAX_FULL_CACHE_BYTES) {
-              this.fullFileCache.delete(urlStr);
-              throw new Error(
-                `Server ignored HTTP Range for ${urlStr} (${buf.byteLength} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`
-              );
-            }
+          const fullPromise = this.readBodyWithLimit(response, urlStr).then((buf) => {
             this.totalCachedBytes += buf.byteLength;
             return buf;
           });
@@ -306,8 +303,9 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
           probeRef.resolve = null;
         }
 
+        const sliced = await this.serveFromFullCache(urlStr, byteRange, cacheKey);
         this.failureCounts.delete(cacheKey);
-        return this.serveFromFullCache(urlStr, byteRange, cacheKey);
+        return sliced;
       }
 
       this.failureCounts.delete(cacheKey);
@@ -319,6 +317,52 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
         probeRef.resolve = null;
       }
     }
+  }
+
+  private async readBodyWithLimit(response: Response, urlStr: string): Promise<ArrayBuffer> {
+    const remainingBudget = MAX_FULL_CACHE_BYTES - this.totalCachedBytes;
+    if (remainingBudget <= 0) {
+      void response.body?.cancel?.().catch(() => {});
+      throw new Error(
+        `Server ignored HTTP Range for ${urlStr} (fallback cache limit ${MAX_FULL_CACHE_BYTES} bytes reached)`
+      );
+    }
+    const reader = response.body?.getReader?.();
+    if (!reader) {
+      const buf = await response.arrayBuffer();
+      if (buf.byteLength > remainingBudget) {
+        throw new Error(
+          `Server ignored HTTP Range for ${urlStr} (${buf.byteLength} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`
+        );
+      }
+      return buf;
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > remainingBudget) {
+          await reader.cancel();
+          throw new Error(
+            `Server ignored HTTP Range for ${urlStr} (${total} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged.buffer;
   }
 
   private async serveFromFullCache(
