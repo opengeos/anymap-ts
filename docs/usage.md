@@ -14,6 +14,7 @@
 | `PotreeViewer` | Potree | High-density LiDAR point cloud visualization |
 | `GeoLibreMap` | GeoLibre | Full web GIS workbench embedded via `postMessage` bridge |
 | `GoogleMapsMap` | Google Maps JS API | Roadmap/satellite/hybrid/terrain, live traffic/transit/bicycling, Street View, GeoJSON, heatmaps |
+| `ArcGISMap` | ArcGIS Maps SDK 4.x | 2D MapView & 3D SceneView, FeatureLayer, MapImageLayer, WebMap/WebScene, Legend, LayerList |
 
 ## MapLibre GL JS (Default)
 
@@ -142,6 +143,18 @@ from anymap_ts import GoogleMapsMap
 m = GoogleMapsMap(center=[-122.4194, 37.7749], zoom=12, map_type="hybrid", traffic=True)
 m.add_marker(-122.4194, 37.7749, popup="San Francisco")
 m.add_layer_control()
+m
+```
+
+## ArcGIS Maps SDK
+
+```python
+from anymap_ts import ArcGISMap
+
+# Public basemaps work without a key; set ARCGIS_API_KEY for arcgis/* basemaps
+m = ArcGISMap(center=[-122.4194, 37.7749], zoom=11, basemap="topo-vector")
+m.add_layer_control()
+m.add_legend()
 m
 ```
 

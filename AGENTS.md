@@ -20,6 +20,7 @@ This document provides essential information for AI coding agents working on the
 | Potree | `PotreeViewer` | LiDAR point cloud visualization |
 | GeoLibre | `GeoLibreMap` | Full GIS web app embedded via iframe postMessage bridge |
 | Google Maps | `GoogleMapsMap` | Google Maps JS API (CDN), traffic/transit/bicycling, Street View |
+| ArcGIS Maps SDK | `ArcGISMap` | Esri 2D MapView & 3D SceneView (CDN), FeatureLayer/MapServer/WebMap |
 
 ### Architecture
 
@@ -144,6 +145,7 @@ npm run build:keplergl
 npm run build:potree
 npm run build:geolibre
 npm run build:googlemaps
+npm run build:arcgis
 
 # Build all including examples
 npm run build:all
@@ -301,6 +303,7 @@ Python handles events in `MapWidget._handle_js_events()`.
 | `MAPBOX_TOKEN` | MapboxMap, KeplerGLMap | Mapbox access token |
 | `CESIUM_TOKEN` | CesiumMap | Cesium Ion access token |
 | `GOOGLE_MAPS_API_KEY` | GoogleMapsMap, CesiumMap | Google Maps JS API key (and optional Google 3D Tiles key for Cesium) |
+| `ARCGIS_API_KEY` | ArcGISMap | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
 | `ANYMAP_USE_CDN` | All MapWidget subclasses | Enable external CDN bundle loading (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All MapWidget subclasses | Custom base URL for anymap-ts bundles (defaults to jsDelivr). Kepler.gl and its integrity-checked third-party dependencies load separately from jsDelivr. |
 

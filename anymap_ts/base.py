@@ -1383,6 +1383,7 @@ class MapWidget(anywidget.AnyWidget):
         if cls is MapWidget:
             backend = str(spec.get("backend", "maplibre")).lower()
             from . import (
+                ArcGISMap,
                 CesiumMap,
                 DeckGLMap,
                 GeoLibreMap,
@@ -1406,6 +1407,7 @@ class MapWidget(anywidget.AnyWidget):
                 "potree": PotreeViewer,
                 "geolibre": GeoLibreMap,
                 "googlemaps": GoogleMapsMap,
+                "arcgis": ArcGISMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")

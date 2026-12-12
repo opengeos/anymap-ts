@@ -40,6 +40,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 | **Potree** | `PotreeViewer` | Point cloud renderer | High-density LiDAR visualization (Potree 1.x / 2.0) |
 | **GeoLibre** | `GeoLibreMap` | Embedded web GIS workbench | Full desktop-style web GIS via `postMessage` bridge & `.geolibre.json` export |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Roadmap/Satellite/Hybrid/Terrain, live traffic/transit/bicycling, Street View, heatmaps |
+| **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Living Atlas, native Legend/LayerList |
 
 ## Installation
 
@@ -194,6 +195,7 @@ anymap-ts serve ./offline-assets --port 8765
 | `MAPBOX_TOKEN` | `MapboxMap`, `KeplerGLMap` | Mapbox access token |
 | `CESIUM_TOKEN` | `CesiumMap` | Cesium Ion access token |
 | `GOOGLE_MAPS_API_KEY` | `GoogleMapsMap`, `CesiumMap` | Google Maps JS API key (restrict by HTTP referrer in Google Cloud Console; also used optionally for Cesium Google 3D Tiles) |
+| `ARCGIS_API_KEY` | `ArcGISMap` | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
 | `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
 
@@ -238,4 +240,5 @@ MIT License. See [LICENSE](LICENSE) for details.
 - [Potree](https://potree.github.io/)
 - [GeoLibre](https://geolibre.app/)
 - [Google Maps Platform](https://developers.google.com/maps)
+- [ArcGIS Maps SDK for JavaScript](https://developers.arcgis.com/javascript/latest/)
 - [anywidget](https://anywidget.dev/)
