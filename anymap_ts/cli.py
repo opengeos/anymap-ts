@@ -153,6 +153,36 @@ def _read_url_bounded(
     return b"".join(chunks)
 
 
+def _stream_url_to_file(
+    url: str,
+    dest: Path,
+    *,
+    timeout: float = 30.0,
+    max_bytes: int | None = None,
+) -> int:
+    """Stream a remote URL directly to disk in chunks without buffering it in memory."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    total = 0
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp, tmp.open("wb") as fh:
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if max_bytes is not None and max_bytes > 0 and total > max_bytes:
+                    raise ValueError(
+                        f"Remote asset {url!r} exceeded maximum allowed size of {max_bytes} bytes."
+                    )
+                fh.write(chunk)
+        tmp.replace(dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return total
+
+
 def generate_manifest(asset_dir: str | Path) -> dict[str, Any]:
     """Generate and persist a SHA-256 ``manifest.json`` for all files in ``asset_dir``."""
     root = Path(asset_dir).resolve()
@@ -267,6 +297,7 @@ def download_assets(
     timeout: float = 30.0,
     max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
     pmtiles_url: str | None = None,
+    max_pmtiles_bytes: int | None = 1024 * 1024 * 1024,
 ) -> dict[str, Any]:
     """Populate an offline asset directory with local static bundles, remote runtimes, and optional PMTiles.
 
@@ -332,11 +363,12 @@ def download_assets(
                 raise ValueError(
                     f"Unsafe PMTiles destination path {rel_pmtiles!r} (resolves outside {root})."
                 )
-            payload = _read_url_bounded(
-                pmtiles_url, timeout=timeout, max_bytes=max_bytes
+            _stream_url_to_file(
+                pmtiles_url,
+                pmtiles_dest,
+                timeout=timeout,
+                max_bytes=max_pmtiles_bytes,
             )
-            pmtiles_dest.parent.mkdir(parents=True, exist_ok=True)
-            pmtiles_dest.write_bytes(payload)
 
     manifest = (
         generate_manifest(root)
@@ -378,6 +410,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional Protomaps .pmtiles URL to mirror locally into pmtiles/basemap.pmtiles.",
     )
     dl.add_argument(
+        "--max-pmtiles-mb",
+        type=int,
+        default=1024,
+        help="Maximum allowed PMTiles download size in MiB (0 for unlimited; default: 1024).",
+    )
+    dl.add_argument(
         "--dry-run", action="store_true", help="List files without writing to disk."
     )
 
@@ -410,11 +448,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "download-assets":
+        max_pm = (
+            None if args.max_pmtiles_mb <= 0 else int(args.max_pmtiles_mb) * 1024 * 1024
+        )
         res = download_assets(
             args.target_dir,
             packs=args.packs,
             dry_run=args.dry_run,
             pmtiles_url=args.pmtiles_url,
+            max_pmtiles_bytes=max_pm,
         )
         print(f"Prepared {len(res['files'])} file(s) in {res['asset_dir']}")
         return 0

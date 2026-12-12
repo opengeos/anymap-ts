@@ -98,6 +98,9 @@ const COLORMAPS: Record<string, Array<[number, number, number]>> = {
  * Signed GLSL preset expressions matching the exact CPU formulas.
  * Division-by-zero pixels are masked out via the precomputed validity mask in alpha.
  */
+const hasOwn = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+
 export const BAND_MATH_PRESET_GLSL: Record<BandMathPreset, string> = {
   ndvi: '(b0 - b1) / (b0 + b1)',
   ndwi: '(b1 - b0) / (b1 + b0)',
@@ -135,7 +138,7 @@ export function tokenizeBandMathExpression(expression: string): string[] {
       tokens.push(match[1]);
     } else if (match[2] !== undefined) {
       const lower = match[2].toLowerCase();
-      if (!(lower in BAND_ALIASES)) {
+      if (!hasOwn(BAND_ALIASES, lower)) {
         throw new Error(`Unknown band identifier in expression: ${match[2]}`);
       }
       tokens.push(BAND_ALIASES[lower]);
@@ -158,7 +161,7 @@ export function buildBandMathGlsl(
   preset?: BandMathPreset,
   expression?: string,
 ): string {
-  if (preset && preset in BAND_MATH_PRESET_GLSL) {
+  if (preset && hasOwn(BAND_MATH_PRESET_GLSL, preset)) {
     return BAND_MATH_PRESET_GLSL[preset];
   }
   const tokens = tokenizeBandMathExpression(expression || '');
@@ -173,7 +176,8 @@ export function buildBandMathGlsl(
  */
 export function buildBandMathFragmentShader(options: BandMathGpuOptions): string {
   const glslExpr = buildBandMathGlsl(options.preset, options.expression);
-  const stops = COLORMAPS[options.colormap || 'rdylgn'] || COLORMAPS.rdylgn;
+  const cmapKey = options.colormap || 'rdylgn';
+  const stops = hasOwn(COLORMAPS, cmapKey) ? COLORMAPS[cmapKey] : COLORMAPS.rdylgn;
   const c = stops.map(
     ([r, g, b]) =>
       `vec3(${(r / 255).toFixed(4)}, ${(g / 255).toFixed(4)}, ${(b / 255).toFixed(4)})`,
@@ -214,7 +218,7 @@ function sampleColorRamp(
   t: number,
   colormap: string,
 ): [number, number, number] {
-  const stops = COLORMAPS[colormap] || COLORMAPS.rdylgn;
+  const stops = hasOwn(COLORMAPS, colormap) ? COLORMAPS[colormap] : COLORMAPS.rdylgn;
   const clamped = Math.max(0, Math.min(1, t));
   const scaled = clamped * (stops.length - 1);
   const lo = Math.floor(scaled);
@@ -317,7 +321,7 @@ export function evaluateBandMathRgba(
   // Validate expression/preset upfront and pre-tokenize custom expression once
   buildBandMathGlsl(preset, options.expression);
   const customTokens =
-    !preset || !(preset in BAND_MATH_PRESET_GLSL)
+    !preset || !hasOwn(BAND_MATH_PRESET_GLSL, preset)
       ? tokenizeBandMathExpression(options.expression || '')
       : null;
 
@@ -587,6 +591,7 @@ function tryRenderWebGL(
       if (prog) gl.deleteProgram(prog);
       if (vs) gl.deleteShader(vs);
       if (fs) gl.deleteShader(fs);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
   }
 }

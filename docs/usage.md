@@ -140,7 +140,7 @@ m
 | `add_vector(data, name)` | Add vector data (GeoJSON, GeoDataFrame, pandas, Polars, PyArrow, DuckDB, PySTAC, Parquet) |
 | `add_geojson(data, name)` | Add GeoJSON data |
 | `add_geoarrow(data, name)` | Add Point, LineString, and Polygon data over zero-copy binary comm buffers |
-| `add_local_vector_tiles(data)` | Index oversized local vector datasets (> 50 MB auto-triggered in `add_vector`) |
+| `add_local_vector_tiles(data)` | Index oversized local vector datasets (or opt in via `add_vector(..., auto_vector_tile=True)`) |
 | `add_geoparquet(source, ...)` | Query local or remote GeoParquet with SQL/WHERE/limit |
 | `add_stream_layer(...)` | Stream live WebSocket, SSE, `AsyncIterator`, or Python updates with trails |
 | `add_gpu_band_math(...)` | Evaluate WebGL GPU raster band math (NDVI, NDWI, EVI, hillshade, slope) |

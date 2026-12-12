@@ -7585,8 +7585,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
         bandArrays[slot] = decodeFloat32(i);
       }
     }
-    const b0 = bandArrays[0] || decodeFloat32(0);
-    if (!b0 || b0.length < width * height) return;
+    const expectedLen = width * height;
+    const hasValidBand = bandArrays.some((arr) => arr && arr.length >= expectedLen);
+    if (!hasValidBand) return;
+    const b0 = bandArrays[0] || new Float32Array(expectedLen);
     const b1 = bandArrays[1];
     const b2 = bandArrays[2];
 

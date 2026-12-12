@@ -205,16 +205,19 @@ def _render_geojson_to_svg(
         f'  <g class="anymap-svg-vectors" clip-path="url(#{clip_id})">',
     ]
     for fc, paint in layers:
+        raw_fill = paint.get("fill-color") or paint.get("circle-color")
         fill_color = html_lib.escape(
-            str(paint.get("fill-color") or paint.get("circle-color") or "#2563eb")
+            raw_fill if isinstance(raw_fill, str) else "#2563eb"
         )
+        raw_stroke = paint.get("line-color") or paint.get("fill-outline-color")
         stroke_color = html_lib.escape(
-            str(paint.get("line-color") or paint.get("fill-outline-color") or "#1e293b")
+            raw_stroke if isinstance(raw_stroke, str) else "#1e293b"
         )
         opacity = 0.75
         for key in ("fill-opacity", "circle-opacity", "line-opacity"):
-            if paint.get(key) is not None:
-                opacity = float(paint[key])
+            val = paint.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                opacity = float(val)
                 break
         for feat in fc.get("features") or []:
             geom = feat.get("geometry") or {}
