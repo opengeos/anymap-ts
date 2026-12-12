@@ -61,30 +61,41 @@ class BrushLink:
                             for peer in self._widgets:
                                 if peer is src or not hasattr(peer, tname):
                                     continue
-                                if isinstance(new_val, list):
+                                if tname == "hovered_feature":
+                                    setattr(peer, tname, dict(new_val or {}))
+                                elif tname == "selected_features":
+                                    sel_list = list(new_val or [])
+                                    set_sel = getattr(
+                                        peer, "set_selected_features", None
+                                    )
+                                    if callable(set_sel):
+                                        set_sel(sel_list)
+                                    else:
+                                        setattr(peer, tname, sel_list)
+                                elif tname == "viewport_bounds":
+                                    bounds_list = list(new_val or [])
                                     old_peer = getattr(peer, tname, None)
                                     is_near_equal_bbox = (
-                                        tname == "viewport_bounds"
-                                        and isinstance(old_peer, list)
+                                        isinstance(old_peer, list)
                                         and len(old_peer) == 4
-                                        and len(new_val) == 4
+                                        and len(bounds_list) == 4
                                         and all(
                                             abs(float(a) - float(b)) < 1e-5
-                                            for a, b in zip(old_peer, new_val)
+                                            for a, b in zip(old_peer, bounds_list)
                                         )
                                     )
                                     if is_near_equal_bbox:
                                         continue
-                                    setattr(peer, tname, list(new_val))
-                                    if (
-                                        tname == "viewport_bounds"
-                                        and len(new_val) == 4
-                                        and callable(getattr(peer, "fit_bounds", None))
+                                    setattr(peer, tname, bounds_list)
+                                    if len(bounds_list) == 4 and callable(
+                                        getattr(peer, "fit_bounds", None)
                                     ):
-                                        peer.fit_bounds(list(new_val), duration=0)
+                                        peer.fit_bounds(bounds_list, duration=0)
+                                elif isinstance(new_val, list):
+                                    setattr(peer, tname, list(new_val))
                                 elif isinstance(new_val, dict):
                                     setattr(peer, tname, dict(new_val))
-                                else:
+                                elif new_val is not None:
                                     setattr(peer, tname, new_val)
                             if (
                                 tname == "selected_features"
