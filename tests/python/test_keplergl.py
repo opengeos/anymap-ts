@@ -104,8 +104,8 @@ class TestKeplerGLConfig:
         cfg = {"visState": {"layers": []}}
         m.set_config(cfg)
         assert m.config == cfg
-        calls = [c for c in m._js_calls if c["method"] == "setConfig"]
-        assert len(calls) == 1
+        assert m.get_state()["config"] == cfg
+        assert not m._js_calls
 
     def test_get_config(self):
         m = KeplerGLMap()
@@ -137,8 +137,15 @@ class TestKeplerGLFilter:
     def test_add_filter(self):
         m = KeplerGLMap()
         m.add_filter("data_1", "temperature", filter_type="range", value=[0, 100])
-        calls = [c for c in m._js_calls if c["method"] == "addFilter"]
-        assert len(calls) == 1
+        assert m.get_state()["config"]["visState"]["filters"] == [
+            {
+                "dataId": ["data_1"],
+                "name": ["temperature"],
+                "type": "range",
+                "value": [0, 100],
+            }
+        ]
+        assert not m._js_calls
 
 
 class TestKeplerGLFlyTo:
@@ -147,8 +154,9 @@ class TestKeplerGLFlyTo:
     def test_fly_to(self):
         m = KeplerGLMap()
         m.fly_to(-122.4, 37.8, zoom=12)
-        calls = [c for c in m._js_calls if c["method"] == "flyTo"]
-        assert len(calls) >= 1
+        assert m.get_state()["center"] == [-122.4, 37.8]
+        assert m.get_state()["zoom"] == 12
+        assert not m._js_calls
 
 
 def test_versioned_config_round_trip(tmp_path):
@@ -212,7 +220,7 @@ def test_fly_to_keeps_config_zoom(wrapped):
         m.fly_to(12, 40, zoom)
         assert m.zoom == expected
         assert m.config.get("config", m.config)["mapState"]["zoom"] == expected
-        assert m._js_calls[-1]["kwargs"]["zoom"] == expected
+        assert m.get_state()["zoom"] == expected
 
 
 def test_replay_only_commands_outside_snapshot():
@@ -242,3 +250,28 @@ def test_dict_requires_geojson_or_fields_and_rows():
         m.add_data({"lat": [1], "lng": [2]})
     m.add_data({"type": "GeometryCollection", "geometries": []}, name="shapes")
     assert m.datasets["shapes"]["data"]["type"] == "geojson"
+
+
+def test_camera_traits_override_previous_config():
+    m = KeplerGLMap(config={"mapState": {"longitude": 11, "latitude": 42, "zoom": 5}})
+    assert (m.center, m.zoom) == ([11, 42], 5)
+    m.zoom = 12
+    m.fly_to(14, 41)
+    assert m.zoom == 12
+    m.center = [1, 2]
+    m.set_zoom(3)
+    assert m.center == [1, 2]
+    assert m.config["mapState"] == {"longitude": 1, "latitude": 2, "zoom": 3}
+    m.set_config({"mapState": {"zoom": 7}})
+    assert (m.center, m.zoom) == ([1, 2], 7)
+    assert not m._js_calls
+
+
+def test_dataset_path_errors(tmp_path):
+    m = KeplerGLMap()
+    path = tmp_path / "data.parquet"
+    with pytest.raises(ValueError, match="does not exist"):
+        m.add_data(path)
+    path.touch()
+    with pytest.raises(ValueError, match="Unsupported dataset file type"):
+        m.add_data(path)

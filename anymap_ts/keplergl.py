@@ -98,15 +98,47 @@ class KeplerGLMap(MapWidget):
             **kwargs,
         )
         self.datasets = {}
+        self._syncing_camera = False
+        self._load_camera()
+        self.observe(self._sync_camera, names=["config", "center", "zoom"])
+
+    def _load_camera(self) -> None:
+        """Initialize camera traits from a full or partial Kepler configuration."""
+        state = self.config.get("config", self.config).get("mapState", {})
+        self.center = [
+            state.get("longitude", self.center[0]),
+            state.get("latitude", self.center[1]),
+        ]
+        self.zoom = state.get("zoom", self.zoom)
+
+    def _sync_camera(self, change: dict) -> None:
+        """Keep existing saved views consistent with direct trait assignments."""
+        if self._syncing_camera:
+            return
+        self._syncing_camera = True
+        try:
+            if change["name"] == "config":
+                self._load_camera()
+                return
+            config = dict(self.config.get("config", self.config))
+            if "mapState" in config:
+                config["mapState"] = {
+                    **config["mapState"],
+                    "longitude": self.center[0],
+                    "latitude": self.center[1],
+                    "zoom": self.zoom,
+                }
+                self.config = (
+                    {**self.config, "config": config}
+                    if "config" in self.config
+                    else config
+                )
+        finally:
+            self._syncing_camera = False
 
     # -------------------------------------------------------------------------
     # Data Methods
     # -------------------------------------------------------------------------
-
-    def _record_snapshot_call(self, method: str, **kwargs: Any) -> None:
-        """Keep the call history without sending or replaying trait-backed changes."""
-        call = self._build_js_call(method, (), kwargs)
-        self._js_calls.append({**call, "replay": False})
 
     def add_data(
         self,
@@ -132,9 +164,6 @@ class KeplerGLMap(MapWidget):
                 "data": processed_data,
             },
         }
-
-        # Keep history lightweight, especially after replacement or removal.
-        self._record_snapshot_call("addData", dataId=dataset_id)
 
     @staticmethod
     def _to_json_value(val: Any) -> Any:
@@ -250,24 +279,27 @@ class KeplerGLMap(MapWidget):
                 is_file = path.is_file()
             except OSError as exc:
                 raise ValueError("Invalid dataset path") from exc
-            if is_file:
-                if path.suffix.lower() in [".geojson", ".json"]:
-                    with open(path) as f:
-                        geojson = json.load(f)
-                    if not isinstance(geojson, (dict, list)):
-                        raise ValueError("Expected a JSON object or list of records")
-                    return self._process_data(geojson)
-                elif path.suffix.lower() == ".csv":
-                    try:
-                        import pandas as pd
-                    except ImportError as exc:
-                        raise ImportError(
-                            "pandas is required to load CSV files. "
-                            "Install with: pip install pandas"
-                        ) from exc
-                    return self._process_data(pd.read_csv(path))
+            if not is_file:
+                raise ValueError(f"Dataset file does not exist: {path}")
+            if path.suffix.lower() in [".geojson", ".json"]:
+                with open(path) as f:
+                    geojson = json.load(f)
+                if not isinstance(geojson, (dict, list)):
+                    raise ValueError("Expected a JSON object or list of records")
+                return self._process_data(geojson)
+            elif path.suffix.lower() == ".csv":
+                try:
+                    import pandas as pd
+                except ImportError as exc:
+                    raise ImportError(
+                        "pandas is required to load CSV files. "
+                        "Install with: pip install pandas"
+                    ) from exc
+                return self._process_data(pd.read_csv(path))
 
-            raise ValueError(f"Expected an existing CSV, JSON or GeoJSON file: {path}")
+            raise ValueError(
+                f"Unsupported dataset file type {path.suffix!r}, expected CSV or JSON"
+            )
 
         raise TypeError("Unsupported Kepler.gl dataset")
 
@@ -281,7 +313,6 @@ class KeplerGLMap(MapWidget):
             datasets = dict(self.datasets)
             del datasets[name]
             self.datasets = datasets
-        self._record_snapshot_call("removeData", dataId=name)
 
     # -------------------------------------------------------------------------
     # Configuration Methods
@@ -294,7 +325,6 @@ class KeplerGLMap(MapWidget):
             config: Configuration dict.
         """
         self.config = config
-        self._record_snapshot_call("setConfig", config=config)
 
     def get_config(self) -> Dict:
         """Get the current KeplerGL configuration.
@@ -360,7 +390,6 @@ class KeplerGLMap(MapWidget):
             filter_config["value"] = value
 
         self._append_vis_item("filters", filter_config)
-        self._record_snapshot_call("addFilter", filter=filter_config)
 
     # -------------------------------------------------------------------------
     # Layer Methods
@@ -404,24 +433,10 @@ class KeplerGLMap(MapWidget):
         layer_config["config"].update(kwargs)
 
         self._append_vis_item("layers", layer_config)
-        self._record_snapshot_call("addLayer", layer=layer_config)
 
     # -------------------------------------------------------------------------
     # View Methods
     # -------------------------------------------------------------------------
-
-    def set_center(self, lng: float, lat: float) -> None:
-        """Set the center and keep any saved camera in sync."""
-        self.fly_to(lng, lat)
-
-    def set_zoom(self, zoom: float) -> None:
-        """Change zoom without resetting the configured center."""
-        state = self.config.get("config", self.config).get("mapState", {})
-        self.fly_to(
-            state.get("longitude", self.center[0]),
-            state.get("latitude", self.center[1]),
-            zoom,
-        )
 
     def fly_to(
         self,
@@ -436,22 +451,10 @@ class KeplerGLMap(MapWidget):
             lat: Target latitude.
             zoom: Target zoom level.
         """
-        self.center = [lng, lat]
-        config = dict(self.config.get("config", self.config))
-        if zoom is None:
-            zoom = config.get("mapState", {}).get("zoom", self.zoom)
-        self.zoom = zoom
-        if "mapState" in config:
-            config["mapState"] = {
-                **config["mapState"],
-                "longitude": lng,
-                "latitude": lat,
-                "zoom": self.zoom,
-            }
-            self.config = (
-                {**self.config, "config": config} if "config" in self.config else config
-            )
-        self._record_snapshot_call("flyTo", lng=lng, lat=lat, zoom=self.zoom)
+        with self.hold_sync():
+            self.center = [lng, lat]
+            if zoom is not None:
+                self.zoom = zoom
 
     # -------------------------------------------------------------------------
     # HTML Export
@@ -472,8 +475,7 @@ class KeplerGLMap(MapWidget):
                 "js_calls": [
                     call
                     for call in self._js_calls
-                    if call.get("replay", True)
-                    and call["method"] not in ("addData", "removeData")
+                    if call["method"] not in ("addData", "removeData")
                 ],
             }
         )

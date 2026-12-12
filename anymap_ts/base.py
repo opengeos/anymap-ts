@@ -216,11 +216,7 @@ class MapWidget(anywidget.AnyWidget):
             after_id = content.get("after_id", 0)
             if not isinstance(after_id, (int, float)):
                 after_id = 0
-            pending = [
-                call
-                for call in self._js_calls
-                if call.get("id", 0) > after_id and call.get("replay", True)
-            ]
+            pending = [call for call in self._js_calls if call.get("id", 0) > after_id]
             if pending:
                 self.send({"type": "js_calls_replay", "calls": pending})
 

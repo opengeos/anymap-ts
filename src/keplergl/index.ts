@@ -48,10 +48,14 @@ function processData(k: Runtime['KeplerGl'], data: Dataset['data']) {
   if (Array.isArray(data)) {
     // Kepler infers column names only from the first row.
     const columns = new Set<string>();
+    let shortest = Infinity;
     for (const row of data) {
-      for (const name of Object.keys(row)) columns.add(name);
+      const names = Object.keys(row);
+      shortest = Math.min(shortest, names.length);
+      for (const name of names) columns.add(name);
     }
     if (!columns.size) return { fields: [], rows: [] };
+    if (shortest === columns.size) return k.processRowObject(data);
     const defaults = Object.fromEntries(Array.from(columns, (name) => [name, null]));
     return k.processRowObject(data.map((row) => ({ ...defaults, ...row })));
   }
@@ -60,6 +64,13 @@ function processData(k: Runtime['KeplerGl'], data: Dataset['data']) {
   if (geo.type === 'FeatureCollection') return k.processGeojson(geo);
   const feature = geo.type === 'Feature' ? geo : { type: 'Feature', properties: {}, geometry: geo };
   return k.processGeojson({ type: 'FeatureCollection', features: [feature] });
+}
+
+// Configurations are JSON documents. Ignore only the three camera traits,
+// leaving pitch, bearing and other saved map options on the full load path.
+function nonCameraConfig(config: Config) {
+  const { longitude, latitude, zoom, ...rest } = config.mapState ?? {};
+  return JSON.stringify({ ...config, mapState: rest });
 }
 
 function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
@@ -312,10 +323,20 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
     'change:config': () => {
       if (syncing) return;
-      config = getConfig();
-      cameraPending = false;
-      configPending = true;
-      dirty = true;
+      const next = getConfig();
+      const cameraOnly = nonCameraConfig(next) === nonCameraConfig(config);
+      config = next;
+      if (cameraOnly) {
+        // Python mirrors camera changes in mapState for subsequent exports.
+        // Keep the current editor and datasets mounted during these moves.
+        const view = next.mapState ?? {};
+        center = [view.longitude ?? center[0], view.latitude ?? center[1]];
+        zoom = view.zoom ?? zoom;
+        cameraPending = true;
+      } else {
+        configPending = true;
+        dirty = true;
+      }
       schedule();
     },
     'change:center': () => {
@@ -332,8 +353,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
     'change:_js_calls': () => applyCalls(model.get('_js_calls') ?? []),
     'msg:custom': (msg) => {
-      if (msg.type === 'js_call') applyCalls([msg.call]);
-      if (msg.type === 'js_calls_replay') applyCalls(msg.calls);
+      if (msg?.type === 'js_call' && msg.call) applyCalls([msg.call]);
+      if (msg?.type === 'js_calls_replay' && Array.isArray(msg.calls)) applyCalls(msg.calls);
     },
   };
   for (const [name, fn] of Object.entries(listeners)) model.on(name, fn);
