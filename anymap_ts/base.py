@@ -222,6 +222,7 @@ class MapWidget(anywidget.AnyWidget):
         self._id_counter: int = 0
         self._pending_rpcs: dict[str, asyncio.Future[Any]] = {}
         self._binary_replay_buffers: dict[int, list[bytes | memoryview]] = {}
+        self._no_html_fallback_call_ids: set[int] = set()
         self.observe(self._handle_js_events, names=["_js_events"])
         self.on_msg(self._on_custom_msg)
 
@@ -618,7 +619,11 @@ class MapWidget(anywidget.AnyWidget):
         exported: list[dict[str, Any]] = []
         for call in calls:
             cid = call.get("id")
-            if isinstance(cid, int) and cid in self._binary_replay_buffers:
+            if (
+                isinstance(cid, int)
+                and cid in self._binary_replay_buffers
+                and cid not in self._no_html_fallback_call_ids
+            ):
                 call_kwargs = dict(call.get("kwargs") or {})
                 if "buffersBase64" not in call_kwargs:
                     call_kwargs["buffersBase64"] = [

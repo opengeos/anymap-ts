@@ -256,7 +256,7 @@ class GridMap:
                 )
             cells.append(
                 f'<div class="grid-cell">{header}'
-                f'<iframe srcdoc="{srcdoc}" title="Map {idx + 1}"></iframe></div>'
+                f'<iframe srcdoc="{srcdoc}" sandbox="allow-scripts" title="Map {idx + 1}"></iframe></div>'
             )
 
         doc = f"""<!DOCTYPE html>

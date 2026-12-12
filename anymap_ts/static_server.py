@@ -57,7 +57,16 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
         return None
 
     def end_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        is_bundled = Path(self.directory).resolve() == STATIC_DIR.resolve()
+        if is_bundled:
+            self.send_header("Access-Control-Allow-Origin", "*")
+        else:
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin.startswith(
+                ("http://127.0.0.1", "http://localhost", "http://[::1]")
+            ):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Cache-Control", "public, max-age=3600")

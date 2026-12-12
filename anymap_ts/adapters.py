@@ -302,7 +302,12 @@ def geoparquet_to_geojson(
     columns: list[str] | None = None,
     geometry_column: str | None = None,
 ) -> dict[str, Any]:
-    """Read a local Parquet/GeoParquet file into GeoJSON with optional SQL filtering."""
+    """Read a local Parquet/GeoParquet file into GeoJSON with optional SQL filtering.
+
+    Warning:
+        ``sql`` and ``where`` are executed directly inside a local DuckDB
+        connection. Pass only trusted SQL clauses, never untrusted user input.
+    """
     path_str = str(path)
 
     # Prefer DuckDB when SQL filtering or limit is requested

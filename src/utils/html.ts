@@ -80,7 +80,7 @@ export function sanitizeHtml(html: string): string {
       }
       for (const attr of Array.from(child.attributes)) {
         const name = attr.name.toLowerCase();
-        if (name.startsWith('on') || name === 'srcdoc') {
+        if (name.startsWith('on') || name === 'srcdoc' || name === 'style') {
           child.removeAttribute(attr.name);
         } else if (URL_ATTRIBUTES.has(name) && isUnsafeUrl(attr.value)) {
           child.removeAttribute(attr.name);

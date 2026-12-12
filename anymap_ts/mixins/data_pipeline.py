@@ -74,12 +74,13 @@ class DataPipelineMixin:
         }
         # Note: buffersBase64 is computed lazily in MapWidget._get_export_js_calls()
         # during to_html()/to_dict() so live notebook sessions avoid duplicating
-        # large binary payloads inside _js_calls.
+        # large binary payloads inside _js_calls. Keep _binary_replay_buffers
+        # intact so live view reconnects still replay binary frames.
         self.call_js_method_binary("addGeoArrowLayer", buffers, **call_kwargs)  # type: ignore[attr-defined]
         if not embed_html_fallback:
             last_id = self._js_calls[-1].get("id")  # type: ignore[attr-defined]
-            if isinstance(last_id, int):
-                self._binary_replay_buffers.pop(last_id, None)  # type: ignore[attr-defined]
+            if isinstance(last_id, int) and hasattr(self, "_no_html_fallback_call_ids"):
+                self._no_html_fallback_call_ids.add(last_id)  # type: ignore[attr-defined]
         layers = getattr(self, "_layers", {})
         self._layers = {  # type: ignore[attr-defined]
             **layers,
@@ -184,7 +185,12 @@ class DataPipelineMixin:
         fit_bounds: bool = True,
         **kwargs: Any,
     ) -> str:
-        """Execute a DuckDB spatial SQL query and visualize the resulting features.
+        """Execute a trusted DuckDB spatial SQL query and visualize the resulting features.
+
+        Warning:
+            When ``local=True``, ``sql`` executes directly in an unrestricted
+            local DuckDB session (which can read/write local files). Pass only
+            trusted SQL strings, never untrusted user input.
 
         Args:
             sql: SQL query returning geometries (or ``lng``/``lat`` columns).

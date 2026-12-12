@@ -1097,26 +1097,29 @@ class LeafletMap(OGCMixin, MapWidget):
         popup_id: str | None = None,
         max_width: int = 300,
         close_button: bool = True,
+        allow_html: bool = False,
     ) -> None:
         """Add a standalone popup at a location.
 
         Args:
             lng: Longitude.
             lat: Latitude.
-            content: HTML content for the popup.
+            content: Popup text (escaped by default; pass ``allow_html=True``
+                to allow sanitized HTML).
             popup_id: Unique popup ID.
             max_width: Maximum popup width in pixels.
             close_button: Whether to show a close button.
+            allow_html: Allow sanitized rich HTML in popup content.
         """
-        self.call_js_method(
-            "addPopup",
-            lng,
-            lat,
-            content=content,
-            id=popup_id,
-            maxWidth=max_width,
-            closeButton=close_button,
-        )
+        kw: dict[str, Any] = {
+            "content": content,
+            "id": popup_id,
+            "maxWidth": max_width,
+            "closeButton": close_button,
+        }
+        if allow_html:
+            kw["allowHtml"] = True
+        self.call_js_method("addPopup", lng, lat, **kw)
 
     def remove_popup(self, popup_id: str) -> None:
         """Remove a popup.

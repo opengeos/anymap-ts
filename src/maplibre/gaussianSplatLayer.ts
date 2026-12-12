@@ -42,8 +42,9 @@ export function parseSplatBuffer(
   const colors = new Float32Array(count * 4);
   const sizes = new Float32Array(count);
 
-  const f32 = new Float32Array(buffer);
-  const u8 = new Uint8Array(buffer);
+  const byteLen = count * bytesPerSplat;
+  const f32 = new Float32Array(buffer, 0, byteLen / 4);
+  const u8 = new Uint8Array(buffer, 0, byteLen);
 
   for (let i = 0; i < count; i++) {
     const fBase = i * 8;

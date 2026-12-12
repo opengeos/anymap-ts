@@ -9,6 +9,13 @@ from urllib.request import Request, urlopen
 
 
 def _http_get_json(url: str, timeout: int = 30) -> dict[str, Any]:
+    from urllib.parse import urlsplit
+
+    scheme = urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"Unsupported URL scheme {scheme!r}; only 'http' and 'https' are allowed."
+        )
     req = Request(
         url, headers={"User-Agent": "anymap-ts", "Accept": "application/json"}
     )

@@ -50,6 +50,7 @@ webapps = [
 analytics = [
     "pyarrow>=15.0.0",
     "duckdb>=1.0.0",
+    "shapely>=2.0.0",
     "xarray>=2024.1.0",
     "mapclassify>=2.6.0",
 ]

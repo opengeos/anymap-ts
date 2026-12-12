@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,18 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .base import MapWidget
+
+
+_SAFE_CSS_COLOR_RE = re.compile(
+    r"^(?:#[0-9a-fA-F]{3,8}|rgba?\([\d\s.,%/+-]+\)|hsla?\([\d\s.,%degturnrad/+-]+\)|[a-zA-Z]+)$"
+)
+
+
+def _safe_css_color(value: object, fallback: str = "#3388ff") -> str:
+    s = str(value or "").strip()
+    if _SAFE_CSS_COLOR_RE.match(s):
+        return s
+    return fallback
 
 
 def build_cartographic_html(
@@ -58,7 +71,7 @@ def build_cartographic_html(
     if legend_items:
         rows = []
         for item in legend_items:
-            col = html_lib.escape(str(item.get("color", "#3388ff")), quote=True)
+            col = _safe_css_color(item.get("color", "#3388ff"))
             lbl = html_lib.escape(str(item.get("label", "")))
             rows.append(
                 f'<div style="display:flex;align-items:center;gap:8px;margin:3px 0;">'

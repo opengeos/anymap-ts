@@ -71,6 +71,12 @@ export abstract class BaseMapRenderer<TMap> {
     this.registerMethod('addUnifiedTimeControl', this.handleAddUnifiedTimeControl.bind(this));
     this.registerMethod('removeUnifiedTimeControl', this.handleRemoveUnifiedTimeControl.bind(this));
     this.registerMethod('setTimeControlStep', this.handleSetTimeControlStep.bind(this));
+    this.registerMethod('setSelectedFeatures', (_args, kwargs) => {
+      const features = Array.isArray(kwargs.features)
+        ? (kwargs.features as Array<Record<string, unknown>>)
+        : [];
+      this.setSelectedFeatures(features);
+    });
   }
 
   /**

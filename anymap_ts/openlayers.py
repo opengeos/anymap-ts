@@ -992,15 +992,21 @@ class OpenLayersMap(OGCMixin, MapWidget):
         lng: float,
         lat: float,
         content: str,
+        allow_html: bool = False,
     ) -> None:
         """Show a popup at a location.
 
         Args:
             lng: Longitude.
             lat: Latitude.
-            content: HTML content for the popup.
+            content: Popup text (escaped by default; pass ``allow_html=True``
+                to allow sanitized HTML).
+            allow_html: Allow sanitized rich HTML in popup content.
         """
-        self.call_js_method("showPopup", lng=lng, lat=lat, content=content)
+        kw: dict[str, Any] = {"lng": lng, "lat": lat, "content": content}
+        if allow_html:
+            kw["allowHtml"] = True
+        self.call_js_method("showPopup", **kw)
 
     def remove_popup(self) -> None:
         """Remove/close the current popup."""

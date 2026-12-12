@@ -2,9 +2,12 @@
  * Browser-side GeoParquet & spatial SQL execution via lazy-loaded DuckDB-Wasm.
  *
  * Dynamically imports `@duckdb/duckdb-wasm` only on first use so maps that do
- * not load remote GeoParquet pay zero startup cost. Note: default bundles and
- * the DuckDB worker are loaded from jsDelivr at runtime, so network access is
- * required when querying remote URLs in the browser.
+ * not load remote GeoParquet pay zero startup cost.
+ *
+ * Security note: default bundles and the DuckDB worker are fetched at runtime
+ * from jsDelivr via `duckdb.getJsDelivrBundles()` without Subresource Integrity
+ * hashes (Web Workers loaded via `importScripts` do not support SRI). Only use
+ * remote browser GeoParquet / SQL querying when jsDelivr is a trusted origin.
  */
 
 import type { Feature, FeatureCollection, Geometry } from 'geojson';

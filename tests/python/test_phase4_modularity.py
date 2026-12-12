@@ -68,7 +68,8 @@ class TestLocalStaticServer:
             with urlopen(f"{url}/hello.js", timeout=5) as resp:
                 assert resp.status == 200
                 assert resp.read().decode("utf-8") == "export default 42;"
-                assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+                # Custom directories must not broadcast Access-Control-Allow-Origin: *
+                assert resp.headers.get("Access-Control-Allow-Origin") is None
             with pytest.raises(HTTPError) as exc_info:
                 urlopen(f"{url}/secret.txt", timeout=5)
             assert exc_info.value.code == 403
