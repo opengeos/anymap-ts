@@ -316,6 +316,7 @@ Python handles events in `MapWidget._handle_js_events()`.
 | `RUSTGIS_WEB_URL` | RustGISMap | Optional self-hosted or local RustGIS web app URL (defaults to `https://web.rustgis.app/`) |
 | `ARCGIS_API_KEY` | ArcGISMap | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
 | `AZURE_MAPS_KEY` | AzureMapsMap | Azure Maps subscription key for Azure Maps Web SDK v3 basemaps, traffic, and weather overlays |
+| `ANYMAP_MCP_WORKSPACE` | `anymap-ts-mcp` / `MapMcpServer` | Workspace directory confining MCP file reads and writes (defaults to current working directory) |
 | `ANYMAP_USE_CDN` | All MapWidget subclasses | Enable external CDN bundle loading (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All MapWidget subclasses | Custom base URL for anymap-ts bundles (defaults to jsDelivr). Kepler.gl and its integrity-checked third-party dependencies load separately from jsDelivr. |
 
@@ -351,6 +352,7 @@ zensical build
 - HTML export (`to_html()`) generates standalone files with embedded JavaScript
 - User-provided URLs for tiles/WMS are passed through to the frontend
 - No sanitization of GeoJSON properties (displayed as-is in popups)
+- **MCP server**: `anymap-ts-mcp` / `anymap-ts mcp` confines file reads/writes strictly to `--workspace` (`ANYMAP_MCP_WORKSPACE`), blocks secret constructor parameters, redacts secrets on exports, and restricts `--transport http` and the live preview server to loopback hosts with `Host`/`Origin` validation.
 
 ## Release Process
 

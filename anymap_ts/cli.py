@@ -434,6 +434,33 @@ def build_parser() -> argparse.ArgumentParser:
     srv.add_argument(
         "--port", type=int, default=8765, help="Port to bind (default: 8765)."
     )
+
+    mcp_cmd = sub.add_parser(
+        "mcp",
+        help="Run the Model Context Protocol (MCP) server for AI clients (stdio or loopback HTTP).",
+    )
+    mcp_cmd.add_argument(
+        "--transport",
+        choices=("stdio", "http"),
+        default="stdio",
+        help="MCP transport mode (default: stdio).",
+    )
+    mcp_cmd.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Loopback bind host for HTTP transport (default: 127.0.0.1).",
+    )
+    mcp_cmd.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port for HTTP transport (default: 8765).",
+    )
+    mcp_cmd.add_argument(
+        "--workspace",
+        default=None,
+        help="Directory confining file read/write operations (default: current working directory).",
+    )
     return parser
 
 
@@ -486,6 +513,16 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             stop_static_server()
         return 0
+
+    if args.command == "mcp":
+        from .mcp_server import run_mcp_server
+
+        return run_mcp_server(
+            transport=args.transport,
+            host=args.host,
+            port=args.port,
+            workspace_dir=args.workspace,
+        )
 
     return 1
 

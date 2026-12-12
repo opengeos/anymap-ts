@@ -1,6 +1,6 @@
 # anymap-ts
 
-A comprehensive Python and TypeScript interactive mapping library built on [anywidget](https://anywidget.dev/). Create GPU-accelerated 2D/3D maps, live analytical workbenches, scrollytelling stories, and publication-ready print layouts across **eleven mapping engines** (MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, and RustGIS) with one unified API.
+A comprehensive Python and TypeScript interactive mapping library built on [anywidget](https://anywidget.dev/). Create GPU-accelerated 2D/3D maps, live analytical workbenches, scrollytelling stories, and publication-ready print layouts across **sixteen mapping engines** (MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, RustGIS, ArcGIS Maps SDK, D3-Geo, Globe.gl, Azure Maps, and Apache ECharts) with one unified API.
 
 [![image](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/opengeos/anymap-ts/blob/main)
 [![notebook-link](https://img.shields.io/badge/notebook-link-e2d610?logo=jupyter&logoColor=white)](https://notebook.link/github/opengeos/anymap-ts/)
@@ -19,7 +19,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 ## Key Capabilities
 
 - **One-line `explore()` and declarative `MapSpec`**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in a single call, or compose JSON-serializable `MapSpec` / `Layer` / `Encoding` definitions.
-- **Eleven unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, and RustGIS behind a shared `MapWidget` protocol (`recommend_backend()`).
+- **Sixteen unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, RustGIS, ArcGIS, D3-Geo, Globe.gl, Azure Maps, and Apache ECharts behind a shared `MapWidget` protocol (`recommend_backend()`).
 - **Zero-copy GeoArrow binary transport & local vector tiling**: Stream Points, LineStrings, and extruded Polygons/MultiPolygons directly over binary anywidget comm buffers (`add_geoarrow()`) with zero JSON round-tripping, and tile oversized local datasets (> 50 MB) via `add_local_vector_tiles()` or opt-in `add_vector(..., auto_vector_tile=True)`.
 - **Real-time streaming & interactive data workbench**: Render WebSocket, SSE, `AsyncIterator`, and Python-pushed feeds with bounded GPU ring buffers and trails (`add_stream_layer()`), inspect data with dockable Attribute Tables (`add_attribute_table()`), run DuckDB-Wasm spatial SQL (`add_sql_console()`, `add_geoparquet()`), search STAC catalogs (`add_stac_search()`), scrub 4D Zarr dimensions (`add_zarr_scrubber()`), and compute safe Python or WebGL GPU raster band math (`add_band_math_layer()`, `add_gpu_band_math()`).
 - **Next-gen 3D GIS & universal reactive brushing**: Render anisotropic 3D Gaussian Splats (`.splat`, `.ply`, `.spz`), run solar shadow lighting (`solar_position()`, `add_sun_control()`), 3D viewsheds (`compute_viewshed()`, `add_viewshed()`), 3D distance/slope/cut-fill volume measurements, indoor floor switching (`add_indoor_control()`), and cross-backend Box/Lasso selection + brushing (`add_selection_control()`, `link_brushing()`).
@@ -177,6 +177,31 @@ apply_action(m1, {"type": "fly_to", "lng": -122.4, "lat": 37.8, "zoom": 13})
 server = MapMcpServer({"primary": m1})
 ```
 
+### MCP Server for AI Assistants (`anymap-ts-mcp`)
+
+Run the built-in zero-dependency Model Context Protocol server over `stdio` (default) or loopback HTTP to let Claude Desktop, Claude Code, Cursor, Antigravity, or VS Code build, preview, and export maps across all 16 backends:
+
+```bash
+# Default stdio transport
+anymap-ts-mcp --workspace /path/to/your/project
+
+# Or via the main CLI / loopback Streamable HTTP transport
+anymap-ts mcp --transport http --host 127.0.0.1 --port 8765
+```
+
+Add to Claude Desktop, Cursor, or Antigravity (`mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "anymap-ts": {
+      "command": "anymap-ts-mcp",
+      "args": ["--workspace", "/path/to/your/project"]
+    }
+  }
+}
+```
+
 ### Air-Gapped Offline Asset CLI (`anymap-ts`)
 
 ```bash
@@ -202,6 +227,8 @@ anymap-ts serve ./offline-assets --port 8765
 | `GOOGLE_MAPS_API_KEY` | `GoogleMapsMap`, `CesiumMap` | Google Maps JS API key (restrict by HTTP referrer in Google Cloud Console; also used optionally for Cesium Google 3D Tiles) |
 | `RUSTGIS_WEB_URL` | `RustGISMap` | Optional self-hosted or local RustGIS web app URL (defaults to `https://web.rustgis.app/`) |
 | `ARCGIS_API_KEY` | `ArcGISMap` | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
+| `AZURE_MAPS_KEY` | `AzureMapsMap` | Azure Maps subscription key for Azure Maps Web SDK v3 basemaps, traffic, and weather overlays |
+| `ANYMAP_MCP_WORKSPACE` | `anymap-ts-mcp` | Workspace directory confining MCP file reads/writes (defaults to current working directory) |
 | `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
 
@@ -250,4 +277,6 @@ MIT License. See [LICENSE](LICENSE) for details.
 - [ArcGIS Maps SDK for JavaScript](https://developers.arcgis.com/javascript/latest/)
 - [D3-Geo](https://d3js.org/d3-geo)
 - [Globe.gl](https://globe.gl/)
+- [Azure Maps](https://azure.microsoft.com/products/azure-maps)
+- [Apache ECharts](https://echarts.apache.org/)
 - [anywidget](https://anywidget.dev/)

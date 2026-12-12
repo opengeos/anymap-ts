@@ -101,6 +101,42 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
             "features": {"type": "array"},
         },
     },
+    "add_tile_layer": {
+        "description": "Add a custom XYZ raster tile layer URL.",
+        "required": ["url"],
+        "properties": {
+            "url": {"type": "string"},
+            "name": {"type": "string"},
+            "opacity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "attribution": {"type": "string"},
+        },
+    },
+    "add_layer_control": {
+        "description": "Add a layer visibility control overlay.",
+        "required": [],
+        "properties": {
+            "position": {"type": "string"},
+        },
+    },
+    "add_choropleth": {
+        "description": "Add a thematic choropleth layer colored by a numeric attribute column.",
+        "required": ["data", "column"],
+        "properties": {
+            "data": {"type": "object"},
+            "column": {"type": "string"},
+            "name": {"type": "string"},
+            "cmap": {"type": "string"},
+        },
+    },
+    "add_heatmap": {
+        "description": "Add a point density heatmap layer.",
+        "required": ["data"],
+        "properties": {
+            "data": {"type": "array"},
+            "name": {"type": "string"},
+            "radius": {"type": "number", "minimum": 1},
+        },
+    },
 }
 
 
@@ -265,6 +301,27 @@ def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
         )
     elif action_type == "set_selected_features":
         widget.set_selected_features(params["features"])
+    elif action_type == "add_tile_layer":
+        widget.add_tile_layer(
+            params["url"],
+            **{k: v for k, v in params.items() if k != "url"},
+        )
+    elif action_type == "add_layer_control":
+        widget.add_layer_control(position=params.get("position", "top-right"))
+    elif action_type == "add_choropleth":
+        extra = {k: v for k, v in params.items() if k not in ("data", "column")}
+        # EChartsMap uses value_column while MapLibre/D3Geo/GlobeGL use column
+        if type(widget).__name__ == "EChartsMap":
+            widget.add_choropleth(
+                params["data"], value_column=params["column"], **extra
+            )
+        else:
+            widget.add_choropleth(params["data"], column=params["column"], **extra)
+    elif action_type == "add_heatmap":
+        widget.add_heatmap(
+            params["data"],
+            **{k: v for k, v in params.items() if k != "data"},
+        )
 
     return {"ok": True, "action": action_type, "state": describe_state(widget)}
 
