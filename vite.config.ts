@@ -74,6 +74,7 @@ export default defineConfig({
         'maplibre-geoagent': resolve(__dirname, 'examples/maplibre/geoagent_control.html'),
         'maplibre-geoagent-gee': resolve(__dirname, 'examples/maplibre/geoagent_gee.html'),
         'maplibre-pmtiles': resolve(__dirname, 'examples/maplibre/pmtiles_layer.html'),
+        'maplibre-workbench-streaming': resolve(__dirname, 'examples/maplibre/workbench_streaming.html'),
         // Other map libraries
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),
         mapbox: resolve(__dirname, 'examples/mapbox/index.html'),

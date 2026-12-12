@@ -105,6 +105,19 @@ cs.to_html(out / "cesium.html", title="Cesium E2E")
 grid = GridMap([lf, ml], columns=2, titles=["Leaflet Clusters", "MapLibre GeoArrow"])
 grid.to_html(out / "grid.html", title="GridMap E2E")
 grid.unlink()
+
+# Pillar 3: Streaming + Attribute Table + SQL Console + Zarr Scrubber + Band Math
+wb = MapLibreMap(center=[-122.41, 37.785], zoom=11, controls={})
+stream = wb.add_stream_layer(name="fleet-e2e", id_field="vid", trail_length=10, max_features=50)
+stream.push([
+    {"vid": "V1", "lng": -122.42, "lat": 37.78, "speed": 30},
+    {"vid": "V2", "lng": -122.40, "lat": 37.79, "speed": 45},
+])
+stream.push({"vid": "V1", "lng": -122.41, "lat": 37.785, "speed": 38})
+wb.add_attribute_table(cities_fc, title="US Cities Table")
+wb.add_sql_console(collapsed=False)
+wb.add_zarr_scrubber("demo-zarr", {"time": ["2024", "2025", "2026"], "depth": [0, 50]}, position="top-right")
+wb.to_html(out / "workbench.html", title="Workbench E2E")
 `;
     execFileSync(PYTHON_BIN, ['-c', pyScript], {
       cwd: REPO_ROOT,
@@ -198,5 +211,28 @@ grid.unlink()
     await expect(page.locator('.anymap-print-scale')).toBeVisible();
     const shot = await page.screenshot();
     expect(shot.byteLength).toBeGreaterThan(2000);
+  });
+
+  test('Streaming layer, dockable Attribute Table, SQL Console, and Zarr Scrubber work end-to-end', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'workbench.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('#map canvas').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.anymap-attribute-table')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-sql-console')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-zarr-scrubber')).toBeVisible({ timeout: 15000 });
+
+    // Filter Attribute Table to Austin
+    await page.locator('.anymap-attr-search').fill('Austin');
+    await expect(page.locator('.anymap-attr-count')).toHaveText('1 / 8 rows');
+
+    // Scrub Zarr dimension slider
+    const slider = page.locator('.anymap-zarr-scrubber input[type="range"]').first();
+    await slider.fill('2');
+    await slider.dispatchEvent('input');
+    await expect(page.locator('.anymap-zarr-val-time')).toHaveText('2026');
+
+    expect(errors).toEqual([]);
   });
 });

@@ -7,6 +7,10 @@ from typing import Any
 
 from ..adapters import geoparquet_to_geojson, xarray_to_image_overlay
 from ..geoarrow import pack_geoarrow_points
+from ..raster_math import band_math_to_image_overlay, compute_band_math
+from ..stac import build_zarr_scrubber_config, search_stac_catalog
+from ..streaming import StreamLayerHandle
+from ..utils import to_geojson
 
 
 class DataPipelineMixin:
@@ -312,3 +316,250 @@ class DataPipelineMixin:
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(bounds)  # type: ignore[attr-defined]
         return layer_id
+
+    def add_stream_layer(
+        self,
+        name: str | None = None,
+        url: str | None = None,
+        protocol: str = "push",
+        max_features: int = 1000,
+        trail_length: int = 0,
+        id_field: str | None = None,
+        color: str = "#22d3ee",
+        radius: float = 6.0,
+        opacity: float = 0.9,
+        initial_features: Any = None,
+        **kwargs: Any,
+    ) -> StreamLayerHandle:
+        """Create a real-time streaming geospatial layer (push, async, WebSocket, or SSE).
+
+        Returns a :class:`~anymap_ts.streaming.StreamLayerHandle` with ``.push()``,
+        ``.stream_async()``, ``.clear()``, and ``.remove()``.
+        """
+        layer_id: str = name or self._next_id("stream")  # type: ignore[attr-defined]
+        handle = StreamLayerHandle(
+            widget=self,
+            layer_id=layer_id,
+            max_features=max_features,
+            trail_length=trail_length,
+            id_field=id_field,
+        )
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addStreamLayer",
+            id=layer_id,
+            url=url,
+            protocol=protocol,
+            maxFeatures=max_features,
+            trailLength=trail_length,
+            idField=id_field,
+            color=color,
+            radius=radius,
+            opacity=opacity,
+            **kwargs,
+        )
+        if initial_features is not None:
+            handle.push(initial_features)
+        layers = getattr(self, "_layers", {})
+        self._layers = {  # type: ignore[attr-defined]
+            **layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "stream",
+                "protocol": protocol,
+                "max_features": max_features,
+                "trail_length": trail_length,
+            },
+        }
+        return handle
+
+    def push_stream_features(self, name: str, features: Any) -> None:
+        """Push a batch of features directly to an existing streaming layer by ID."""
+        self.call_js_method("pushStreamFeatures", id=name, features=features)  # type: ignore[attr-defined]
+
+    def remove_stream_layer(self, name: str) -> None:
+        """Remove a streaming layer by ID."""
+        self.call_js_method("removeStreamLayer", id=name)  # type: ignore[attr-defined]
+
+    def add_attribute_table(
+        self,
+        data: Any,
+        name: str | None = None,
+        columns: list[str] | None = None,
+        title: str = "Attribute Table",
+        collapsed: bool = False,
+        max_visible_rows: int = 200,
+    ) -> None:
+        """Attach an interactive sortable, filterable Attribute Table drawer with CSV export."""
+        payload = data
+        if not isinstance(data, (list, dict)):
+            payload = to_geojson(data)
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addAttributeTable",
+            name=name or title,
+            title=title,
+            data=payload,
+            columns=columns,
+            collapsed=collapsed,
+            maxVisibleRows=max_visible_rows,
+        )
+
+    def remove_attribute_table(self) -> None:
+        """Remove the dockable Attribute Table drawer."""
+        self.call_js_method("removeAttributeTable")  # type: ignore[attr-defined]
+
+    def add_sql_console(
+        self,
+        default_sql: str = "SELECT 'San Francisco' AS city, -122.4194 AS lng, 37.7749 AS lat",
+        presets: list[dict[str, str]] | None = None,
+        title: str = "DuckDB Spatial SQL",
+        layer_id: str = "sql-console-result",
+        collapsed: bool = False,
+    ) -> None:
+        """Attach an interactive browser-side DuckDB Spatial SQL Console drawer."""
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addSqlConsole",
+            title=title,
+            defaultSql=default_sql,
+            presets=presets,
+            layerId=layer_id,
+            collapsed=collapsed,
+        )
+
+    def remove_sql_console(self) -> None:
+        """Remove the SQL Console drawer."""
+        self.call_js_method("removeSqlConsole")  # type: ignore[attr-defined]
+
+    def add_band_math_layer(
+        self,
+        bands: dict[str, Any],
+        bounds: list[float] | tuple[float, float, float, float],
+        expression: str | None = None,
+        preset: str | None = None,
+        name: str | None = None,
+        colormap: str = "rdylgn",
+        vmin: float | None = None,
+        vmax: float | None = None,
+        nodata: float | None = None,
+        opacity: float = 0.85,
+        fit_bounds: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Evaluate a safe raster band math expression or preset and render as a map overlay."""
+        layer_id: str = name or self._next_id("band-math")  # type: ignore[attr-defined]
+        computed = compute_band_math(
+            bands,
+            expression=expression,
+            preset=preset,
+            nodata=nodata,
+        )
+        data_url, norm_bounds = band_math_to_image_overlay(
+            computed, bounds=bounds, colormap=colormap, vmin=vmin, vmax=vmax
+        )
+        west, south, east, north = norm_bounds
+        if hasattr(self, "add_image_layer"):
+            coordinates = [
+                [west, north],
+                [east, north],
+                [east, south],
+                [west, south],
+            ]
+            self.add_image_layer(  # type: ignore[attr-defined]
+                url=data_url,
+                coordinates=coordinates,
+                name=layer_id,
+                opacity=opacity,
+                **kwargs,
+            )
+        elif hasattr(self, "add_bitmap_layer"):
+            self.add_bitmap_layer(  # type: ignore[attr-defined]
+                image=data_url,
+                bounds=norm_bounds,
+                name=layer_id,
+                opacity=opacity,
+                **kwargs,
+            )
+        elif hasattr(self, "add_image_overlay"):
+            self.add_image_overlay(  # type: ignore[attr-defined]
+                url=data_url,
+                bounds=norm_bounds,
+                name=layer_id,
+                opacity=opacity,
+                **kwargs,
+            )
+        if fit_bounds and hasattr(self, "fit_bounds"):
+            self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
+        return layer_id
+
+    def add_zarr_scrubber(
+        self,
+        layer_id: str,
+        dimensions: dict[str, list[Any]],
+        initial: dict[str, Any] | None = None,
+        title: str = "Zarr Dimensions",
+        position: str = "bottom-left",
+    ) -> None:
+        """Attach an interactive multi-axis 4D Zarr dimension scrubber control."""
+        cfg = build_zarr_scrubber_config(
+            layer_id=layer_id,
+            dimensions=dimensions,
+            initial=initial,
+            title=title,
+            position=position,
+        )
+        self.call_js_method("addZarrScrubber", **cfg)  # type: ignore[attr-defined]
+
+    def remove_zarr_scrubber(self) -> None:
+        """Remove the Zarr dimension scrubber control."""
+        self.call_js_method("removeZarrScrubber")  # type: ignore[attr-defined]
+
+    def add_stac_search(
+        self,
+        catalog_url: str = "https://earth-search.aws.element84.com/v1",
+        collections: list[str] | None = None,
+        datetime: str | None = None,
+        limit: int = 15,
+        layer_id: str = "stac-search-results",
+        position: str = "top-right",
+    ) -> None:
+        """Attach an interactive STAC API catalog search panel to the map."""
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addStacSearch",
+            catalogUrl=catalog_url,
+            collections=collections,
+            datetime=datetime,
+            limit=limit,
+            layerId=layer_id,
+            position=position,
+        )
+
+    def remove_stac_search(self) -> None:
+        """Remove the STAC search panel."""
+        self.call_js_method("removeStacSearch")  # type: ignore[attr-defined]
+
+    def search_stac(
+        self,
+        catalog_url: str,
+        bbox: list[float] | tuple[float, float, float, float] | None = None,
+        collections: list[str] | None = None,
+        datetime: str | None = None,
+        query: dict[str, Any] | None = None,
+        limit: int = 20,
+        name: str = "stac-results",
+        fit_bounds: bool = True,
+    ) -> dict[str, Any]:
+        """Query a STAC API in Python, add matched footprints to the map, and return GeoJSON."""
+        fc = search_stac_catalog(
+            catalog_url=catalog_url,
+            bbox=bbox,
+            collections=collections,
+            datetime=datetime,
+            query=query,
+            limit=limit,
+        )
+        add_fn = getattr(self, "add_geojson", None)
+        if callable(add_fn) and fc.get("features"):
+            try:
+                add_fn(fc, name=name, fit_bounds=fit_bounds)
+            except TypeError:
+                add_fn(fc, name=name)
+        return fc
