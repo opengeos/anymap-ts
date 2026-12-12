@@ -47,4 +47,4 @@ print(get_backend_capabilities("cesium"))
 | OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | App UI | Yes (Native) | No | No |
 | Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | No | Yes | No | No |
 | Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes (Key Redacted) | HTML Only (iframe) | Yes (Key Redacted) | Yes (+Native SVG) | Yes |
-| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) | No (Esri CDN) | Yes (Zero WebGL) | Yes (Three.js) |
+| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) | No (Esri CDN) | Yes (Zero WebGL) | Yes (JS; presets use CDN) |

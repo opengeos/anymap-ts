@@ -13,31 +13,33 @@ import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { escapeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 
+const THREE_GLOBE_ASSET_BASE = 'https://unpkg.com/three-globe@2.45.7/example/img';
+
 export const GLOBE_TEXTURE_PRESETS: Record<string, { globe: string; bump: string; bg: string }> = {
   'blue-marble': {
-    globe: 'https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg',
-    bump: 'https://unpkg.com/three-globe/example/img/earth-topology.png',
-    bg: 'https://unpkg.com/three-globe/example/img/night-sky.png',
+    globe: `${THREE_GLOBE_ASSET_BASE}/earth-blue-marble.jpg`,
+    bump: `${THREE_GLOBE_ASSET_BASE}/earth-topology.png`,
+    bg: `${THREE_GLOBE_ASSET_BASE}/night-sky.png`,
   },
   night: {
-    globe: 'https://unpkg.com/three-globe/example/img/earth-night.jpg',
-    bump: 'https://unpkg.com/three-globe/example/img/earth-topology.png',
-    bg: 'https://unpkg.com/three-globe/example/img/night-sky.png',
+    globe: `${THREE_GLOBE_ASSET_BASE}/earth-night.jpg`,
+    bump: `${THREE_GLOBE_ASSET_BASE}/earth-topology.png`,
+    bg: `${THREE_GLOBE_ASSET_BASE}/night-sky.png`,
   },
   day: {
-    globe: 'https://unpkg.com/three-globe/example/img/earth-day.jpg',
-    bump: 'https://unpkg.com/three-globe/example/img/earth-topology.png',
-    bg: 'https://unpkg.com/three-globe/example/img/night-sky.png',
+    globe: `${THREE_GLOBE_ASSET_BASE}/earth-day.jpg`,
+    bump: `${THREE_GLOBE_ASSET_BASE}/earth-topology.png`,
+    bg: `${THREE_GLOBE_ASSET_BASE}/night-sky.png`,
   },
   dark: {
-    globe: 'https://unpkg.com/three-globe/example/img/earth-dark.jpg',
+    globe: `${THREE_GLOBE_ASSET_BASE}/earth-dark.jpg`,
     bump: '',
-    bg: 'https://unpkg.com/three-globe/example/img/night-sky.png',
+    bg: `${THREE_GLOBE_ASSET_BASE}/night-sky.png`,
   },
   topology: {
-    globe: 'https://unpkg.com/three-globe/example/img/earth-topology.png',
-    bump: 'https://unpkg.com/three-globe/example/img/earth-topology.png',
-    bg: 'https://unpkg.com/three-globe/example/img/night-sky.png',
+    globe: `${THREE_GLOBE_ASSET_BASE}/earth-topology.png`,
+    bump: `${THREE_GLOBE_ASSET_BASE}/earth-topology.png`,
+    bg: `${THREE_GLOBE_ASSET_BASE}/night-sky.png`,
   },
   none: {
     globe: '',
@@ -77,6 +79,11 @@ function toFiniteNumber(value: unknown): number {
   return NaN;
 }
 
+function finiteOr(value: unknown, fallback: number): number {
+  const n = toFiniteNumber(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /**
  * Convert a web-map zoom level `[0..12]` into a Globe.gl camera altitude `[0.15..4.0]`.
  */
@@ -104,6 +111,8 @@ interface LayerEntry {
   items: Record<string, unknown>[];
   options: Record<string, unknown>;
   autoLegendId?: string;
+  companionIds?: string[];
+  hiddenFromControl?: boolean;
 }
 
 /**
@@ -144,7 +153,8 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       return;
     }
 
-    this.applyInitialAppearance();
+    this.applyAppearance();
+    this.applyInitialPov();
     this.setupModelListeners();
     this.setupGlobeEvents();
     this.setupResizeObserver();
@@ -178,7 +188,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     return instance;
   }
 
-  private applyInitialAppearance(): void {
+  private applyAppearance(): void {
     if (!this.map) return;
     const presetKey = String(this.model.get('globe_texture') || 'blue-marble').toLowerCase();
     const preset = getOwn(GLOBE_TEXTURE_PRESETS, presetKey) ?? GLOBE_TEXTURE_PRESETS['blue-marble'];
@@ -192,22 +202,25 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const atmoAlt = Number(this.model.get('atmosphere_altitude') ?? 0.18);
     const showGrat = Boolean(this.model.get('show_graticules'));
 
-    if (globeImg) this.map.globeImageUrl(globeImg);
-    if (bumpImg) this.map.bumpImageUrl(bumpImg);
-    if (bgImg) this.map.backgroundImageUrl(bgImg);
+    this.map.globeImageUrl(globeImg);
+    this.map.bumpImageUrl(bumpImg);
+    this.map.backgroundImageUrl(bgImg || null);
     this.map.backgroundColor(bgColor);
     this.map.showAtmosphere(showAtmo);
     this.map.atmosphereColor(atmoColor);
     this.map.atmosphereAltitude(Number.isFinite(atmoAlt) ? Math.max(0, Math.min(1, atmoAlt)) : 0.18);
     this.map.showGraticules(showGrat);
 
+    this.applyAutoRotate();
+  }
+
+  private applyInitialPov(): void {
+    if (!this.map) return;
     const center = (this.model.get('center') as [number, number] | undefined) ?? [0, 20];
-    const altRaw = Number(this.model.get('altitude') ?? NaN);
-    const zoom = Number(this.model.get('zoom') ?? 2.0);
+    const altRaw = toFiniteNumber(this.model.get('altitude'));
+    const zoom = finiteOr(this.model.get('zoom'), 2.0);
     const altitude = Number.isFinite(altRaw) && altRaw > 0 ? altRaw : zoomToAltitude(zoom);
     this.map.pointOfView({ lat: Number(center[1] ?? 20), lng: Number(center[0] ?? 0), altitude }, 0);
-
-    this.applyAutoRotate();
   }
 
   private applyAutoRotate(): void {
@@ -272,6 +285,17 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     bind('change:show_graticules', () => {
       if (this.map) this.map.showGraticules(Boolean(this.model.get('show_graticules')));
     });
+    for (const trait of [
+      'globe_texture',
+      'globe_image_url',
+      'bump_image_url',
+      'background_image_url',
+      'background_color',
+      'atmosphere_color',
+      'atmosphere_altitude',
+    ]) {
+      bind(`change:${trait}`, () => this.applyAppearance());
+    }
   }
 
   protected onCenterChange(): void {
@@ -291,7 +315,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
   }
 
   protected onStyleChange(): void {
-    this.applyInitialAppearance();
+    this.applyAppearance();
   }
 
   // -------------------------------------------------------------------------
@@ -329,22 +353,35 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       .arcEndLat((d: object) => Number((d as Record<string, unknown>).endLat ?? 0))
       .arcEndLng((d: object) => Number((d as Record<string, unknown>).endLng ?? 0))
       .arcColor((d: object) => {
-        const c = (d as Record<string, unknown>).color ?? opts.color ?? ['#38bdf8', '#f43f5e'];
+        const rec = d as Record<string, unknown>;
+        const c = rec.color ?? rec.__color ?? ['#38bdf8', '#f43f5e'];
         return Array.isArray(c)
           ? c.map((x) => sanitizeCssColor(String(x)))
           : sanitizeCssColor(String(c));
       })
       .arcAltitude((d: object) => {
-        const a = toFiniteNumber((d as Record<string, unknown>).altitude);
-        return Number.isFinite(a) ? a : toFiniteNumber(opts.altitude) || null;
+        const rec = d as Record<string, unknown>;
+        const a = toFiniteNumber(rec.altitude);
+        if (Number.isFinite(a)) return a;
+        const fallback = toFiniteNumber(rec.__altitude);
+        return Number.isFinite(fallback) ? fallback : null;
       })
       .arcStroke((d: object) => {
-        const s = toFiniteNumber((d as Record<string, unknown>).stroke);
-        return Number.isFinite(s) ? s : toFiniteNumber(opts.stroke) || 0.6;
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.stroke, finiteOr(rec.__stroke, 0.6));
       })
-      .arcDashLength(toFiniteNumber(opts.dashLength) || 0.45)
-      .arcDashGap(toFiniteNumber(opts.dashGap) || 0.25)
-      .arcDashAnimateTime(Number.isFinite(toFiniteNumber(opts.dashAnimateTime)) ? toFiniteNumber(opts.dashAnimateTime) : 2200)
+      .arcDashLength((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dashLength, finiteOr(rec.__dashLength, finiteOr(opts.dashLength, 0.45)));
+      })
+      .arcDashGap((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dashGap, finiteOr(rec.__dashGap, finiteOr(opts.dashGap, 0.25)));
+      })
+      .arcDashAnimateTime((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dashAnimateTime, finiteOr(rec.__dashAnimateTime, finiteOr(opts.dashAnimateTime, 2200)));
+      })
       .arcLabel((d: object) => escapeHtml(String((d as Record<string, unknown>).label || '')));
   }
 
@@ -355,22 +392,22 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       ...entries.flatMap((e) => e.items),
       ...Array.from(this.markers.values()),
     ];
-    const opts = entries[entries.length - 1]?.options || {};
     this.map
       .pointsData(combined)
       .pointLat((d: object) => Number((d as Record<string, unknown>).lat ?? 0))
       .pointLng((d: object) => Number((d as Record<string, unknown>).lng ?? 0))
       .pointAltitude((d: object) => {
-        const a = toFiniteNumber((d as Record<string, unknown>).altitude);
-        return Number.isFinite(a) ? a : toFiniteNumber(opts.altitude) || 0.1;
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.altitude, finiteOr(rec.__altitude, 0.1));
       })
       .pointRadius((d: object) => {
-        const r = toFiniteNumber((d as Record<string, unknown>).radius);
-        return Number.isFinite(r) ? r : toFiniteNumber(opts.radius) || 0.4;
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.radius, finiteOr(rec.__radius, 0.4));
       })
-      .pointColor((d: object) =>
-        sanitizeCssColor(String((d as Record<string, unknown>).color ?? opts.color ?? '#f59e0b')),
-      )
+      .pointColor((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return sanitizeCssColor(String(rec.color ?? rec.__color ?? '#f59e0b'));
+      })
       .pointLabel((d: object) => escapeHtml(String((d as Record<string, unknown>).label || '')));
   }
 
@@ -378,18 +415,27 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     if (!this.map) return;
     const entries = this.collectVisible('rings');
     const combined = entries.flatMap((e) => e.items);
-    const opts = entries[entries.length - 1]?.options || {};
     this.map
       .ringsData(combined)
       .ringLat((d: object) => Number((d as Record<string, unknown>).lat ?? 0))
       .ringLng((d: object) => Number((d as Record<string, unknown>).lng ?? 0))
       .ringColor((d: object) => {
-        const c = sanitizeCssColor(String((d as Record<string, unknown>).color ?? opts.color ?? '#38bdf8'));
+        const rec = d as Record<string, unknown>;
+        const c = sanitizeCssColor(String(rec.color ?? rec.__color ?? '#38bdf8'));
         return () => c;
       })
-      .ringMaxRadius((d: object) => toFiniteNumber((d as Record<string, unknown>).maxRadius) || toFiniteNumber(opts.maxRadius) || 4)
-      .ringPropagationSpeed((d: object) => toFiniteNumber((d as Record<string, unknown>).propagationSpeed) || toFiniteNumber(opts.propagationSpeed) || 2)
-      .ringRepeatPeriod((d: object) => toFiniteNumber((d as Record<string, unknown>).repeatPeriod) || toFiniteNumber(opts.repeatPeriod) || 1200);
+      .ringMaxRadius((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.maxRadius, finiteOr(rec.__maxRadius, 4));
+      })
+      .ringPropagationSpeed((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.propagationSpeed, finiteOr(rec.__propagationSpeed, 2));
+      })
+      .ringRepeatPeriod((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.repeatPeriod, finiteOr(rec.__repeatPeriod, 1200));
+      });
   }
 
   private syncPolygons(): void {
@@ -424,14 +470,14 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const opts = entries[entries.length - 1]?.options || {};
     const topColor = sanitizeCssColor(String(opts.topColor || '#f59e0b'));
     const sideColor = sanitizeCssColor(String(opts.sideColor || '#b45309'));
-    const altScale = toFiniteNumber(opts.altitudeScale) || 0.005;
+    const altScale = finiteOr(opts.altitudeScale, 0.005);
     this.map
       .hexBinPointsData(combined)
       .hexBinPointLat((d: object) => Number((d as Record<string, unknown>).lat ?? 0))
       .hexBinPointLng((d: object) => Number((d as Record<string, unknown>).lng ?? 0))
-      .hexBinPointWeight((d: object) => toFiniteNumber((d as Record<string, unknown>).weight) || 1)
-      .hexBinResolution(Math.max(1, Math.min(6, Math.round(toFiniteNumber(opts.resolution) || 3))))
-      .hexMargin(toFiniteNumber(opts.margin) || 0.25)
+      .hexBinPointWeight((d: object) => finiteOr((d as Record<string, unknown>).weight, 1))
+      .hexBinResolution(Math.max(1, Math.min(6, Math.round(finiteOr(opts.resolution, 3)))))
+      .hexMargin(finiteOr(opts.margin, 0.25))
       .hexAltitude((bin: { sumWeight: number }) => Math.min(1.0, bin.sumWeight * altScale))
       .hexTopColor(() => topColor)
       .hexSideColor(() => sideColor);
@@ -447,14 +493,27 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       .pathPoints((d: object) => ((d as Record<string, unknown>).points as unknown[]) || [])
       .pathPointLat((pt: unknown) => Number((pt as number[])[0] ?? 0))
       .pathPointLng((pt: unknown) => Number((pt as number[])[1] ?? 0))
-      .pathPointAlt((pt: unknown) => toFiniteNumber((pt as number[])[2]) || 0.02)
-      .pathColor((d: object) =>
-        sanitizeCssColor(String((d as Record<string, unknown>).color ?? opts.color ?? '#34d399')),
-      )
-      .pathStroke(toFiniteNumber(opts.stroke) || 1.5)
-      .pathDashLength(toFiniteNumber(opts.dashLength) || 0.1)
-      .pathDashGap(toFiniteNumber(opts.dashGap) || 0.02)
-      .pathDashAnimateTime(Number.isFinite(toFiniteNumber(opts.dashAnimateTime)) ? toFiniteNumber(opts.dashAnimateTime) : 4000)
+      .pathPointAlt((pt: unknown) => finiteOr((pt as number[])[2], 0.02))
+      .pathColor((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return sanitizeCssColor(String(rec.color ?? rec.__color ?? '#34d399'));
+      })
+      .pathStroke((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.stroke, finiteOr(rec.__stroke, finiteOr(opts.stroke, 1.5)));
+      })
+      .pathDashLength((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dashLength, finiteOr(rec.__dashLength, finiteOr(opts.dashLength, 0.1)));
+      })
+      .pathDashGap((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dashGap, finiteOr(rec.__dashGap, finiteOr(opts.dashGap, 0.02)));
+      })
+      .pathDashAnimateTime((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dashAnimateTime, finiteOr(rec.__dashAnimateTime, finiteOr(opts.dashAnimateTime, 4000)));
+      })
       .pathLabel((d: object) => escapeHtml(String((d as Record<string, unknown>).label || '')));
   }
 
@@ -462,18 +521,27 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     if (!this.map) return;
     const entries = this.collectVisible('labels');
     const combined = entries.flatMap((e) => e.items);
-    const opts = entries[entries.length - 1]?.options || {};
     this.map
       .labelsData(combined)
       .labelLat((d: object) => Number((d as Record<string, unknown>).lat ?? 0))
       .labelLng((d: object) => Number((d as Record<string, unknown>).lng ?? 0))
       .labelText((d: object) => String((d as Record<string, unknown>).text || ''))
-      .labelSize((d: object) => toFiniteNumber((d as Record<string, unknown>).size) || toFiniteNumber(opts.size) || 0.8)
-      .labelDotRadius((d: object) => toFiniteNumber((d as Record<string, unknown>).dotRadius) || toFiniteNumber(opts.dotRadius) || 0.35)
-      .labelColor((d: object) =>
-        sanitizeCssColor(String((d as Record<string, unknown>).color ?? opts.color ?? '#f8fafc')),
-      )
-      .labelAltitude((d: object) => toFiniteNumber((d as Record<string, unknown>).altitude) || toFiniteNumber(opts.altitude) || 0.015);
+      .labelSize((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.size, finiteOr(rec.__size, 0.8));
+      })
+      .labelDotRadius((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.dotRadius, finiteOr(rec.__dotRadius, 0.35));
+      })
+      .labelColor((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return sanitizeCssColor(String(rec.color ?? rec.__color ?? '#f8fafc'));
+      })
+      .labelAltitude((d: object) => {
+        const rec = d as Record<string, unknown>;
+        return finiteOr(rec.altitude, finiteOr(rec.__altitude, 0.015));
+      });
   }
 
   // -------------------------------------------------------------------------
@@ -560,8 +628,12 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const preset = getOwn(GLOBE_TEXTURE_PRESETS, name);
     const globeUrl = String(kwargs.globeImageUrl || preset?.globe || '');
     const bumpUrl = String(kwargs.bumpImageUrl || preset?.bump || '');
-    if (globeUrl) this.map.globeImageUrl(globeUrl);
-    if (bumpUrl) this.map.bumpImageUrl(bumpUrl);
+    const bgUrl = String(kwargs.backgroundImageUrl || preset?.bg || '');
+    this.map.globeImageUrl(globeUrl);
+    this.map.bumpImageUrl(bumpUrl);
+    if (name === 'none' || bgUrl) {
+      this.map.backgroundImageUrl(bgUrl || null);
+    }
   }
 
   private handleSetAtmosphere(_args: unknown[], kwargs: Record<string, unknown>): void {
@@ -574,7 +646,16 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
 
   private handleAddArcs(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || kwargs.id || `arcs-${Date.now()}`);
-    const items = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const rawItems = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const items = rawItems.map((it) => ({
+      ...it,
+      __color: kwargs.color,
+      __stroke: kwargs.stroke,
+      __altitude: kwargs.altitude,
+      __dashLength: kwargs.dashLength,
+      __dashGap: kwargs.dashGap,
+      __dashAnimateTime: kwargs.dashAnimateTime,
+    }));
     this.trackedLayers.set(id, { id, kind: 'arcs', visible: kwargs.visible !== false, items, options: kwargs });
     this.syncArcs();
     this.refreshLayerControl();
@@ -582,15 +663,35 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
 
   private handleAddPoints(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || kwargs.id || `points-${Date.now()}`);
-    const items = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
-    this.trackedLayers.set(id, { id, kind: 'points', visible: kwargs.visible !== false, items, options: kwargs });
+    const rawItems = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const items = rawItems.map((it) => ({
+      ...it,
+      __color: kwargs.color,
+      __radius: kwargs.radius,
+      __altitude: kwargs.altitude,
+    }));
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'points',
+      visible: kwargs.visible !== false,
+      items,
+      options: kwargs,
+      hiddenFromControl: Boolean(kwargs.__hiddenFromControl),
+    });
     this.syncPoints();
     this.refreshLayerControl();
   }
 
   private handleAddRings(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || kwargs.id || `rings-${Date.now()}`);
-    const items = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const rawItems = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const items = rawItems.map((it) => ({
+      ...it,
+      __color: kwargs.color,
+      __maxRadius: kwargs.maxRadius,
+      __propagationSpeed: kwargs.propagationSpeed,
+      __repeatPeriod: kwargs.repeatPeriod,
+    }));
     this.trackedLayers.set(id, { id, kind: 'rings', visible: kwargs.visible !== false, items, options: kwargs });
     this.syncRings();
     this.refreshLayerControl();
@@ -661,14 +762,25 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
         return {
           lng: Number(coords[0] ?? 0),
           lat: Number(coords[1] ?? 0),
-          altitude: toFiniteNumber(kwargs.altitude) || 0.08,
-          radius: toFiniteNumber(kwargs.radius) || 0.45,
+          altitude: finiteOr(kwargs.altitude, 0.08),
+          radius: finiteOr(kwargs.radius, 0.45),
           color: String(kwargs.color || '#f59e0b'),
           label: String(props.name || props.title || ''),
         };
       });
       const ptId = polys.length > 0 ? `${id}-points` : id;
-      this.handleAddPoints([], { ...kwargs, name: ptId, data: ptItems });
+      this.handleAddPoints([], {
+        ...kwargs,
+        name: ptId,
+        data: ptItems,
+        __hiddenFromControl: polys.length > 0,
+      });
+      if (polys.length > 0) {
+        const polyEntry = this.trackedLayers.get(id);
+        if (polyEntry) {
+          polyEntry.companionIds = [...(polyEntry.companionIds || []), ptId];
+        }
+      }
     }
   }
 
@@ -697,8 +809,8 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     }
 
     const span = Math.max(1e-9, maxVal - minVal);
-    const baseAlt = toFiniteNumber(kwargs.baseAltitude) || 0.01;
-    const maxAlt = toFiniteNumber(kwargs.maxAltitude) || 0.14;
+    const baseAlt = finiteOr(kwargs.baseAltitude, 0.01);
+    const maxAlt = finiteOr(kwargs.maxAltitude, 0.14);
     const extrude = kwargs.extrude !== false;
     const labelProp = String(kwargs.labelProperty || 'name');
     const strokeColor = String(kwargs.strokeColor || '#e2e8f0');
@@ -767,7 +879,15 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
 
   private handleAddPaths(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || kwargs.id || `paths-${Date.now()}`);
-    const items = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const rawItems = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const items = rawItems.map((it) => ({
+      ...it,
+      __color: kwargs.color,
+      __stroke: kwargs.stroke,
+      __dashLength: kwargs.dashLength,
+      __dashGap: kwargs.dashGap,
+      __dashAnimateTime: kwargs.dashAnimateTime,
+    }));
     this.trackedLayers.set(id, { id, kind: 'paths', visible: kwargs.visible !== false, items, options: kwargs });
     this.syncPaths();
     this.refreshLayerControl();
@@ -775,7 +895,14 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
 
   private handleAddLabels(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || kwargs.id || `labels-${Date.now()}`);
-    const items = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const rawItems = Array.isArray(kwargs.data) ? (kwargs.data as Record<string, unknown>[]) : [];
+    const items = rawItems.map((it) => ({
+      ...it,
+      __color: kwargs.color,
+      __size: kwargs.size,
+      __dotRadius: kwargs.dotRadius,
+      __altitude: kwargs.altitude,
+    }));
     this.trackedLayers.set(id, { id, kind: 'labels', visible: kwargs.visible !== false, items, options: kwargs });
     this.syncLabels();
     this.refreshLayerControl();
@@ -787,8 +914,8 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       id,
       lng: Number(kwargs.lng ?? 0),
       lat: Number(kwargs.lat ?? 0),
-      altitude: toFiniteNumber(kwargs.altitude) || 0.08,
-      radius: toFiniteNumber(kwargs.radius) || 0.5,
+      altitude: finiteOr(kwargs.altitude, 0.08),
+      radius: finiteOr(kwargs.radius, 0.5),
       color: String(kwargs.color || '#ef4444'),
       label: String(kwargs.popup || kwargs.title || ''),
     });
@@ -807,6 +934,10 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const entry = this.trackedLayers.get(id);
     if (!entry) return;
     entry.visible = visible;
+    for (const cid of entry.companionIds || []) {
+      const comp = this.trackedLayers.get(cid);
+      if (comp) comp.visible = visible;
+    }
     this.syncAllDataLayers();
     this.refreshLayerControl();
   }
@@ -815,6 +946,9 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     const entry = this.trackedLayers.get(id);
     this.trackedLayers.delete(id);
+    for (const cid of entry?.companionIds || []) {
+      this.trackedLayers.delete(cid);
+    }
     if (entry?.autoLegendId) {
       this.handleRemoveLegend([], { id: entry.autoLegendId });
     }
@@ -843,6 +977,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     this.layerControlEl.appendChild(title);
 
     for (const entry of this.trackedLayers.values()) {
+      if (entry.hiddenFromControl) continue;
       const row = document.createElement('label');
       row.className = 'anymap-globegl-layer-row';
       const cb = document.createElement('input');

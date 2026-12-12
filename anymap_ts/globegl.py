@@ -22,6 +22,18 @@ GLOBE_TEXTURES: tuple[str, ...] = (
 )
 
 
+GLOBE_COLOR_RAMPS: tuple[str, ...] = (
+    "viridis",
+    "plasma",
+    "blues",
+    "reds",
+    "greens",
+    "oranges",
+    "ylorrd",
+    "spectral",
+)
+
+
 class GlobeGLMap(MapWidget):
     """Interactive Three.js 3D globe widget powered by ``globe.gl``.
 
@@ -51,7 +63,7 @@ class GlobeGLMap(MapWidget):
     show_graticules = traitlets.Bool(False).tag(sync=True)
     auto_rotate = traitlets.Bool(False).tag(sync=True)
     auto_rotate_speed = traitlets.Float(0.6).tag(sync=True)
-    altitude = traitlets.Float(2.2).tag(sync=True)
+    altitude = traitlets.Float(0.0).tag(sync=True)
 
     def __init__(
         self,
@@ -71,7 +83,7 @@ class GlobeGLMap(MapWidget):
         show_graticules: bool = False,
         auto_rotate: bool = False,
         auto_rotate_speed: float = 0.6,
-        altitude: float = 2.2,
+        altitude: float | None = None,
         **kwargs: Any,
     ) -> None:
         tex = str(globe_texture or "blue-marble").strip().lower()
@@ -97,7 +109,7 @@ class GlobeGLMap(MapWidget):
             show_graticules=bool(show_graticules),
             auto_rotate=bool(auto_rotate),
             auto_rotate_speed=float(auto_rotate_speed),
-            altitude=float(altitude),
+            altitude=float(altitude) if altitude is not None else 0.0,
             **kwargs,
         )
 
@@ -112,7 +124,7 @@ class GlobeGLMap(MapWidget):
         altitude: float | None = None,
         duration: int = 1000,
     ) -> None:
-        """Animate the camera to ``(lat, lng, altitude)``."""
+        """Animate the camera to ``(lat, lng, altitude)`` (Globe.gl lat-first order; use ``fly_to(lng, lat)`` for lng-first)."""
         self.center = [float(lng), float(lat)]
         kwargs: dict[str, Any] = {
             "lat": float(lat),
@@ -169,10 +181,8 @@ class GlobeGLMap(MapWidget):
             )
         self.globe_texture = tex
         self.style = tex
-        if globe_image_url:
-            self.globe_image_url = str(globe_image_url)
-        if bump_image_url:
-            self.bump_image_url = str(bump_image_url)
+        self.globe_image_url = str(globe_image_url)
+        self.bump_image_url = str(bump_image_url)
         self.call_js_method(
             "setGlobeTexture",
             tex,
@@ -388,6 +398,11 @@ class GlobeGLMap(MapWidget):
         visible: bool = True,
     ) -> str:
         """Add a 3D extruded choropleth polygon layer colored by a numeric column."""
+        cmap_norm = str(cmap).strip().lower()
+        if colors is None and cmap_norm not in GLOBE_COLOR_RAMPS:
+            raise ValueError(
+                f"Unknown cmap {cmap!r}; expected one of {', '.join(GLOBE_COLOR_RAMPS)}"
+            )
         fc = self._load_fc(data)
         layer_id = name or self._next_id("choropleth")
         self.call_js_method(

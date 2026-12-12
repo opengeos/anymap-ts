@@ -183,4 +183,77 @@ describe('GlobeGLRenderer', () => {
     expect(mocks.isDestroyed()).toBe(true);
     expect(el.querySelector('.anymap-globegl-container')).toBeNull();
   });
+
+  it('handles none texture, zoom-derived altitude, per-layer arc colors, explicit zeros, and mixed GeoJSON cleanup', async () => {
+    const mocks = createMockGlobeFactory();
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+
+    const mixedFc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { name: 'Poly' },
+          geometry: { type: 'Polygon', coordinates: [[[-5, 5], [5, 5], [5, 10], [-5, 10], [-5, 5]]] },
+        },
+        {
+          type: 'Feature',
+          properties: { name: 'Pin' },
+          geometry: { type: 'Point', coordinates: [0, 7] },
+        },
+      ],
+    };
+
+    const { model } = createMockModel({
+      globe_texture: 'none',
+      altitude: 0,
+      zoom: 5,
+      _js_calls: [
+        {
+          id: 1,
+          method: 'addArcs',
+          args: [],
+          kwargs: {
+            name: 'a1',
+            color: '#ff0000',
+            dashGap: 0,
+            data: [{ startLat: 0, startLng: 0, endLat: 10, endLng: 10 }],
+          },
+        },
+        {
+          id: 2,
+          method: 'addArcs',
+          args: [],
+          kwargs: {
+            name: 'a2',
+            color: '#00ff00',
+            data: [{ startLat: 20, startLng: 20, endLat: 30, endLng: 30 }],
+          },
+        },
+        { id: 3, method: 'addGeoJSON', args: [], kwargs: { name: 'mixed', data: mixedFc } },
+      ],
+    });
+
+    const renderer = new GlobeGLRenderer(model, el);
+    await renderer.initialize();
+
+    expect(mocks.calls.globeImageUrl.at(-1)?.[0]).toBe('');
+    expect(mocks.calls.pointOfView[0]?.[0]).toMatchObject({ altitude: zoomToAltitude(5) });
+
+    const arcItems = mocks.calls.arcsData.at(-1)?.[0] as Record<string, unknown>[];
+    const colorAccessor = mocks.calls.arcColor.at(-1)?.[0] as (d: object) => string;
+    const gapAccessor = mocks.calls.arcDashGap.at(-1)?.[0] as (d: object) => number;
+    expect(colorAccessor(arcItems[0])).toBe('#ff0000');
+    expect(colorAccessor(arcItems[1])).toBe('#00ff00');
+    expect(gapAccessor(arcItems[0])).toBe(0);
+
+    // Mixed GeoJSON companion points are removed alongside polygons
+    expect(mocks.calls.pointsData.at(-1)?.[0]).toHaveLength(1);
+    model.set('_js_calls', [{ id: 4, method: 'removeLayer', args: ['mixed'], kwargs: {} }]);
+    expect(mocks.calls.pointsData.at(-1)?.[0]).toHaveLength(0);
+    expect(mocks.calls.polygonsData.at(-1)?.[0]).toHaveLength(0);
+
+    renderer.destroy();
+  });
 });

@@ -122,3 +122,8 @@ def test_globegl_roundtrip_html_and_explore():
 
     m_exp = explore(_sample_fc(), backend="globegl", column="score")
     assert isinstance(m_exp, GlobeGLMap)
+
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown cmap"):
+        m.add_choropleth(_sample_fc(), column="score", cmap="not_a_real_cmap")
