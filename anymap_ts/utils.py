@@ -80,6 +80,29 @@ def to_geojson(data: Any) -> dict:
     if HAS_GEOPANDAS and isinstance(data, gpd.GeoDataFrame):
         return gdf_to_geojson(data)
 
+    # Scientific Python data adapters (DuckDB, PyArrow/GeoArrow, Polars, pandas, PySTAC)
+    from .adapters import (
+        arrow_to_geojson,
+        dataframe_to_geojson,
+        duckdb_to_geojson,
+        geoparquet_to_geojson,
+        is_arrow_object,
+        is_duckdb_relation,
+        is_pandas_dataframe,
+        is_polars_dataframe,
+        is_pystac_object,
+        stac_to_geojson,
+    )
+
+    if is_duckdb_relation(data):
+        return duckdb_to_geojson(data)
+    if is_arrow_object(data):
+        return arrow_to_geojson(data)
+    if is_polars_dataframe(data) or is_pandas_dataframe(data):
+        return dataframe_to_geojson(data)
+    if is_pystac_object(data):
+        return stac_to_geojson(data)
+
     # File path or URL
     if isinstance(data, (str, Path)):
         path_str = str(data)
@@ -87,6 +110,10 @@ def to_geojson(data: Any) -> dict:
         # If it's a URL, return as-is (will be handled by JS)
         if path_str.startswith(("http://", "https://")):
             return {"type": "url", "url": path_str}
+
+        # Local GeoParquet / Parquet file
+        if path_str.lower().endswith((".parquet", ".geoparquet")):
+            return geoparquet_to_geojson(path_str)
 
         # Read file with geopandas
         if not HAS_GEOPANDAS:

@@ -9,8 +9,10 @@ from urllib.parse import urlencode
 
 import traitlets
 
+from .adapters import is_xarray_dataarray
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .mixins import DataPipelineMixin
 from .utils import (
     fetch_geojson,
     gdf_to_geojson,
@@ -33,7 +35,7 @@ def get_mapbox_token() -> str:
     return os.environ.get("MAPBOX_TOKEN", "")
 
 
-class MapboxMap(MapWidget):
+class MapboxMap(DataPipelineMixin, MapWidget):
     """Interactive map widget using Mapbox GL JS.
 
     This class provides a Python interface to Mapbox GL JS maps with
@@ -395,7 +397,7 @@ class MapboxMap(MapWidget):
 
     def add_raster(
         self,
-        source: str,
+        source: Any,
         name: str | None = None,
         attribution: str = "",
         indexes: list[int] | None = None,
@@ -406,7 +408,19 @@ class MapboxMap(MapWidget):
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
-        """Add a raster layer from a local file using localtileserver."""
+        """Add a raster layer from a local file or xarray DataArray."""
+        if is_xarray_dataarray(source):
+            self.add_xarray(
+                source,
+                name=name,
+                colormap=colormap or "viridis",
+                vmin=vmin,
+                vmax=vmax,
+                nodata=nodata,
+                fit_bounds=fit_bounds,
+                **kwargs,
+            )
+            return
         try:
             from localtileserver import TileClient
         except ImportError:

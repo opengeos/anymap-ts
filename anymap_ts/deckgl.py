@@ -13,6 +13,7 @@ import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .mixins import DataPipelineMixin
 from .utils import gdf_to_geojson, get_choropleth_colors, to_geojson
 
 # Path to bundled static assets
@@ -108,7 +109,7 @@ def _resolve_style_basemap(style: str | dict[str, Any] | None) -> str | None:
         return None
 
 
-class DeckGLMap(MapWidget):
+class DeckGLMap(DataPipelineMixin, MapWidget):
     """Interactive GPU-accelerated map widget powered directly by deck.gl.
 
     Uses standalone ``@deck.gl/core`` (``Deck``, ``MapView``, ``GlobeView``,

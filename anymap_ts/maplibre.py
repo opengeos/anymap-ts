@@ -12,8 +12,10 @@ from urllib.parse import urlencode
 
 import traitlets
 
+from .adapters import is_xarray_dataarray
 from .base import MapWidget
 from .basemaps import get_basemap_url, get_maplibre_style
+from .mixins import DataPipelineMixin
 from .utils import (
     fetch_geojson,
     gdf_to_geojson,
@@ -195,7 +197,7 @@ def _get_geoagent_api_keys_from_env() -> dict[str, str]:
     return {provider: key for provider, key in keys.items() if key}
 
 
-class MapLibreMap(MapWidget):
+class MapLibreMap(DataPipelineMixin, MapWidget):
     """Interactive map widget using MapLibre GL JS.
 
     This class provides a Python interface to MapLibre GL JS maps with
@@ -920,7 +922,7 @@ class MapLibreMap(MapWidget):
 
     def add_raster(
         self,
-        source: str | Path | bytes | bytearray | memoryview,
+        source: Any,
         name: str | None = None,
         attribution: str = "",
         indexes: list[int] | None = None,
@@ -970,6 +972,20 @@ class MapLibreMap(MapWidget):
             cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
             **kwargs: Additional options.
         """
+        if is_xarray_dataarray(source):
+            self.add_xarray(
+                source,
+                name=name,
+                colormap=colormap or "viridis",
+                vmin=vmin,
+                vmax=vmax,
+                nodata=nodata,
+                opacity=opacity,
+                fit_bounds=fit_bounds,
+                **kwargs,
+            )
+            return
+
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(source, (bytes, bytearray, memoryview))
 
@@ -1296,6 +1312,20 @@ class MapLibreMap(MapWidget):
             cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
             **kwargs: Additional backend-specific props.
         """
+        if is_xarray_dataarray(url):
+            self.add_xarray(
+                url,
+                name=name,
+                colormap=colormap or "viridis",
+                vmin=vmin,
+                vmax=vmax,
+                nodata=nodata,
+                opacity=opacity,
+                fit_bounds=fit_bounds,
+                **kwargs,
+            )
+            return
+
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(url, (bytes, bytearray, memoryview))
         is_local_file = isinstance(url, Path) or (

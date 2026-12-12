@@ -23,6 +23,8 @@ import { installLegacyTransformShim } from './legacyTransformShim';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
+import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
@@ -453,6 +455,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     // Vector data
     this.registerMethod('addGeoJSON', this.handleAddGeoJSON.bind(this));
+    this.registerMethod('addGeoArrowLayer', this.handleAddGeoArrowLayer.bind(this));
+    this.registerMethod('removeGeoArrowLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('addGeoParquetLayer', this.handleAddGeoParquetLayer.bind(this));
+    this.registerMethod('removeGeoParquetLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('querySql', this.handleQuerySql.bind(this));
 
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
@@ -7086,6 +7093,86 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       obj = (obj as Record<string, unknown>)[part];
     }
     return typeof obj === 'function' ? obj as (...a: unknown[]) => unknown : null;
+  }
+
+  private handleAddGeoArrowLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+    buffers?: DataView[],
+  ): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `geoarrow-${++this.fallbackIdCounter}`;
+    const payload = unpackGeoArrowPoints(kwargs, buffers);
+    const geojson = binaryPointsToGeoJSON(payload);
+    const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
+    const hexColor =
+      `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
+    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
+      'circle-color': hexColor,
+      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
+      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#ffffff',
+    };
+    this.handleAddGeoJSON([], {
+      name: id,
+      data: geojson,
+      layerType: 'circle',
+      paint,
+      fitBounds: Boolean(kwargs.fitBounds),
+      bounds: payload.bounds || undefined,
+    });
+  }
+
+  private handleAddGeoParquetLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `geoparquet-${++this.fallbackIdCounter}`;
+    const url = kwargs.url as string | undefined;
+    if (!url) return;
+
+    this.runDetached(
+      'addGeoParquetLayer',
+      queryRemoteGeoParquet({
+        url,
+        sql: kwargs.sql as string | undefined,
+        where: kwargs.where as string | undefined,
+        limit: typeof kwargs.limit === 'number' ? kwargs.limit : undefined,
+        geometryColumn: kwargs.geometryColumn as string | undefined,
+      }).then((geojson) => {
+        if (!this.map) return;
+        this.handleAddGeoJSON([], {
+          name: id,
+          data: geojson,
+          layerType: kwargs.layerType as string | undefined,
+          paint: kwargs.paint as Record<string, unknown> | undefined,
+          fitBounds: Boolean(kwargs.fitBounds),
+        });
+      }),
+    );
+  }
+
+  private handleQuerySql(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `sql-${++this.fallbackIdCounter}`;
+    const sql = kwargs.sql as string | undefined;
+    if (!sql) return;
+
+    this.runDetached(
+      'querySql',
+      executeDuckDBSpatialSql(sql).then((geojson) => {
+        if (!this.map) return;
+        this.handleAddGeoJSON([], {
+          name: id,
+          data: geojson,
+          layerType: kwargs.layerType as string | undefined,
+          paint: kwargs.paint as Record<string, unknown> | undefined,
+          fitBounds: Boolean(kwargs.fitBounds),
+        });
+      }),
+    );
   }
 
   destroy(): void {
