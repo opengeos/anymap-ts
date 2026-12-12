@@ -72,7 +72,7 @@
     "maplibre-gl-lidar": "^0.22.0",
     "ol": "^10.8.0",
     "pmtiles": "^4.4.0",
-    "potree-core": "^2.0.12",
+    "potree-core": "^2.0.17",
     "proj4": "^2.22.0",
     "shpjs": "^6.2.0",
     "three": "^0.178.0"

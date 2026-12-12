@@ -1,13 +1,26 @@
 """Potree point cloud viewer widget implementation.
 
 Uses potree-core (npm) + Three.js for bundled point cloud rendering.
-No CDN loading required — everything is bundled by esbuild.
+Supports Potree 1.x (cloud.js) and Potree 2.0 (metadata.json) formats
+with Eye Dome Lighting (EDL), multiple color modes, 3D annotations,
+clipping boxes, point picking, and an interactive overlay control panel.
 """
 
 from __future__ import annotations
 
+import atexit
+import mimetypes
+import re
+import secrets
+import threading
+import warnings
+from collections.abc import Sequence
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Optional, Union
+from urllib.parse import quote, unquote, urlparse
+from urllib.request import url2pathname
 
 import traitlets
 
@@ -16,18 +29,375 @@ from .base import MapWidget
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
 
+_REMOTE_URL_RE = re.compile(r"^(?:https?://|blob:|data:|//)", re.IGNORECASE)
+_LOCAL_SERVER_URL_RE = re.compile(r"^http://127\.0\.0\.1:\d+/pc/")
+_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
+_STREAM_CHUNK_SIZE = 64 * 1024
+_ALLOWED_POTREE_EXTENSIONS = frozenset({".js", ".json", ".bin", ".hrc", ".las", ".laz"})
+_VALID_POINT_SIZE_TYPES = frozenset({"fixed", "attenuated", "adaptive"})
+_VALID_POINT_SHAPES = frozenset({"square", "circle", "paraboloid"})
+_VALID_COLOR_TYPES = frozenset(
+    {
+        "rgb",
+        "rgba",
+        "color",
+        "depth",
+        "height",
+        "elevation",
+        "intensity",
+        "intensity_gradient",
+        "lod",
+        "level_of_detail",
+        "point_index",
+        "classification",
+        "return_number",
+        "source",
+        "normal",
+        "normals",
+        "phong",
+        "rgb_height",
+        "composite",
+    }
+)
+_VALID_GRADIENTS = frozenset(
+    {
+        "spectral",
+        "viridis",
+        "plasma",
+        "inferno",
+        "rainbow",
+        "grayscale",
+        "yellow_green",
+    }
+)
+_VALID_CLIP_MODES = frozenset(
+    {"disabled", "clip_outside", "clip_inside", "highlight_inside"}
+)
+_VALID_CLIP_BOX_MODES = frozenset({"include", "exclude"})
+
+
+def _validate_choice(value: str, allowed: frozenset[str], param: str) -> str:
+    if value not in allowed:
+        opts = ", ".join(sorted(allowed))
+        raise ValueError(f"Invalid {param} {value!r}; expected one of: {opts}")
+    return value
+
+
+class _LocalPotreeServer:
+    """Thread-safe localhost HTTP server with Range and CORS support for Potree files.
+
+    Binds strictly to ``127.0.0.1`` on an ephemeral OS-assigned port and only
+    serves files inside explicitly registered point cloud directories, guarded
+    by per-directory random mount tokens and strict path-traversal checks.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._mounts_by_token: Dict[str, Path] = {}
+        self._tokens_by_dir: Dict[Path, str] = {}
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def port(self) -> int:
+        with self._lock:
+            self._ensure_started_locked()
+            assert self._httpd is not None
+            return int(self._httpd.server_address[1])
+
+    def _ensure_started_locked(self) -> None:
+        if self._httpd is not None:
+            return
+        server_ref = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: Any) -> None:
+                # Suppress noisy stdout/stderr logging in Jupyter notebooks.
+                return
+
+            def _send_cors_headers(self) -> None:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
+                self.send_header(
+                    "Access-Control-Expose-Headers",
+                    "Content-Length, Content-Range, Accept-Ranges",
+                )
+
+            def _resolve_target(self) -> Optional[Path]:
+                parsed = urlparse(self.path)
+                raw_path = unquote(parsed.path)
+                if "\x00" in raw_path:
+                    return None
+                parts = [p for p in raw_path.split("/") if p]
+                if len(parts) < 3 or parts[0] != "pc":
+                    return None
+                token = parts[1]
+                rel_parts = parts[2:]
+                if any(p in (".", "..") for p in rel_parts):
+                    return None
+                root = server_ref._get_mount(token)
+                if root is None:
+                    return None
+                try:
+                    candidate = root.joinpath(*rel_parts).resolve(strict=True)
+                except OSError:
+                    return None
+                if not candidate.is_file():
+                    return None
+                if candidate.suffix.lower() not in _ALLOWED_POTREE_EXTENSIONS:
+                    return None
+                try:
+                    candidate.relative_to(root)
+                except ValueError:
+                    return None
+                return candidate
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self._send_cors_headers()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                self._serve_file(send_body=False)
+
+            def do_GET(self) -> None:  # noqa: N802
+                self._serve_file(send_body=True)
+
+            def _serve_file(self, send_body: bool) -> None:
+                target = self._resolve_target()
+                if target is None:
+                    self.send_response(HTTPStatus.NOT_FOUND)
+                    self._send_cors_headers()
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                file_size = target.stat().st_size
+                content_type = _guess_potree_mime(target)
+                range_header = self.headers.get("Range")
+
+                start = 0
+                end = file_size - 1
+                status = HTTPStatus.OK
+
+                if range_header:
+                    match = _BYTE_RANGE_RE.match(range_header.strip())
+                    if not match or (not match.group(1) and not match.group(2)):
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self._send_cors_headers()
+                        self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+
+                    start_str, end_str = match.group(1), match.group(2)
+                    if start_str == "":
+                        suffix_len = int(end_str)
+                        if suffix_len <= 0 or file_size == 0:
+                            self.send_response(
+                                HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+                            )
+                            self._send_cors_headers()
+                            self.send_header("Content-Range", f"bytes */{file_size}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        start = max(0, file_size - suffix_len)
+                        end = file_size - 1
+                    else:
+                        start = int(start_str)
+                        end = int(end_str) if end_str != "" else max(file_size - 1, 0)
+                        if start >= file_size or end < start:
+                            self.send_response(
+                                HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+                            )
+                            self._send_cors_headers()
+                            self.send_header("Content-Range", f"bytes */{file_size}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+                        end = min(end, file_size - 1)
+                    status = HTTPStatus.PARTIAL_CONTENT
+
+                content_length = 0 if file_size == 0 else (end - start + 1)
+
+                self.send_response(status)
+                self._send_cors_headers()
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                if status == HTTPStatus.PARTIAL_CONTENT:
+                    self.send_header(
+                        "Content-Range", f"bytes {start}-{end}/{file_size}"
+                    )
+                self.send_header("Content-Length", str(content_length))
+                self.end_headers()
+
+                if not send_body or content_length == 0:
+                    return
+
+                try:
+                    with target.open("rb") as fh:
+                        fh.seek(start)
+                        remaining = content_length
+                        while remaining > 0:
+                            chunk = fh.read(min(_STREAM_CHUNK_SIZE, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        httpd.daemon_threads = True
+        thread = threading.Thread(
+            target=httpd.serve_forever,
+            name="anymap-potree-local-server",
+            daemon=True,
+        )
+        thread.start()
+        self._httpd = httpd
+        self._thread = thread
+
+    def _get_mount(self, token: str) -> Optional[Path]:
+        with self._lock:
+            return self._mounts_by_token.get(token)
+
+    def mount_file(self, file_path: Path) -> str:
+        """Mount ``file_path.parent`` and return a localhost URL for ``file_path``."""
+        resolved = file_path.expanduser().resolve(strict=True)
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Potree metadata file not found: {file_path}")
+        root_dir = resolved.parent
+        with self._lock:
+            self._ensure_started_locked()
+            assert self._httpd is not None
+            token = self._tokens_by_dir.get(root_dir)
+            if token is None:
+                token = secrets.token_urlsafe(12)
+                self._tokens_by_dir[root_dir] = token
+                self._mounts_by_token[token] = root_dir
+            port = int(self._httpd.server_address[1])
+        encoded_name = quote(resolved.name)
+        return f"http://127.0.0.1:{port}/pc/{token}/{encoded_name}"
+
+    def stop(self) -> None:
+        """Shut down the local HTTP server and clear registered mounts."""
+        with self._lock:
+            httpd = self._httpd
+            thread = self._thread
+            self._httpd = None
+            self._thread = None
+            self._mounts_by_token.clear()
+            self._tokens_by_dir.clear()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+
+def _guess_potree_mime(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return "application/json"
+    if suffix == ".js":
+        return "application/javascript"
+    if suffix in (".bin", ".hrc", ".las", ".laz"):
+        return "application/octet-stream"
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+_local_potree_server = _LocalPotreeServer()
+atexit.register(_local_potree_server.stop)
+
+
+def stop_local_potree_server() -> None:
+    """Stop the background localhost server used for local Potree point clouds."""
+    _local_potree_server.stop()
+
+
+def _resolve_local_potree_entry(path: Path) -> Path:
+    """Resolve a local file or Potree folder to ``metadata.json`` or ``cloud.js``."""
+    expanded = path.expanduser()
+    if not expanded.exists():
+        raise FileNotFoundError(f"Local point cloud path does not exist: {path}")
+    if expanded.is_dir():
+        for candidate in ("metadata.json", "cloud.js"):
+            entry = expanded / candidate
+            if entry.is_file():
+                return entry
+        raise FileNotFoundError(
+            f"No Potree metadata.json or cloud.js found in directory: {expanded}"
+        )
+    if not expanded.is_file():
+        raise FileNotFoundError(f"Local point cloud path is not a file: {expanded}")
+    return expanded
+
+
+def _resolve_point_cloud_url(
+    url_or_path: Union[str, Path], *, require_local: bool = False
+) -> str:
+    """Return an HTTP(S) URL for a remote URL or a local Potree path.
+
+    Local paths (``Path`` objects, ``file://`` URLs, existing local files or
+    Potree directories, or absolute filesystem paths) are served via a
+    localhost Range/CORS-capable HTTP server.
+    """
+    if isinstance(url_or_path, Path):
+        entry = _resolve_local_potree_entry(url_or_path)
+        return _local_potree_server.mount_file(entry)
+
+    raw = url_or_path.strip()
+    if not raw:
+        raise ValueError("Point cloud URL or path cannot be empty.")
+    if not require_local and _REMOTE_URL_RE.match(raw):
+        return raw
+
+    if raw.lower().startswith("file://"):
+        parsed = urlparse(raw)
+        local_path = Path(url2pathname(parsed.path))
+        entry = _resolve_local_potree_entry(local_path)
+        return _local_potree_server.mount_file(entry)
+
+    expanded = Path(raw).expanduser()
+    if expanded.exists():
+        entry = _resolve_local_potree_entry(expanded)
+        return _local_potree_server.mount_file(entry)
+
+    # Explicit local paths that do not exist should fail fast with a clear error.
+    is_explicit_local = (
+        require_local
+        or raw.startswith(("~", "./", "../", ".\\", "..\\"))
+        or (
+            expanded.is_absolute()
+            and not raw.startswith(("/files/", "/static/", "/lab/", "/tree/"))
+        )
+    )
+    if is_explicit_local:
+        raise FileNotFoundError(f"Local point cloud path does not exist: {raw}")
+
+    return raw
+
 
 class PotreeViewer(MapWidget):
     """Interactive point cloud viewer using Potree.
 
     Potree is a WebGL-based point cloud renderer for large-scale LiDAR
     datasets. This class provides a Python interface for loading and
-    visualizing point clouds using potree-core + Three.js (bundled).
+    visualizing Potree 1.x (``cloud.js``) and Potree 2.0 (``metadata.json``)
+    point clouds using potree-core + Three.js (bundled).
 
     Example:
         >>> from anymap_ts import PotreeViewer
         >>> viewer = PotreeViewer()
-        >>> viewer.load_point_cloud("path/to/pointcloud/cloud.js")
+        >>> url = "https://potree.github.io/potree/pointclouds/lion_takanawa/cloud.js"
+        >>> viewer.load_point_cloud(url)
         >>> viewer
     """
 
@@ -39,16 +409,20 @@ class PotreeViewer(MapWidget):
     point_size = traitlets.Float(1.0).tag(sync=True)
     fov = traitlets.Float(60.0).tag(sync=True)
     background = traitlets.Unicode("#000000").tag(sync=True)
+    show_controls = traitlets.Bool(True).tag(sync=True)
 
     # EDL (Eye Dome Lighting) settings
     edl_enabled = traitlets.Bool(True).tag(sync=True)
     edl_radius = traitlets.Float(1.4).tag(sync=True)
     edl_strength = traitlets.Float(0.4).tag(sync=True)
 
-    # Point clouds
+    # Point clouds, annotations, and clipping
     point_clouds = traitlets.Dict({}).tag(sync=True)
+    annotations = traitlets.Dict({}).tag(sync=True)
+    clip_boxes = traitlets.List([]).tag(sync=True)
+    clip_mode = traitlets.Unicode("disabled").tag(sync=True)
 
-    # Camera
+    # Camera (native Potree Z-up coordinates)
     camera_position = traitlets.List([0, 0, 100]).tag(sync=True)
     camera_target = traitlets.List([0, 0, 0]).tag(sync=True)
 
@@ -61,6 +435,9 @@ class PotreeViewer(MapWidget):
         fov: float = 60.0,
         background: str = "#000000",
         edl_enabled: bool = True,
+        edl_radius: float = 1.4,
+        edl_strength: float = 0.4,
+        show_controls: bool = True,
         **kwargs,
     ):
         """Initialize a Potree viewer.
@@ -73,9 +450,12 @@ class PotreeViewer(MapWidget):
             fov: Field of view in degrees.
             background: Background color (hex string).
             edl_enabled: Enable Eye Dome Lighting.
+            edl_radius: Eye Dome Lighting neighborhood radius.
+            edl_strength: Eye Dome Lighting shading strength.
+            show_controls: Show the built-in toolbar, controls drawer, and HUD.
             **kwargs: Additional widget arguments.
         """
-        # Potree doesn't use center/zoom like maps
+        # Potree uses 3D Z-up coordinates rather than 2D map center/zoom
         super().__init__(
             center=[0, 0],
             zoom=1,
@@ -86,9 +466,14 @@ class PotreeViewer(MapWidget):
             fov=fov,
             background=background,
             edl_enabled=edl_enabled,
+            edl_radius=edl_radius,
+            edl_strength=edl_strength,
+            show_controls=show_controls,
             **kwargs,
         )
         self.point_clouds = {}
+        self.annotations = {}
+        self.clip_boxes = []
 
     # -------------------------------------------------------------------------
     # Point Cloud Methods
@@ -96,57 +481,164 @@ class PotreeViewer(MapWidget):
 
     def load_point_cloud(
         self,
-        url: str,
+        url: Union[str, Path],
         name: Optional[str] = None,
         visible: bool = True,
         point_size: Optional[float] = None,
         point_size_type: str = "adaptive",
         shape: str = "circle",
         color: Optional[str] = None,
+        point_color_type: Optional[str] = None,
+        gradient: Optional[str] = None,
+        elevation_range: Optional[tuple[float, float]] = None,
+        opacity: Optional[float] = None,
+        fit_to_screen: bool = True,
         **kwargs,
-    ) -> None:
-        """Load a point cloud.
+    ) -> str:
+        """Load a Potree 1.x or 2.0 point cloud from a URL or local path.
+
+        Supports both remote HTTP(S) URLs and local filesystem paths (either a
+        Potree directory or a ``cloud.js`` / ``metadata.json`` file). Local
+        paths are automatically served over a background localhost HTTP server
+        with CORS and HTTP Range support.
 
         Args:
-            url: URL to point cloud (Potree format or LAZ/LAS via Entwine).
-            name: Point cloud name.
+            url: HTTP(S) URL or local filesystem path to a Potree directory,
+                ``cloud.js``, or ``metadata.json`` file.
+            name: Point cloud name (auto-generated if omitted).
             visible: Whether point cloud is visible.
-            point_size: Point size (overrides default).
-            point_size_type: 'fixed', 'attenuated', or 'adaptive'.
-            shape: Point shape ('square', 'circle', 'paraboloid').
-            color: Point color (hex string or None for native colors).
+            point_size: Point size (overrides viewer default).
+            point_size_type: ``'fixed'``, ``'attenuated'``, or ``'adaptive'``.
+            shape: Point shape (``'square'``, ``'circle'``, or ``'paraboloid'``).
+            color: Solid point color hex string (switches color mode to ``'color'``
+                unless ``point_color_type`` is specified).
+            point_color_type: Color attribute mode (``'rgb'``, ``'elevation'``,
+                ``'intensity'``, ``'intensity_gradient'``, ``'classification'``,
+                ``'normal'``, ``'lod'``, ``'color'``, ``'depth'``,
+                ``'return_number'``, ``'source'``, ``'composite'``).
+            gradient: Color gradient name for elevation/intensity modes
+                (``'spectral'``, ``'viridis'``, ``'plasma'``, ``'inferno'``,
+                ``'rainbow'``, ``'grayscale'``, ``'yellow_green'``).
+            elevation_range: Optional ``(min_z, max_z)`` tuple for elevation coloring.
+            opacity: Point opacity between 0.0 and 1.0.
+            fit_to_screen: Automatically frame the camera on the loaded point cloud.
             **kwargs: Additional material options.
+
+        Returns:
+            The point cloud identifier.
         """
-        cloud_id = name or self._next_id("pointcloud", sep="_")
+        resolved_url = _resolve_point_cloud_url(url)
+        if name is None:
+            cloud_id = self._next_id("pointcloud", sep="_")
+            while cloud_id in self.point_clouds:
+                cloud_id = self._next_id("pointcloud", sep="_")
+        else:
+            cloud_id = name
+
+        material: Dict[str, Any] = {
+            "size": point_size if point_size is not None else self.point_size,
+            "pointSizeType": point_size_type,
+            "shape": shape,
+            "color": color,
+            **kwargs,
+        }
+        if point_color_type is not None:
+            material["pointColorType"] = point_color_type
+        if gradient is not None:
+            material["gradient"] = gradient
+        if elevation_range is not None:
+            material["elevationRange"] = list(elevation_range)
+        if opacity is not None:
+            material["opacity"] = opacity
 
         self.point_clouds = {
             **self.point_clouds,
             cloud_id: {
-                "url": url,
+                "url": resolved_url,
                 "name": cloud_id,
                 "visible": visible,
-                "material": {
-                    "size": point_size or self.point_size,
-                    "pointSizeType": point_size_type,
-                    "shape": shape,
-                    "color": color,
-                    **kwargs,
-                },
+                "fit_to_screen": fit_to_screen,
+                "material": material,
             },
         }
 
         self.call_js_method(
             "loadPointCloud",
-            url=url,
+            url=resolved_url,
             name=cloud_id,
             visible=visible,
-            material={
-                "size": point_size or self.point_size,
-                "pointSizeType": point_size_type,
-                "shape": shape,
-                "color": color,
-                **kwargs,
-            },
+            fitToScreen=fit_to_screen,
+            material=material,
+        )
+        return cloud_id
+
+    def load_local_point_cloud(
+        self,
+        path: Union[str, Path],
+        name: Optional[str] = None,
+        visible: bool = True,
+        point_size: Optional[float] = None,
+        point_size_type: str = "adaptive",
+        shape: str = "circle",
+        color: Optional[str] = None,
+        point_color_type: Optional[str] = None,
+        gradient: Optional[str] = None,
+        elevation_range: Optional[tuple[float, float]] = None,
+        opacity: Optional[float] = None,
+        fit_to_screen: bool = True,
+        **kwargs,
+    ) -> str:
+        """Load a local Potree 1.x or 2.0 point cloud directory or metadata file.
+
+        Starts a localhost (``127.0.0.1``) HTTP server with CORS and HTTP
+        byte-range support so the browser can stream octree nodes directly from
+        disk. Note that the metadata file's parent directory is mounted under an
+        ephemeral random token (restricted to Potree extensions
+        ``.js/.json/.bin/.hrc/.las/.laz``); keep each point cloud in its own
+        dedicated folder rather than a shared directory.
+
+        Args:
+            path: Local path to a Potree directory (containing ``metadata.json``
+                or ``cloud.js``) or directly to ``metadata.json`` / ``cloud.js``.
+            name: Point cloud name (defaults to the directory name when omitted).
+            visible: Whether point cloud is visible.
+            point_size: Point size (overrides viewer default).
+            point_size_type: ``'fixed'``, ``'attenuated'``, or ``'adaptive'``.
+            shape: Point shape (``'square'``, ``'circle'``, or ``'paraboloid'``).
+            color: Solid point color hex string.
+            point_color_type: Color attribute mode.
+            gradient: Color gradient name.
+            elevation_range: Optional ``(min_z, max_z)`` tuple.
+            opacity: Point opacity between 0.0 and 1.0.
+            fit_to_screen: Automatically frame the camera on the loaded point cloud.
+            **kwargs: Additional material options.
+
+        Returns:
+            The point cloud identifier.
+        """
+        resolved_url = _resolve_point_cloud_url(path, require_local=True)
+        if name is None:
+            raw = str(path).strip()
+            if raw.lower().startswith("file://"):
+                p = Path(url2pathname(urlparse(raw).path)).resolve()
+            else:
+                p = Path(path).expanduser().resolve()
+            candidate_name = p.name if p.is_dir() else p.parent.name
+            name = candidate_name or None
+        return self.load_point_cloud(
+            url=resolved_url,
+            name=name,
+            visible=visible,
+            point_size=point_size,
+            point_size_type=point_size_type,
+            shape=shape,
+            color=color,
+            point_color_type=point_color_type,
+            gradient=gradient,
+            elevation_range=elevation_range,
+            opacity=opacity,
+            fit_to_screen=fit_to_screen,
+            **kwargs,
         )
 
     def remove_point_cloud(self, name: str) -> None:
@@ -168,7 +660,28 @@ class PotreeViewer(MapWidget):
             name: Point cloud name.
             visible: Whether to show the point cloud.
         """
+        if name in self.point_clouds:
+            clouds = {
+                k: ({**v, "visible": visible} if k == name else v)
+                for k, v in self.point_clouds.items()
+            }
+            self.point_clouds = clouds
         self.call_js_method("setPointCloudVisibility", name=name, visible=visible)
+
+    def _update_stored_material(
+        self, patch: Dict[str, Any], name: Optional[str] = None
+    ) -> None:
+        """Mirror material updates into ``self.point_clouds`` for HTML export."""
+        if not self.point_clouds:
+            return
+        updated: Dict[str, Any] = {}
+        for k, v in self.point_clouds.items():
+            if name is None or k == name:
+                mat = {**(v.get("material") or {}), **patch}
+                updated[k] = {**v, "material": mat}
+            else:
+                updated[k] = v
+        self.point_clouds = updated
 
     # -------------------------------------------------------------------------
     # Camera Methods
@@ -180,12 +693,12 @@ class PotreeViewer(MapWidget):
         y: float,
         z: float,
     ) -> None:
-        """Set camera position.
+        """Set camera position in Z-up world coordinates.
 
         Args:
             x: X coordinate.
             y: Y coordinate.
-            z: Z coordinate.
+            z: Z coordinate (elevation).
         """
         self.camera_position = [x, y, z]
         self.call_js_method("setCameraPosition", x=x, y=y, z=z)
@@ -196,26 +709,41 @@ class PotreeViewer(MapWidget):
         y: float,
         z: float,
     ) -> None:
-        """Set camera target (look-at point).
+        """Set camera target (look-at point) in Z-up world coordinates.
 
         Args:
             x: X coordinate.
             y: Y coordinate.
-            z: Z coordinate.
+            z: Z coordinate (elevation).
         """
         self.camera_target = [x, y, z]
         self.call_js_method("setCameraTarget", x=x, y=y, z=z)
 
-    def fly_to_point_cloud(self, name: Optional[str] = None) -> None:
-        """Fly to a point cloud or all point clouds.
+    def set_camera_view(self, preset: str, duration: int = 350) -> None:
+        """Move camera to a standard orthographic-style view preset.
 
         Args:
-            name: Point cloud name (None for all).
+            preset: One of ``'isometric'``, ``'top'``, ``'bottom'``,
+                ``'front'``, ``'back'``, ``'left'``, ``'right'``.
+            duration: Animation duration in milliseconds (0 for instant).
         """
-        self.call_js_method("flyToPointCloud", name=name)
+        self.call_js_method("setCameraView", preset=preset, duration=duration)
+
+    def fly_to_point_cloud(
+        self,
+        name: Optional[str] = None,
+        duration: int = 350,
+    ) -> None:
+        """Fly to a point cloud or all loaded point clouds.
+
+        Args:
+            name: Point cloud name (None to frame all visible clouds).
+            duration: Animation duration in milliseconds (0 for instant).
+        """
+        self.call_js_method("flyToPointCloud", name=name, duration=duration)
 
     def reset_camera(self) -> None:
-        """Reset camera to default view."""
+        """Reset camera to frame the active point cloud(s)."""
         self.call_js_method("resetCamera")
 
     # -------------------------------------------------------------------------
@@ -231,14 +759,129 @@ class PotreeViewer(MapWidget):
         self.point_budget = budget
         self.call_js_method("setPointBudget", budget=budget)
 
-    def set_point_size(self, size: float) -> None:
-        """Set default point size.
+    def set_point_size(self, size: float, name: Optional[str] = None) -> None:
+        """Set point size globally or for a specific point cloud.
 
         Args:
             size: Point size.
+            name: Optional point cloud name (None applies to all).
         """
-        self.point_size = size
-        self.call_js_method("setPointSize", size=size)
+        if name is None:
+            self.point_size = size
+        self._update_stored_material({"size": size}, name=name)
+        kwargs: Dict[str, Any] = {"size": size}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setPointSize", **kwargs)
+
+    def set_point_size_type(self, size_type: str, name: Optional[str] = None) -> None:
+        """Set point size attenuation mode.
+
+        Args:
+            size_type: ``'fixed'``, ``'attenuated'``, or ``'adaptive'``.
+            name: Optional point cloud name (None applies to all).
+        """
+        _validate_choice(size_type, _VALID_POINT_SIZE_TYPES, "size_type")
+        self._update_stored_material({"pointSizeType": size_type}, name=name)
+        kwargs: Dict[str, Any] = {"sizeType": size_type}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setPointSizeType", **kwargs)
+
+    def set_point_shape(self, shape: str, name: Optional[str] = None) -> None:
+        """Set point shape.
+
+        Args:
+            shape: ``'square'``, ``'circle'``, or ``'paraboloid'``.
+            name: Optional point cloud name (None applies to all).
+        """
+        _validate_choice(shape, _VALID_POINT_SHAPES, "shape")
+        self._update_stored_material({"shape": shape}, name=name)
+        kwargs: Dict[str, Any] = {"shape": shape}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setPointShape", **kwargs)
+
+    def set_point_color_type(self, color_type: str, name: Optional[str] = None) -> None:
+        """Set point coloring mode.
+
+        Args:
+            color_type: One of ``'rgb'``, ``'elevation'``, ``'intensity'``,
+                ``'intensity_gradient'``, ``'classification'``, ``'normal'``,
+                ``'lod'``, ``'color'``, ``'depth'``, ``'return_number'``,
+                ``'source'``, ``'composite'``.
+            name: Optional point cloud name (None applies to all).
+        """
+        _validate_choice(color_type.lower(), _VALID_COLOR_TYPES, "color_type")
+        self._update_stored_material({"pointColorType": color_type}, name=name)
+        kwargs: Dict[str, Any] = {"colorType": color_type}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setPointColorType", **kwargs)
+
+    def set_solid_color(self, color: str, name: Optional[str] = None) -> None:
+        """Color points with a uniform hex color.
+
+        Args:
+            color: Hex color string (e.g. ``'#ff5500'``).
+            name: Optional point cloud name (None applies to all).
+        """
+        self._update_stored_material(
+            {"color": color, "pointColorType": "color"}, name=name
+        )
+        kwargs: Dict[str, Any] = {"color": color}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setSolidColor", **kwargs)
+
+    def set_gradient(self, gradient: str, name: Optional[str] = None) -> None:
+        """Set color gradient used for elevation or intensity_gradient coloring.
+
+        Args:
+            gradient: One of ``'spectral'``, ``'viridis'``, ``'plasma'``,
+                ``'inferno'``, ``'rainbow'``, ``'grayscale'``, ``'yellow_green'``.
+            name: Optional point cloud name (None applies to all).
+        """
+        _validate_choice(gradient, _VALID_GRADIENTS, "gradient")
+        self._update_stored_material({"gradient": gradient}, name=name)
+        kwargs: Dict[str, Any] = {"gradient": gradient}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setGradient", **kwargs)
+
+    def set_elevation_range(
+        self,
+        min_height: float,
+        max_height: float,
+        name: Optional[str] = None,
+    ) -> None:
+        """Set elevation range used for elevation-based coloring.
+
+        Args:
+            min_height: Minimum Z elevation.
+            max_height: Maximum Z elevation.
+            name: Optional point cloud name (None applies to all).
+        """
+        self._update_stored_material(
+            {"elevationRange": [min_height, max_height]}, name=name
+        )
+        kwargs: Dict[str, Any] = {"min": min_height, "max": max_height}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setElevationRange", **kwargs)
+
+    def set_opacity(self, opacity: float, name: Optional[str] = None) -> None:
+        """Set point cloud opacity.
+
+        Args:
+            opacity: Opacity value in ``[0.0, 1.0]``.
+            name: Optional point cloud name (None applies to all).
+        """
+        self._update_stored_material({"opacity": opacity}, name=name)
+        kwargs: Dict[str, Any] = {"opacity": opacity}
+        if name is not None:
+            kwargs["name"] = name
+        self.call_js_method("setOpacity", **kwargs)
 
     def set_fov(self, fov: float) -> None:
         """Set field of view.
@@ -281,21 +924,189 @@ class PotreeViewer(MapWidget):
             strength=strength,
         )
 
+    def set_controls_visible(self, visible: bool) -> None:
+        """Show or hide the built-in overlay toolbar, controls drawer, and HUD.
+
+        Args:
+            visible: Whether controls should be visible.
+        """
+        self.show_controls = visible
+        self.call_js_method("setControlsVisible", visible=visible)
+
+    # -------------------------------------------------------------------------
+    # Annotations
+    # -------------------------------------------------------------------------
+
+    def add_annotation(
+        self,
+        position: Sequence[float],
+        title: str,
+        description: str = "",
+        camera_position: Optional[Sequence[float]] = None,
+        camera_target: Optional[Sequence[float]] = None,
+        annotation_id: Optional[str] = None,
+    ) -> str:
+        """Add a 3D annotation marker in world coordinates.
+
+        Args:
+            position: ``(x, y, z)`` position in point cloud coordinates.
+            title: Marker label.
+            description: Optional popup description shown on click.
+            camera_position: Optional ``(x, y, z)`` camera position to fly to on click.
+            camera_target: Optional ``(x, y, z)`` camera target to look at on click.
+            annotation_id: Optional unique identifier (auto-generated if omitted).
+
+        Returns:
+            The annotation identifier.
+        """
+        if annotation_id is None:
+            ann_id = self._next_id("annotation", sep="_")
+            while ann_id in self.annotations:
+                ann_id = self._next_id("annotation", sep="_")
+        else:
+            ann_id = annotation_id
+        entry: Dict[str, Any] = {
+            "id": ann_id,
+            "position": [float(position[0]), float(position[1]), float(position[2])],
+            "title": title,
+            "description": description,
+        }
+        if camera_position is not None:
+            entry["cameraPosition"] = [
+                float(camera_position[0]),
+                float(camera_position[1]),
+                float(camera_position[2]),
+            ]
+        if camera_target is not None:
+            entry["cameraTarget"] = [
+                float(camera_target[0]),
+                float(camera_target[1]),
+                float(camera_target[2]),
+            ]
+
+        self.annotations = {**self.annotations, ann_id: entry}
+        self.call_js_method("addAnnotation", **entry)
+        return ann_id
+
+    def remove_annotation(self, annotation_id: str) -> None:
+        """Remove a 3D annotation by identifier.
+
+        Args:
+            annotation_id: Annotation ID returned by :meth:`add_annotation`.
+        """
+        if annotation_id in self.annotations:
+            anns = dict(self.annotations)
+            del anns[annotation_id]
+            self.annotations = anns
+        self.call_js_method("removeAnnotation", id=annotation_id)
+
+    def clear_annotations(self) -> None:
+        """Remove all 3D annotations."""
+        self.annotations = {}
+        self.call_js_method("clearAnnotations")
+
+    # -------------------------------------------------------------------------
+    # Clip Boxes
+    # -------------------------------------------------------------------------
+
+    def add_clip_box(
+        self,
+        center: Sequence[float],
+        size: Sequence[float],
+        mode: Optional[str] = None,
+        box_id: Optional[str] = None,
+    ) -> str:
+        """Add a 3D clipping box volume.
+
+        Args:
+            center: ``(x, y, z)`` center of the box in world coordinates.
+            size: ``(width, depth, height)`` dimensions of the box.
+            mode: Optional per-box mode (``'include'`` or ``'exclude'``). When
+                omitted, inherits the global :meth:`set_clip_mode`.
+            box_id: Optional identifier for replacing/tracking the box.
+
+        Returns:
+            The clip box identifier.
+        """
+        existing_ids = {b.get("id") for b in self.clip_boxes}
+        if box_id is None:
+            cid = self._next_id("clipbox", sep="_")
+            while cid in existing_ids:
+                cid = self._next_id("clipbox", sep="_")
+        else:
+            cid = box_id
+        entry: Dict[str, Any] = {
+            "id": cid,
+            "center": [float(center[0]), float(center[1]), float(center[2])],
+            "size": [float(size[0]), float(size[1]), float(size[2])],
+        }
+        if mode is not None:
+            _validate_choice(mode, _VALID_CLIP_BOX_MODES, "mode")
+            entry["mode"] = mode
+
+        existing = [b for b in self.clip_boxes if b.get("id") != cid]
+        self.clip_boxes = existing + [entry]
+        if self.clip_mode == "disabled":
+            self.clip_mode = "clip_outside"
+        self.call_js_method("addClipBox", **entry)
+        return cid
+
+    def set_clip_mode(self, mode: str) -> None:
+        """Set the global clipping mode for clip boxes.
+
+        Args:
+            mode: One of ``'disabled'``, ``'clip_outside'``, ``'clip_inside'``,
+                or ``'highlight_inside'``.
+        """
+        _validate_choice(mode, _VALID_CLIP_MODES, "clip_mode")
+        self.clip_mode = mode
+        self.call_js_method("setClipMode", mode=mode)
+
+    def clear_clip_boxes(self) -> None:
+        """Remove all clipping boxes and disable clipping."""
+        self.clip_boxes = []
+        self.clip_mode = "disabled"
+        self.call_js_method("clearClipBoxes")
+
     # -------------------------------------------------------------------------
     # HTML Export
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for Potree viewer using the built bundle."""
+        """Generate standalone HTML for Potree viewer using the built bundle.
+
+        Note:
+            Point clouds loaded from local filesystem paths reference an
+            ephemeral localhost server that only runs while the Python process
+            is alive. A ``UserWarning`` is emitted when exporting such clouds.
+        """
+        local_clouds = [
+            name
+            for name, cfg in self.point_clouds.items()
+            if _LOCAL_SERVER_URL_RE.match(str(cfg.get("url", "")))
+        ]
+        if local_clouds:
+            warnings.warn(
+                "Exported HTML references ephemeral localhost URLs for local "
+                f"point cloud(s) {local_clouds}; they will stop loading once "
+                "this Python process exits. Host the Potree files on an HTTP "
+                "server for permanent standalone HTML exports.",
+                UserWarning,
+                stacklevel=3,
+            )
         state = {
             "point_budget": self.point_budget,
             "point_size": self.point_size,
             "fov": self.fov,
             "background": self.background,
+            "show_controls": self.show_controls,
             "edl_enabled": self.edl_enabled,
             "edl_radius": self.edl_radius,
             "edl_strength": self.edl_strength,
             "point_clouds": self.point_clouds,
+            "annotations": self.annotations,
+            "clip_boxes": self.clip_boxes,
+            "clip_mode": self.clip_mode,
             "camera_position": self.camera_position,
             "camera_target": self.camera_target,
             "width": self.width,

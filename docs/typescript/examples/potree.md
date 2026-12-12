@@ -1,6 +1,9 @@
 # Potree
 
 Potree is a WebGL-based point cloud viewer for large-scale LiDAR datasets.
+In `anymap-ts`, Potree is bundled directly with `potree-core` and Three.js
+(no external CDN script required) and supports both Potree 1.x (`cloud.js`)
+and Potree 2.0 (`metadata.json`) point clouds.
 
 ## Python Example
 
@@ -8,196 +11,70 @@ Potree is a WebGL-based point cloud viewer for large-scale LiDAR datasets.
 from anymap_ts import PotreeViewer
 
 viewer = PotreeViewer(
-    point_budget=1000000,
+    point_budget=1_000_000,
     point_size=1.0,
     background="#1a1a2e",
-    edl_enabled=True
+    edl_enabled=True,
+    show_controls=True,
 )
 
-# Adjust settings
-viewer.set_point_budget(2000000)
+# Load a remote or local Potree 1.x (cloud.js) or 2.0 (metadata.json) point cloud
+viewer.load_point_cloud(
+    "https://potree.github.io/potree/pointclouds/lion_takanawa/cloud.js",
+    name="lion",
+    point_size_type="adaptive",
+    shape="circle",
+)
+
+# Local Potree directories or metadata files are served automatically on 127.0.0.1
+# (requires the browser to run on the same machine as the Python kernel):
+# viewer.load_local_point_cloud("/path/to/pointcloud_dir")
+
+# Adjust visualization settings
+viewer.set_point_budget(2_000_000)
 viewer.set_point_size(1.5)
+viewer.set_point_color_type("elevation")
+viewer.set_gradient("viridis")
 viewer.set_edl(enabled=True, radius=1.8, strength=0.5)
 
-# Set camera
-viewer.set_camera_position(0, 0, 100)
-viewer.set_camera_target(0, 0, 0)
+# Camera controls (Z-up world coordinates)
+viewer.set_camera_view("isometric")
+viewer.fly_to_point_cloud("lion")
 
-# Add annotation
-viewer.add_annotation(position=(10, 20, 30), title="Point of Interest", description="Important location")
+# Add 3D annotation
+viewer.add_annotation(
+    position=(0.8, -0.6, 5.5),
+    title="Lion Head",
+    description="Detail view of the Takanawa lion statue.",
+)
+
+# Add a clipping box
+viewer.add_clip_box(center=(0.8, -0.6, 4.8), size=(3.0, 3.0, 4.0), mode="include")
 
 viewer
 ```
 
-## TypeScript Implementation
+## TypeScript Architecture
 
-Potree is loaded dynamically from CDN:
+The Potree frontend is organized into three focused modules under `src/potree/`:
 
-```typescript
-const POTREE_VERSION = '1.8.2';
-const POTREE_BASE_URL = `https://unpkg.com/potree-core@${POTREE_VERSION}/build`;
+- **`PotreeViewerWidget`** (`src/potree/PotreeViewerWidget.ts`): Manages the Three.js Z-up `Scene`, `PerspectiveCamera` (`camera.up.set(0, 0, 1)`), `OrbitControls`, `Potree` octree manager, `PotreeRenderer` (with multi-pass Eye Dome Lighting), material styling, 3D annotations, clip boxes, and GPU point picking (`Potree.pick`).
+- **`PotreeRequestManager`** (`src/potree/PotreeRequestManager.ts`): Custom `RequestManager` for `potree-core` that preserves query strings across node fetches, strips invalid `content-type` headers on Potree 2.0 `GET` Range requests, caches and slices full responses when a server ignores `Range` headers, and circuit-breaks permanent HTTP failures.
+- **`PotreeUI`** (`src/potree/PotreeUI.ts`): Self-contained overlay toolbar (camera presets and controls toggle), collapsible settings drawer (point budget, size, shape, color mode, gradient, EDL, background, cloud visibility), bottom-left stats/coordinate HUD, loading indicator, error banner, and 3D annotation layer.
 
-class PotreeWidget {
-  private viewer: any = null;
-  private pointClouds: Map<string, any> = new Map();
-  private annotations: Map<string, any> = new Map();
+## Supported Color Modes & Gradients
 
-  async initialize(): Promise<void> {
-    await loadPotree();
-
-    const Potree = window.Potree;
-
-    // Create viewer
-    this.viewer = new Potree.Viewer(this.container);
-
-    // Configure settings
-    this.viewer.setPointBudget(this.model.get('point_budget') || 1000000);
-    this.viewer.setBackground(this.model.get('background') || '#1a1a2e');
-    this.viewer.setEDLEnabled(this.model.get('edl_enabled') !== false);
-
-    // Set initial camera position
-    const position = this.model.get('camera_position') || [0, 0, 100];
-    const target = this.model.get('camera_target') || [0, 0, 0];
-    this.viewer.scene.view.position.set(...position);
-    this.viewer.scene.view.lookAt(new Potree.Vector3(...target));
-  }
-}
-```
-
-## Key Methods
-
-### Loading Point Clouds
-
-```typescript
-async handle_loadPointCloud(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
-  const Potree = window.Potree;
-  const url = kwargs.url as string;
-  const name = kwargs.name as string;
-
-  const pointCloud = await Potree.loadPointCloud(url, name);
-
-  // Configure appearance
-  pointCloud.material.size = kwargs.pointSize as number || 1.0;
-  pointCloud.material.pointSizeType = kwargs.pointSizeType || Potree.PointSizeType.ADAPTIVE;
-  pointCloud.material.shape = kwargs.shape || Potree.PointShape.CIRCLE;
-
-  this.viewer.scene.addPointCloud(pointCloud);
-  this.pointClouds.set(name, pointCloud);
-
-  // Fit to point cloud bounds
-  this.viewer.fitToScreen();
-}
-```
-
-### Visualization Settings
-
-```typescript
-handle_setPointBudget(args: unknown[], kwargs: Record<string, unknown>): void {
-  const budget = args[0] as number;
-  this.viewer.setPointBudget(budget);
-}
-
-handle_setPointSize(args: unknown[], kwargs: Record<string, unknown>): void {
-  const size = args[0] as number;
-  this.pointClouds.forEach((pc) => {
-    pc.material.size = size;
-  });
-}
-
-handle_setEDL(args: unknown[], kwargs: Record<string, unknown>): void {
-  const enabled = kwargs.enabled as boolean ?? true;
-  const radius = kwargs.radius as number ?? 1.4;
-  const strength = kwargs.strength as number ?? 0.4;
-
-  this.viewer.setEDLEnabled(enabled);
-  this.viewer.setEDLRadius(radius);
-  this.viewer.setEDLStrength(strength);
-}
-
-handle_setBackground(args: unknown[], kwargs: Record<string, unknown>): void {
-  const color = args[0] as string;
-  this.viewer.setBackground(color);
-}
-```
-
-### Camera Control
-
-```typescript
-handle_setCameraPosition(args: unknown[], kwargs: Record<string, unknown>): void {
-  const [x, y, z] = args as [number, number, number];
-  this.viewer.scene.view.position.set(x, y, z);
-}
-
-handle_setCameraTarget(args: unknown[], kwargs: Record<string, unknown>): void {
-  const [x, y, z] = args as [number, number, number];
-  const Potree = window.Potree;
-  this.viewer.scene.view.lookAt(new Potree.Vector3(x, y, z));
-}
-```
-
-### Annotations
-
-```typescript
-handle_addAnnotation(args: unknown[], kwargs: Record<string, unknown>): void {
-  const Potree = window.Potree;
-  const position = kwargs.position as [number, number, number];
-  const title = kwargs.title as string;
-  const description = kwargs.description as string;
-
-  const annotation = new Potree.Annotation({
-    position: new Potree.Vector3(...position),
-    title,
-    description,
-  });
-
-  this.viewer.scene.annotations.add(annotation);
-  this.annotations.set(title, annotation);
-}
-```
-
-### Measurement Tools
-
-```typescript
-handle_addMeasurementTool(args: unknown[], kwargs: Record<string, unknown>): void {
-  const Potree = window.Potree;
-  const type = args[0] as string;
-
-  let tool;
-  switch (type) {
-    case 'distance':
-      tool = new Potree.MeasuringTool(this.viewer);
-      break;
-    case 'area':
-      tool = new Potree.AreaTool(this.viewer);
-      break;
-    case 'volume':
-      tool = new Potree.VolumeTool(this.viewer);
-      break;
-    case 'height':
-      tool = new Potree.HeightTool(this.viewer);
-      break;
-  }
-
-  if (tool) {
-    tool.startInsertion();
-  }
-}
-```
-
-## Eye Dome Lighting (EDL)
-
-EDL enhances depth perception in point clouds:
-
-```typescript
-// Enable EDL with custom settings
-this.viewer.setEDLEnabled(true);
-this.viewer.setEDLRadius(1.8);    // Light radius
-this.viewer.setEDLStrength(0.5);  // Effect strength
-```
+- **Color modes**: `rgb`, `elevation` (`height`), `intensity`, `intensity_gradient`, `classification`, `normal`, `lod`, `depth`, `color` (solid hex color), `return_number`, `source`, `phong`, `rgb_height`, `composite`.
+- **Gradients**: `spectral`, `viridis`, `plasma`, `inferno`, `rainbow`, `yellow_green`, `grayscale`.
 
 ## Source Files
 
-- **Widget**: `src/potree/index.ts`
+- **Widget Entry**: `src/potree/index.ts`
+- **Viewer Widget**: `src/potree/PotreeViewerWidget.ts`
+- **Request Manager**: `src/potree/PotreeRequestManager.ts`
+- **Overlay UI**: `src/potree/PotreeUI.ts`
 - **Types**: `src/types/potree.ts`
+- **Python Widget**: `anymap_ts/potree.py`
+- **Live Example**: `examples/potree/`
 
-See also: [Python notebook example](../../notebooks/potree.ipynb)
+See also: [Python notebook example](../../potree/potree.md)
