@@ -498,12 +498,13 @@ class MapSpec:
             add_kwargs["fit_bounds"] = False
         if _has_explicit_param(fn, "fly_to"):
             add_kwargs["fly_to"] = False
+        is_google = getattr(widget, "_backend_name", lambda: "")() == "googlemaps"
         if layer.paint and _has_explicit_param(fn, "paint"):
             add_kwargs["paint"] = dict(layer.paint)
-        elif (
-            layer.encoding is not None
+        if (
+            is_google
+            and layer.encoding is not None
             and layer.encoding.opacity is not None
-            and getattr(widget, "_backend_name", lambda: "")() == "googlemaps"
             and _has_explicit_param(fn, "style")
         ):
             op = float(layer.encoding.opacity)
@@ -513,7 +514,7 @@ class MapSpec:
                 "opacity": op,
             }
         if _has_explicit_param(fn, "popup_properties"):
-            if layer.popup is False or layer.popup == []:
+            if is_google and (layer.popup is False or layer.popup == []):
                 add_kwargs["popup_properties"] = False
             else:
                 popup_cols = _resolve_property_columns(fc, layer.popup)

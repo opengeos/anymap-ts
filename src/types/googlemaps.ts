@@ -59,6 +59,7 @@ export interface GoogleDataStyleOptions {
   clickable?: boolean;
   fillColor?: string;
   fillOpacity?: number;
+  opacity?: number;
   strokeColor?: string;
   strokeOpacity?: number;
   strokeWeight?: number;

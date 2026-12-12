@@ -229,13 +229,26 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       if (typeof zoom === 'number') {
         this.model.set('current_zoom', zoom);
       }
-      const tilt = typeof this.map.getTilt === 'function' ? this.map.getTilt() : undefined;
-      if (typeof tilt === 'number' && Number.isFinite(tilt)) {
-        this.model.set('tilt', tilt);
-      }
-      const heading = typeof this.map.getHeading === 'function' ? this.map.getHeading() : undefined;
-      if (typeof heading === 'number' && Number.isFinite(heading)) {
-        this.model.set('heading', heading);
+      if (emitMoveEnd) {
+        const hasMapId = Boolean(String(this.model.get('map_id') || '').trim());
+        const tilt = typeof this.map.getTilt === 'function' ? this.map.getTilt() : undefined;
+        if (
+          typeof tilt === 'number' &&
+          Number.isFinite(tilt) &&
+          tilt !== Number(this.model.get('tilt') ?? 0) &&
+          (tilt > 0 || hasMapId)
+        ) {
+          this.model.set('tilt', tilt);
+        }
+        const heading = typeof this.map.getHeading === 'function' ? this.map.getHeading() : undefined;
+        if (
+          typeof heading === 'number' &&
+          Number.isFinite(heading) &&
+          heading !== Number(this.model.get('heading') ?? 0) &&
+          (heading > 0 || hasMapId)
+        ) {
+          this.model.set('heading', heading);
+        }
       }
       let boundsArr: [number, number, number, number] | undefined;
       if (boundsObj) {
@@ -268,11 +281,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       this.map.setMapTypeId(mt);
     };
     const onTilt = (): void => {
-      if (!this.map) return;
+      if (!this.map || this.isSyncingFromMap) return;
       this.map.setTilt(Number(this.model.get('tilt') ?? 0));
     };
     const onHeading = (): void => {
-      if (!this.map) return;
+      if (!this.map || this.isSyncingFromMap) return;
       this.map.setHeading(Number(this.model.get('heading') ?? 0));
     };
 
@@ -490,9 +503,12 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
           : 0.5;
     const strokeOpacity = typeof style.strokeOpacity === 'number' ? style.strokeOpacity : 0.9;
 
+    const pointOpacity = typeof style.opacity === 'number' ? style.opacity : undefined;
+
     dataLayer.setStyle({
       fillColor: typeof style.fillColor === 'string' ? style.fillColor : '#3388ff',
       fillOpacity,
+      ...(pointOpacity !== undefined ? { opacity: pointOpacity } : {}),
       strokeColor: typeof style.strokeColor === 'string' ? style.strokeColor : '#1d4ed8',
       strokeOpacity,
       strokeWeight: typeof style.strokeWeight === 'number' ? style.strokeWeight : 2,
@@ -941,7 +957,13 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
               grad.addColorStop(1, 'rgba(0,0,0,0)');
               sCtx.globalAlpha = 1;
               sCtx.fillStyle = grad;
-              sCtx.fillRect(0, 0, width, height);
+              const bx = Math.max(0, Math.floor(x - drawRadius));
+              const by = Math.max(0, Math.floor(y - drawRadius));
+              const bw = Math.min(width, Math.ceil(x + drawRadius)) - bx;
+              const bh = Math.min(height, Math.ceil(y + drawRadius)) - by;
+              if (bw > 0 && bh > 0) {
+                sCtx.fillRect(bx, by, bw, bh);
+              }
             }
           }
           sCtx.globalAlpha = 1;
@@ -1161,6 +1183,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       entry.dataLayer.setStyle({
         fillColor: typeof style.fillColor === 'string' ? style.fillColor : '#3388ff',
         fillOpacity: opacity,
+        opacity,
         strokeColor: typeof style.strokeColor === 'string' ? style.strokeColor : '#1d4ed8',
         strokeOpacity: opacity,
         strokeWeight: typeof style.strokeWeight === 'number' ? style.strokeWeight : 2,
