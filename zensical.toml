@@ -41,6 +41,9 @@ nav = [
       { "Zarr Layer" = "typescript/examples/zarr_layer.md" },
     ] },
   ] },
+  { "ArcGIS" = [
+    { "arcgis" = "arcgis/arcgis.md" },
+  ] },
   { "Cesium" = [
     { "cesium" = "cesium/cesium.md" },
   ] },
@@ -191,6 +194,7 @@ nav = [
     { "geolibre module" = "geolibre.md" },
     { "googlemaps module" = "googlemaps.md" },
     { "rustgis module" = "rustgis.md" },
+    { "arcgis module" = "arcgis.md" },
     { "adapters module" = "adapters.md" },
     { "ai_control module" = "ai_control.md" },
     { "analysis module" = "analysis.md" },

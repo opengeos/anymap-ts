@@ -43,6 +43,7 @@ BackendName = Literal[
     "geolibre",
     "googlemaps",
     "rustgis",
+    "arcgis",
 ]
 
 LayerType = Literal[

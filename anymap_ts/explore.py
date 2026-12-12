@@ -153,6 +153,7 @@ class Layer:
 
 def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
     from . import (
+        ArcGISMap,
         CesiumMap,
         DeckGLMap,
         GoogleMapsMap,
@@ -175,6 +176,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "cesium": CesiumMap,
         "googlemaps": GoogleMapsMap,
         "rustgis": RustGISMap,
+        "arcgis": ArcGISMap,
     }
     if name not in mapping:
         raise ValueError(

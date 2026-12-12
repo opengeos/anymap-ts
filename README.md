@@ -41,6 +41,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 | **GeoLibre** | `GeoLibreMap` | Embedded web GIS workbench | Full desktop-style web GIS via `postMessage` bridge & `.geolibre.json` export |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Roadmap/Satellite/Hybrid/Terrain, live traffic/transit/bicycling, Street View, heatmaps |
 | **RustGIS** | `RustGISMap` | Embedded RustGIS WebAssembly GIS | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
+| **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Living Atlas, native Legend/LayerList |
 
 ## Installation
 
@@ -196,6 +197,7 @@ anymap-ts serve ./offline-assets --port 8765
 | `CESIUM_TOKEN` | `CesiumMap` | Cesium Ion access token |
 | `GOOGLE_MAPS_API_KEY` | `GoogleMapsMap`, `CesiumMap` | Google Maps JS API key (restrict by HTTP referrer in Google Cloud Console; also used optionally for Cesium Google 3D Tiles) |
 | `RUSTGIS_WEB_URL` | `RustGISMap` | Optional self-hosted or local RustGIS web app URL (defaults to `https://web.rustgis.app/`) |
+| `ARCGIS_API_KEY` | `ArcGISMap` | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
 | `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
 
@@ -241,4 +243,5 @@ MIT License. See [LICENSE](LICENSE) for details.
 - [GeoLibre](https://geolibre.app/)
 - [Google Maps Platform](https://developers.google.com/maps)
 - [RustGIS](https://rustgis.app/)
+- [ArcGIS Maps SDK for JavaScript](https://developers.arcgis.com/javascript/latest/)
 - [anywidget](https://anywidget.dev/)

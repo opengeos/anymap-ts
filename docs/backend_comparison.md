@@ -15,6 +15,7 @@
 - **Full desktop-style web GIS workbench embedded via iframe (`postMessage` bridge):** Use **`GeoLibreMap`**.
 - **Google Maps imagery, live traffic/transit/bicycling overlays, and Street View (with your `GOOGLE_MAPS_API_KEY`):** Use **`GoogleMapsMap`**.
 - **Embedded RustGIS WebAssembly GIS workbench (3D globe, custom EPSG/Equal Earth/Robinson projections, COG/PMTiles, `.rgis` projects):** Use **`RustGISMap`**.
+- **Esri ArcGIS FeatureServer/MapServer/WebMap, 2D MapView & 3D SceneView:** Use **`ArcGISMap`**.
 
 ## Programmatic Discovery
 
@@ -31,17 +32,17 @@ print(get_backend_capabilities("cesium"))
 
 ## Feature Capability Matrix
 
-| Feature | MapLibre | Mapbox | DeckGL | Cesium | Leaflet | OpenLayers | KeplerGL | Potree | GeoLibre | Google Maps | RustGIS |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Basemaps (`xyzservices`) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes |
-| GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes |
-| GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No |
-| GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes | No | No |
-| COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes |
-| 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes |
-| 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No |
-| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI |
-| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | App UI |
-| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | No |
-| Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes (Key Redacted) | HTML Only (iframe) |
-| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) |
+| Feature | MapLibre | Mapbox | DeckGL | Cesium | Leaflet | OpenLayers | KeplerGL | Potree | GeoLibre | Google Maps | RustGIS | ArcGIS |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Basemaps (`xyzservices`) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes |
+| GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes |
+| GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No | No |
+| GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes | No | No | No |
+| COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | Vector Tiles |
+| 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes | Yes (SceneView) |
+| 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No | No |
+| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI | No |
+| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | App UI | Yes (Native) |
+| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | No | Yes |
+| Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes (Key Redacted) | HTML Only (iframe) | Yes (Key Redacted) |
+| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) | No (Esri CDN) |

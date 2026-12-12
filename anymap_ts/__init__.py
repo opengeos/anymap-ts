@@ -7,6 +7,7 @@ from anymap_ts.ai_control import (
     describe_state,
     validate_action,
 )
+from anymap_ts.arcgis import ArcGISMap
 from anymap_ts.base import MapWidget
 from anymap_ts.brushing import BrushLink, link_brushing
 from anymap_ts.cdn import (
@@ -128,4 +129,5 @@ __all__ = [
     "GeoLibreMap",
     "GoogleMapsMap",
     "RustGISMap",
+    "ArcGISMap",
 ]

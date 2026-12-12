@@ -43,6 +43,7 @@
 | **GeoLibre** | `GeoLibreMap` | Embedded GIS workbench | Full desktop-style web GIS via `postMessage` bridge |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Satellite/hybrid/terrain imagery, live traffic/transit/bicycling, Street View, heatmaps |
 | **RustGIS** | `RustGISMap` | Embedded WebAssembly GIS | 3D globe, custom EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
+| **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Legend/LayerList |
 
 See [Choosing a Backend](backend_comparison.md) for the full capability matrix and programmatic discovery (`recommend_backend`).
 
