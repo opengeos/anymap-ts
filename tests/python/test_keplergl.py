@@ -149,3 +149,47 @@ class TestKeplerGLFlyTo:
         m.fly_to(-122.4, 37.8, zoom=12)
         calls = [c for c in m._js_calls if c["method"] == "flyTo"]
         assert len(calls) >= 1
+
+
+def test_versioned_config_round_trip(tmp_path):
+    original = {"version": "v1", "config": {"mapState": {"pitch": 30}}}
+    m = KeplerGLMap(config=original)
+    m.add_layer("point", "sites", {"lat": "lat", "lng": "lng"})
+    m.add_filter("sites", "score", value=[1, 5])
+    m.fly_to(12, 40, 8)
+    path = tmp_path / "config.json"
+    m.save_config(path)
+    loaded = KeplerGLMap()
+    loaded.load_config(path)
+    assert loaded.config == m.config
+    assert "visState" not in loaded.config
+    config = loaded.config["config"]
+    assert config["visState"]["layers"][0]["config"]["dataId"] == "sites"
+    assert config["visState"]["filters"][0]["value"] == [1, 5]
+    assert config["mapState"] == {
+        "pitch": 30,
+        "latitude": 40,
+        "longitude": 12,
+        "zoom": 8,
+    }
+    assert original == {"version": "v1", "config": {"mapState": {"pitch": 30}}}
+
+
+def test_export_uses_current_data_only():
+    m = KeplerGLMap(mapbox_token="pk.test-only")
+    m.add_data([{"lat": 1, "lng": 2, "label": "removed-row"}], name="old")
+    m.remove_data("old")
+    m.add_data([{"lat": 3, "lng": 4, "label": "current-row"}], name="new")
+    html = m.to_html()
+    assert "pk.test-only" not in html
+    assert "removed-row" not in html
+    assert html.count("current-row") == 1
+
+
+def test_read_records_from_json(tmp_path):
+    path = tmp_path / "records.json"
+    records = [{"lat": 37.8, "lng": -122.4}]
+    path.write_text(json.dumps(records))
+    m = KeplerGLMap()
+    m.add_data(path, name="sites")
+    assert m.datasets["sites"]["data"] == records

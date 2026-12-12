@@ -4,6 +4,8 @@ import { resolve } from 'path';
 export default defineConfig({
   root: 'examples',
   publicDir: 'public',
+  // Let Vite resolve the worker ?url import in the MapLibre alias.
+  optimizeDeps: { exclude: ['maplibre-gl'] },
   resolve: {
     alias: [
       { find: '@', replacement: resolve(__dirname, 'src') },

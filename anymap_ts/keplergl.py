@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import math
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -110,7 +111,7 @@ class KeplerGLMap(MapWidget):
         """Add data to the map.
 
         Args:
-            data: Data to add (DataFrame, GeoDataFrame, dict, or file path).
+            data: Data to add (DataFrame, GeoDataFrame, records, dict, or file path).
             name: Dataset name/label.
         """
         dataset_id = name or f"data_{uuid.uuid4().hex[:8]}"
@@ -139,7 +140,7 @@ class KeplerGLMap(MapWidget):
         if val is None or isinstance(val, (bool, int, str)):
             return val
         if isinstance(val, float):
-            return None if val != val else val
+            return val if math.isfinite(val) else None
         if hasattr(val, "isoformat"):
             if getattr(val, "__class__", None).__name__ == "NaTType":
                 return None
@@ -150,7 +151,7 @@ class KeplerGLMap(MapWidget):
         if hasattr(val, "item") and callable(val.item):
             try:
                 scalar = val.item()
-                if isinstance(scalar, float) and scalar != scalar:
+                if isinstance(scalar, float) and not math.isfinite(scalar):
                     return None
                 return scalar
             except Exception:
@@ -166,7 +167,7 @@ class KeplerGLMap(MapWidget):
             return {str(k): KeplerGLMap._to_json_value(v) for k, v in val.items()}
         return str(val)
 
-    def _process_data(self, data: Any) -> Dict:
+    def _process_data(self, data: Any) -> Union[Dict, List]:
         """Process data into KeplerGL format.
 
         Args:
@@ -175,6 +176,11 @@ class KeplerGLMap(MapWidget):
         Returns:
             Processed data dict with fields and rows.
         """
+        if isinstance(data, list):
+            if not all(isinstance(row, dict) for row in data):
+                raise ValueError("Expected a list of row dictionaries")
+            return self._to_json_value(data)
+
         # Handle DataFrame
         if hasattr(data, "to_dict"):
             # Check if it's a GeoDataFrame
@@ -237,7 +243,7 @@ class KeplerGLMap(MapWidget):
                 if path.suffix.lower() in [".geojson", ".json"]:
                     with open(path) as f:
                         geojson = json.load(f)
-                    return {"type": "geojson", "data": geojson}
+                    return self._process_data(geojson)
                 elif path.suffix.lower() == ".csv":
                     try:
                         import pandas as pd
@@ -250,7 +256,9 @@ class KeplerGLMap(MapWidget):
                             "Install with: pip install pandas"
                         )
 
-        return data
+            raise ValueError(f"Expected an existing CSV, JSON or GeoJSON file: {path}")
+
+        raise TypeError("Unsupported Kepler.gl dataset")
 
     def remove_data(self, name: str) -> None:
         """Remove a dataset.
@@ -308,6 +316,15 @@ class KeplerGLMap(MapWidget):
     # Filter Methods
     # -------------------------------------------------------------------------
 
+    def _append_vis_item(self, key: str, item: Dict) -> None:
+        """Update either a plain config or a versioned Kepler.gl document."""
+        wrapped = "config" in self.config
+        config = dict(self.config.get("config", self.config))
+        vis = dict(config.get("visState", {}))
+        vis[key] = [*vis.get(key, []), item]
+        config["visState"] = vis
+        self.config = {**self.config, "config": config} if wrapped else config
+
     def add_filter(
         self,
         data_id: str,
@@ -331,14 +348,7 @@ class KeplerGLMap(MapWidget):
         if value is not None:
             filter_config["value"] = value
 
-        config = dict(self.config) if isinstance(self.config, dict) else {}
-        vis_state = dict(config.get("visState", {}))
-        filters = list(vis_state.get("filters", []))
-        filters.append(filter_config)
-        vis_state["filters"] = filters
-        config["visState"] = vis_state
-        self.config = config
-
+        self._append_vis_item("filters", filter_config)
         self.call_js_method("addFilter", filter=filter_config)
 
     # -------------------------------------------------------------------------
@@ -382,14 +392,7 @@ class KeplerGLMap(MapWidget):
 
         layer_config["config"].update(kwargs)
 
-        config = dict(self.config) if isinstance(self.config, dict) else {}
-        vis_state = dict(config.get("visState", {}))
-        layers = list(vis_state.get("layers", []))
-        layers.append(layer_config)
-        vis_state["layers"] = layers
-        config["visState"] = vis_state
-        self.config = config
-
+        self._append_vis_item("layers", layer_config)
         self.call_js_method("addLayer", layer=layer_config)
 
     # -------------------------------------------------------------------------
@@ -412,6 +415,17 @@ class KeplerGLMap(MapWidget):
         self.center = [lng, lat]
         if zoom is not None:
             self.zoom = zoom
+        config = dict(self.config.get("config", self.config))
+        if "mapState" in config:
+            config["mapState"] = {
+                **config["mapState"],
+                "longitude": lng,
+                "latitude": lat,
+                "zoom": self.zoom,
+            }
+            self.config = (
+                {**self.config, "config": config} if "config" in self.config else config
+            )
         self.call_js_method("flyTo", lng=lng, lat=lat, zoom=self.zoom)
 
     # -------------------------------------------------------------------------
@@ -420,93 +434,28 @@ class KeplerGLMap(MapWidget):
 
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for KeplerGL."""
-        template_path = Path(__file__).parent / "templates" / "keplergl.html"
-
-        if template_path.exists():
-            template = template_path.read_text(encoding="utf-8")
-        else:
-            template = self._get_default_template()
-
-        state = {
-            "center": self.center,
-            "zoom": self.zoom,
-            "config": self.config,
-            "datasets": self.datasets,
-            "read_only": self.read_only,
-            "mapbox_token": self.mapbox_token,
-            "width": self.width,
-            "height": self.height,
-            "js_calls": self._js_calls,
-        }
-
-        template = template.replace("{{state}}", json_for_script(state))
-        return template
-
-    def _get_default_template(self) -> str:
-        """Get default HTML template."""
-        return """<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>KeplerGL Map</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { height: 100%; }
-        #app { position: absolute; top: 0; bottom: 0; width: 100%; }
-    </style>
-</head>
-<body>
-    <div id="app"></div>
-    <script>
-        const state = {{state}};
-        // KeplerGL requires React/Redux setup - simplified placeholder
-        document.getElementById('app').innerHTML = '<p>KeplerGL visualization requires full React setup. Use Jupyter widget for interactive visualization.</p>';
-    </script>
-</body>
-</html>"""
+        return self._generate_bundle_html(
+            {
+                "center": self.center,
+                "zoom": self.zoom,
+                "config": self.config,
+                "datasets": self.datasets,
+                "read_only": self.read_only,
+                "show_data_table": self.show_data_table,
+                # The dataset snapshot already contains all current rows.
+                # Never export old copies or data the user removed.
+                "js_calls": [
+                    call for call in self._js_calls if call["method"] != "addData"
+                ],
+            }
+        )
 
     def _repr_html_(self) -> str:
-        """Return HTML representation for Jupyter (uses iframe with CDN KeplerGL)."""
-        state = {
-            "center": self.center,
-            "zoom": self.zoom,
-            "config": self.config,
-            "datasets": self.datasets,
-            "mapbox_token": self.mapbox_token,
-        }
-
-        doc = f"""<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <script src="https://unpkg.com/react@16.8.4/umd/react.production.min.js"></script>
-    <script src="https://unpkg.com/react-dom@16.8.4/umd/react-dom.production.min.js"></script>
-    <script src="https://unpkg.com/kepler.gl@3.0.0/umd/keplergl.min.js"></script>
-    <link href="https://unpkg.com/kepler.gl@3.0.0/umd/keplergl.min.css" rel="stylesheet" />
-    <style>
-        body {{ margin: 0; padding: 0; overflow: hidden; }}
-        #app {{ width: 100vw; height: 100vh; }}
-    </style>
-</head>
-<body>
-    <div id="app"></div>
-    <script>
-        const state = {json_for_script(state, indent=None)};
-        // KeplerGL requires complex React setup
-        document.getElementById("app").innerHTML = "KeplerGL widget - use anywidget interface for full interactivity";
-    </script>
-</body>
-</html>"""
-
-        # Escape the whole document for the attribute, so quotes in the data
-        # cannot end the srcdoc value early.
-        html = f"""
-        <iframe
-            srcdoc="{html_lib.escape(doc, quote=True)}"
-            width="{self.width}"
-            height="{self.height}"
-            frameborder="0"
-        ></iframe>
-        """
-        return html
+        """Render the same interactive map in HTML-only frontends."""
+        doc = html_lib.escape(self.to_html(), quote=True)
+        width = html_lib.escape(self.width, quote=True)
+        height = html_lib.escape(self.height, quote=True)
+        return (
+            f'<iframe title="Kepler.gl map" srcdoc="{doc}" '
+            f'width="{width}" height="{height}" frameborder="0"></iframe>'
+        )

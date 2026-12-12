@@ -19,6 +19,7 @@ from anymap_ts import (
 )
 
 BUNDLE_EXPORT_MAPS = [
+    KeplerGLMap,
     MapLibreMap,
     DeckGLMap,
     MapboxMap,
@@ -80,14 +81,13 @@ def test_maplibre_export_preserves_layers_sources_and_draw_data() -> None:
     assert len(state["draw_data"]["features"]) == 1
 
 
-def test_keplergl_export_replays_js_calls_and_merges_config() -> None:
-    """KeplerGL HTML export includes config layers/filters and replays js_calls."""
+def test_keplergl_export_includes_layers_and_filters() -> None:
+    """KeplerGL HTML export includes configured layers and filters."""
     m = KeplerGLMap()
     m.add_layer("point", "d1", {"lat": "lat", "lng": "lng"}, label="Sites")
     m.add_filter("d1", "score", filter_type="range", value=[1, 5])
     html = m.to_html()
 
-    assert "state.js_calls" in html
     state = _extract_state(html)
     assert state["config"]["visState"]["layers"][0]["config"]["label"] == "Sites"
     assert state["config"]["visState"]["filters"][0]["name"] == ["score"]
