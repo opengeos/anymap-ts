@@ -366,8 +366,7 @@ anymap-ts/
 │   ├── cesium.py           # CesiumMap class
 │   ├── keplergl.py         # KeplerGLMap class
 │   ├── potree.py           # PotreeViewer class
-│   ├── static/             # Built JS/CSS
-│   └── templates/          # HTML export templates
+│   └── static/             # Built JS/CSS
 └── examples/               # Example notebooks
 ```
 

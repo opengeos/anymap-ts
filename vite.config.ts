@@ -4,6 +4,10 @@ import { resolve } from 'path';
 export default defineConfig({
   root: 'examples',
   publicDir: 'public',
+  // The shared MapLibre alias imports a worker with ?url. Pre-bundling
+  // treats that suffix as a filename and stops the entire examples server.
+  // All examples pay the dev-only cost of loading MapLibre on demand.
+  optimizeDeps: { exclude: ['maplibre-gl'] },
   resolve: {
     alias: [
       { find: '@', replacement: resolve(__dirname, 'src') },
