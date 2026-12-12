@@ -22,7 +22,7 @@ test.describe('anymap-ts End-to-End Real Browser Verification (#206)', () => {
     const pyScript = `
 import pathlib
 from anymap_ts import (
-    MapLibreMap, DeckGLMap, LeafletMap, OpenLayersMap, CesiumMap, GridMap
+    MapLibreMap, DeckGLMap, LeafletMap, OpenLayersMap, CesiumMap, GridMap, StoryMap, PrintLayout
 )
 from anymap_ts.export import build_cartographic_html
 
@@ -188,6 +188,24 @@ grid = GridMap([lf, ml], columns=2, titles=["Leaflet Clusters", "MapLibre GeoArr
 grid.to_html(out / "grid.html", title="GridMap E2E")
 grid.unlink()
 
+# Pillar 5: StoryMap scrollytelling & PrintLayout cartographic composer
+story = (
+    StoryMap(ml, title="San Francisco Story", subtitle="E2E Scrollytelling", theme="dark")
+    .add_chapter(id="ggb", title="Golden Gate", description="Chapter one.", center=[-122.4783, 37.8199], zoom=13)
+    .add_chapter(id="dt", title="Downtown", description="Chapter two.", center=[-122.399, 37.792], zoom=14, alignment="right")
+)
+story.to_html(out / "storymap.html")
+
+pl = PrintLayout(
+    lf,
+    title="Publication Print Composer E2E",
+    subtitle="With Inset & Scale Bar",
+    legend_items=[{"label": "Cities", "color": "#2563eb"}],
+    graticule=True,
+    inset_map=True,
+)
+pl.to_html(out / "print_layout.html")
+
 # Pillar 4: 3D Sun Control, Indoor Floor Switcher, and Box/Lasso Selection Control
 m3d = MapLibreMap(center=[-122.405, 37.788], zoom=15, pitch=50, controls={})
 m3d.add_indoor_control(floors=[3, 2, 1], target_layers=["rooms"], active_floor=1, position="top-right")
@@ -300,6 +318,24 @@ wb.to_html(out / "workbench.html", title="Workbench E2E")
     await expect(page.locator('.anymap-print-scale')).toBeVisible();
     const shot = await page.screenshot();
     expect(shot.byteLength).toBeGreaterThan(2000);
+  });
+
+  test('StoryMap scrollytelling navigation and PrintLayout composer render cleanly', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'storymap.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('.story-chapter')).toHaveCount(2);
+    await expect(page.locator('.story-dot')).toHaveCount(2);
+    await page.locator('.story-dot[data-jump="1"]').click();
+    await expect(page.locator('.story-chapter[data-chapter-index="1"]')).toHaveClass(/active/);
+
+    await page.goto(`file://${path.join(tmpDir, 'print_layout.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('.print-north')).toBeVisible();
+    await expect(page.locator('.print-scale')).toBeVisible();
+    await expect(page.locator('.print-inset')).toBeVisible();
+    await expect(page.locator('.print-legend')).toBeVisible();
+    expect(errors).toEqual([]);
   });
 
   test('3D Sun control, Indoor floor switcher, and Box/Lasso selection work end-to-end', async ({ page }) => {

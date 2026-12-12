@@ -1,6 +1,12 @@
 """anymap-ts: Interactive maps with anywidget and TypeScript."""
 
 from anymap_ts._version import __version__
+from anymap_ts.ai_control import (
+    ACTION_SCHEMAS,
+    apply_action,
+    describe_state,
+    validate_action,
+)
 from anymap_ts.base import MapWidget
 from anymap_ts.brushing import BrushLink, link_brushing
 from anymap_ts.cdn import (
@@ -25,8 +31,10 @@ from anymap_ts.leaflet import LeafletMap
 from anymap_ts.linked import GridMap, MapLink, link_maps
 from anymap_ts.mapbox import MapboxMap
 from anymap_ts.maplibre import MapLibreMap
+from anymap_ts.mcp_server import MapMcpServer
 from anymap_ts.openlayers import OpenLayersMap
 from anymap_ts.potree import PotreeViewer
+from anymap_ts.print_composer import PrintLayout, compute_scale_bar
 from anymap_ts.protocols import (
     BACKEND_CAPABILITIES,
     MapProtocol,
@@ -45,6 +53,7 @@ from anymap_ts.solar import (
     solar_position,
 )
 from anymap_ts.stac import search_stac_catalog
+from anymap_ts.storymap import StoryChapter, StoryMap
 from anymap_ts.streaming import StreamLayerHandle
 from anymap_ts.vector_tiles import (
     register_local_vector_layer,
@@ -64,8 +73,17 @@ __all__ = [
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "ACTION_SCHEMAS",
     "BrushLink",
+    "MapMcpServer",
+    "PrintLayout",
+    "StoryChapter",
+    "StoryMap",
+    "apply_action",
+    "compute_scale_bar",
+    "describe_state",
     "link_brushing",
+    "validate_action",
     "link_maps",
     "solar_position",
     "measure_3d_distance",

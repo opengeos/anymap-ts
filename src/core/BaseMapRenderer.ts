@@ -127,6 +127,32 @@ export abstract class BaseMapRenderer<TMap> {
         : [];
       this.onSelectedFeaturesChanged(features);
     });
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as {
+        __anymapRenderers?: Array<BaseMapRenderer<unknown>>;
+      };
+      if (!Array.isArray(win.__anymapRenderers)) {
+        win.__anymapRenderers = [];
+      }
+      win.__anymapRenderers.push(this as unknown as BaseMapRenderer<unknown>);
+    }
+  }
+
+  /**
+   * Public helper allowing embedded bridges (such as StoryMap HTML exports) to
+   * invoke registered renderer methods safely even before the map is ready.
+   */
+  public invokeMethod(
+    method: string,
+    args: unknown[] = [],
+    kwargs: Record<string, unknown> = {},
+  ): void {
+    if (this.callQueueClosed) return;
+    if (this.isMapReady) {
+      this.executeMethod(method, args, kwargs);
+    } else {
+      this.pendingCalls.push({ id: -1, method, args, kwargs });
+    }
   }
 
   /**
@@ -751,6 +777,17 @@ export abstract class BaseMapRenderer<TMap> {
     this.callQueueClosed = true;
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as {
+        __anymapRenderers?: Array<BaseMapRenderer<unknown>>;
+      };
+      if (Array.isArray(win.__anymapRenderers)) {
+        const idx = win.__anymapRenderers.indexOf(this as unknown as BaseMapRenderer<unknown>);
+        if (idx >= 0) {
+          win.__anymapRenderers.splice(idx, 1);
+        }
+      }
+    }
   }
 
   /**
