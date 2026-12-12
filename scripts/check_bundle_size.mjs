@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 /**
- * CI bundle size budget checker for anymap-ts static bundles.
+ * CI bundle size budget checker for anymap-ts static and code-split CDN bundles.
  *
- * Exits with code 1 if any bundle exceeds its maximum allowed size.
- * Budgets include generous headroom (~15%) above current minified sizes to
- * catch accidental unshaken dependency regressions without blocking normal
- * feature growth.
+ * Exits with code 1 if any bundle or split CDN entry exceeds its maximum allowed size.
+ * Pass `--report` to print a detailed summary of split CDN chunk sizes.
  */
 
 import fs from 'node:fs';
@@ -14,8 +12,9 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATIC_DIR = path.resolve(__dirname, '..', 'anymap_ts', 'static');
+const CDN_DIR = path.join(STATIC_DIR, 'cdn');
 
-// Max allowed sizes in MB (binary megabytes = 1024 * 1024 bytes)
+// Max allowed sizes in MB (binary megabytes = 1024 * 1024 bytes) for single-file bundles
 const BUDGETS_MB = {
   'maplibre.js': 21.0,
   'mapbox.js': 18.0,
@@ -30,10 +29,21 @@ const BUDGETS_MB = {
   'mapbox.css': 0.45,
 };
 
-const REQUIRE_ALL = process.env.CI === 'true' || process.argv.includes('--strict');
-let failed = false;
-console.log('Checking anymap-ts static bundle size budgets:');
+// Max allowed sizes in MB for code-split CDN entry chunks (eager initial payload)
+const CDN_ENTRY_BUDGETS_MB = {
+  'maplibre.js': 0.45,
+  'mapbox.js': 0.25,
+  'deckgl.js': 0.25,
+  'leaflet.js': 0.3,
+  'openlayers.js': 0.8,
+  'potree.js': 0.5,
+};
 
+const REQUIRE_ALL = process.env.CI === 'true' || process.argv.includes('--strict');
+const PRINT_REPORT = process.argv.includes('--report');
+let failed = false;
+
+console.log('Checking anymap-ts static bundle size budgets:');
 for (const [filename, maxMb] of Object.entries(BUDGETS_MB)) {
   const filePath = path.join(STATIC_DIR, filename);
   if (!fs.existsSync(filePath)) {
@@ -48,9 +58,44 @@ for (const [filename, maxMb] of Object.entries(BUDGETS_MB)) {
   const bytes = fs.statSync(filePath).size;
   const mb = bytes / (1024 * 1024);
   const status = mb <= maxMb ? 'OK  ' : 'FAIL';
-  console.log(`  [${status}] ${filename.padEnd(16)} ${mb.toFixed(2).padStart(6)} MB / ${maxMb.toFixed(2)} MB`);
+  console.log(`  [${status}] ${filename.padEnd(18)} ${mb.toFixed(2).padStart(6)} MB / ${maxMb.toFixed(2)} MB`);
   if (mb > maxMb) {
     failed = true;
+  }
+}
+
+if (fs.existsSync(CDN_DIR)) {
+  console.log('\nChecking code-split CDN entry chunk budgets:');
+  for (const [filename, maxMb] of Object.entries(CDN_ENTRY_BUDGETS_MB)) {
+    const filePath = path.join(CDN_DIR, filename);
+    if (!fs.existsSync(filePath)) {
+      if (REQUIRE_ALL) {
+        console.error(`  [MISS] cdn/${filename} (required in CI/strict mode, not built)`);
+        failed = true;
+      } else {
+        console.warn(`  [SKIP] cdn/${filename} (not built)`);
+      }
+      continue;
+    }
+    const bytes = fs.statSync(filePath).size;
+    const mb = bytes / (1024 * 1024);
+    const status = mb <= maxMb ? 'OK  ' : 'FAIL';
+    console.log(`  [${status}] ${('cdn/' + filename).padEnd(18)} ${mb.toFixed(2).padStart(6)} MB / ${maxMb.toFixed(2)} MB`);
+    if (mb > maxMb) {
+      failed = true;
+    }
+  }
+
+  if (PRINT_REPORT) {
+    const chunks = fs
+      .readdirSync(CDN_DIR)
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => ({ name: f, bytes: fs.statSync(path.join(CDN_DIR, f)).size }))
+      .sort((a, b) => b.bytes - a.bytes);
+    console.log(`\nSplit CDN chunks (${chunks.length} JS files):`);
+    for (const chunk of chunks.slice(0, 15)) {
+      console.log(`  ${chunk.name.padEnd(36)} ${(chunk.bytes / 1024).toFixed(1).padStart(8)} KB`);
+    }
   }
 }
 

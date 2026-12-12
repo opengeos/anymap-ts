@@ -15,6 +15,7 @@ nav = [
   { "Data Pipelines" = "data_pipelines.md" },
   { "Geospatial Analytics & OGC" = "geospatial_analytics.md" },
   { "Export, Projects & Linked Maps" = "export_and_projects.md" },
+  { "Modular Architecture" = "architecture.md" },
   { "Web App Frameworks" = "webapps.md" },
   { "Contributing" = "contributing.md" },
   { "Changelog" = "https://github.com/opengeos/anymap-ts/releases" },

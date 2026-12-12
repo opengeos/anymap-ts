@@ -8,12 +8,10 @@ import type { Map as MapboxMap, Marker, Popup } from 'mapbox-gl';
 import { loadMapboxGl, type MapboxGl } from './mapboxGlLoader';
 import type MapboxDraw from '@mapbox/mapbox-gl-draw';
 import type { MapboxOverlay } from '@deck.gl/mapbox';
-import along from '@turf/along';
-import length from '@turf/length';
-import { lineString } from '@turf/helpers';
 import type { COGSource } from '../core/cogLayer';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
-import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { BaseGLRenderer } from '../gl/BaseGLRenderer';
+import { loadPMTiles, loadTurfRouteHelpers } from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
 import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
@@ -40,12 +38,11 @@ import type {
   PrintControl,
   ControlGrid,
 } from 'maplibre-gl-components';
-import { PMTiles } from 'pmtiles';
 
 /**
  * Mapbox GL JS map renderer.
  */
-export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
+export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private stateManager: StateManager;
   private markersMap: globalThis.Map<string, Marker> = new globalThis.Map();
   private popupsMap: globalThis.Map<string, Popup> = new globalThis.Map();
@@ -2909,17 +2906,18 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
         }
 
         if (fitBounds) {
-          const pmtiles = new PMTiles(url);
-          pmtiles.getHeader().then(header => {
-            if (this.map) {
-              this.map.fitBounds(
-                [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
-                { padding: 50, duration: 1000 },
-              );
-            }
-          }).catch(err => {
-            console.warn(`[anymap-ts] Could not fetch PMTiles header for fitBounds:`, err);
-          });
+          loadPMTiles()
+            .then(({ PMTiles }) => new PMTiles(url).getHeader())
+            .then(header => {
+              if (this.map) {
+                this.map.fitBounds(
+                  [[header.minLon, header.minLat], [header.maxLon, header.maxLat]],
+                  { padding: 50, duration: 1000 },
+                );
+              }
+            }).catch(err => {
+              console.warn(`[anymap-ts] Could not fetch PMTiles header for fitBounds:`, err);
+            });
         }
       }
     } catch (error) {
@@ -3029,6 +3027,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   ): Promise<void> {
     if (!this.map) return;
 
+    const { PMTiles } = await loadPMTiles();
     const pmtiles = new PMTiles(url);
     const header = await pmtiles.getHeader();
     if (opToken !== undefined && !this.isAsyncLayerOpActive(layerId, opToken)) return;
@@ -3637,81 +3636,86 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Route Animation
   // -------------------------------------------------------------------------
 
-  private handleAnimateAlongRoute(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAnimateAlongRoute(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
-    const id = kwargs.id as string;
-    const coordinates = kwargs.coordinates as [number, number][];
-    const duration = (kwargs.duration as number) || 10000;
-    const loop = kwargs.loop !== false;
-    const showTrail = kwargs.showTrail === true;
+    return (async () => {
+      const { along, length, lineString } = await loadTurfRouteHelpers();
+      if (this.destroyed || !this.map) return;
 
-    const line = lineString(coordinates);
-    const routeLength = length(line, { units: 'kilometers' });
-    const marker = new this.gl.Marker({ color: (kwargs.markerColor as string) || '#3388ff' })
-      .setLngLat(coordinates[0])
-      .addTo(this.map);
+      const id = kwargs.id as string;
+      const coordinates = kwargs.coordinates as [number, number][];
+      const duration = (kwargs.duration as number) || 10000;
+      const loop = kwargs.loop !== false;
+      const showTrail = kwargs.showTrail === true;
 
-    let trailSourceId: string | undefined;
-    let trailLayerId: string | undefined;
-    if (showTrail) {
-      trailSourceId = `${id}-trail-source`;
-      trailLayerId = `${id}-trail`;
-      this.map.addSource(trailSourceId, {
-        type: 'geojson',
-        data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [] } },
-      });
-      this.map.addLayer({
-        id: trailLayerId,
-        type: 'line',
-        source: trailSourceId,
-        paint: { 'line-color': '#3388ff', 'line-width': 3 },
-      });
-    }
+      const line = lineString(coordinates);
+      const routeLength = length(line, { units: 'kilometers' });
+      const marker = new this.gl.Marker({ color: (kwargs.markerColor as string) || '#3388ff' })
+        .setLngLat(coordinates[0])
+        .addTo(this.map);
 
-    const startTime = performance.now();
-    const trailCoords: [number, number][] = [coordinates[0]];
-
-    const animate = (currentTime: number) => {
-      const anim = this.animations.get(id);
-      if (!anim || !this.map) return;
-      if (anim.isPaused) {
-        anim.animationId = requestAnimationFrame(animate);
-        return;
-      }
-      const elapsed = (currentTime - anim.startTime) * anim.speed;
-      const progress = (elapsed % anim.duration) / anim.duration;
-      const distance = progress * routeLength;
-      const point = along(line, distance, { units: 'kilometers' });
-      const pos = point.geometry.coordinates as [number, number];
-      anim.marker.setLngLat(pos);
-      if (showTrail && trailSourceId) {
-        trailCoords.push(pos);
-        (this.map.getSource(trailSourceId) as mapboxgl.GeoJSONSource)?.setData({
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: trailCoords },
+      let trailSourceId: string | undefined;
+      let trailLayerId: string | undefined;
+      if (showTrail) {
+        trailSourceId = `${id}-trail-source`;
+        trailLayerId = `${id}-trail`;
+        this.map.addSource(trailSourceId, {
+          type: 'geojson',
+          data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [] } },
+        });
+        this.map.addLayer({
+          id: trailLayerId,
+          type: 'line',
+          source: trailSourceId,
+          paint: { 'line-color': '#3388ff', 'line-width': 3 },
         });
       }
-      if (elapsed >= anim.duration && !loop) {
-        this.handleStopAnimation([id], {});
-        return;
-      }
-      anim.animationId = requestAnimationFrame(animate);
-    };
 
-    this.animations.set(id, {
-      animationId: requestAnimationFrame(animate),
-      marker,
-      isPaused: false,
-      speed: 1,
-      startTime,
-      pausedAt: 0,
-      duration,
-      coordinates,
-      loop,
-      trailSourceId,
-      trailLayerId,
-    });
+      const startTime = performance.now();
+      const trailCoords: [number, number][] = [coordinates[0]];
+
+      const animate = (currentTime: number) => {
+        const anim = this.animations.get(id);
+        if (!anim || !this.map) return;
+        if (anim.isPaused) {
+          anim.animationId = requestAnimationFrame(animate);
+          return;
+        }
+        const elapsed = (currentTime - anim.startTime) * anim.speed;
+        const progress = (elapsed % anim.duration) / anim.duration;
+        const distance = progress * routeLength;
+        const point = along(line, distance, { units: 'kilometers' });
+        const pos = point.geometry.coordinates as [number, number];
+        anim.marker.setLngLat(pos);
+        if (showTrail && trailSourceId) {
+          trailCoords.push(pos);
+          (this.map.getSource(trailSourceId) as mapboxgl.GeoJSONSource)?.setData({
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: trailCoords },
+          });
+        }
+        if (elapsed >= anim.duration && !loop) {
+          this.handleStopAnimation([id], {});
+          return;
+        }
+        anim.animationId = requestAnimationFrame(animate);
+      };
+
+      this.animations.set(id, {
+        animationId: requestAnimationFrame(animate),
+        marker,
+        isPaused: false,
+        speed: 1,
+        startTime,
+        pausedAt: 0,
+        duration,
+        coordinates,
+        loop,
+        trailSourceId,
+        trailLayerId,
+      });
+    })();
   }
 
   private handleStopAnimation(args: unknown[], _kwargs: Record<string, unknown>): void {
