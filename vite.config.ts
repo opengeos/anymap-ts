@@ -81,6 +81,7 @@ export default defineConfig({
         'maplibre-lazy-plugins': resolve(__dirname, 'examples/maplibre/lazy_plugins.html'),
         'maplibre-geoarrow': resolve(__dirname, 'examples/maplibre/geoarrow_layer.html'),
         // Other map libraries
+        googlemaps: resolve(__dirname, 'examples/googlemaps/index.html'),
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),
         mapbox: resolve(__dirname, 'examples/mapbox/index.html'),
         openlayers: resolve(__dirname, 'examples/openlayers/index.html'),

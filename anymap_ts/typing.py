@@ -41,6 +41,7 @@ BackendName = Literal[
     "keplergl",
     "potree",
     "geolibre",
+    "googlemaps",
 ]
 
 LayerType = Literal[

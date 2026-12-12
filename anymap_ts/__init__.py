@@ -26,6 +26,7 @@ from anymap_ts.geoarrow import (
     pack_geoarrow_polygons,
 )
 from anymap_ts.geolibre import GeoLibreMap
+from anymap_ts.googlemaps import GoogleMapsMap
 from anymap_ts.handles import LayerHandle
 from anymap_ts.keplergl import KeplerGLMap
 from anymap_ts.leaflet import LeafletMap
@@ -124,4 +125,5 @@ __all__ = [
     "KeplerGLMap",
     "PotreeViewer",
     "GeoLibreMap",
+    "GoogleMapsMap",
 ]

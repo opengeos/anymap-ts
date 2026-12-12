@@ -155,6 +155,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
     from . import (
         CesiumMap,
         DeckGLMap,
+        GoogleMapsMap,
         LeafletMap,
         MapboxMap,
         MapLibreMap,
@@ -171,6 +172,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "openlayers": OpenLayersMap,
         "mapbox": MapboxMap,
         "cesium": CesiumMap,
+        "googlemaps": GoogleMapsMap,
     }
     if name not in mapping:
         raise ValueError(
@@ -496,12 +498,28 @@ class MapSpec:
             add_kwargs["fit_bounds"] = False
         if _has_explicit_param(fn, "fly_to"):
             add_kwargs["fly_to"] = False
+        is_google = getattr(widget, "_backend_name", lambda: "")() == "googlemaps"
         if layer.paint and _has_explicit_param(fn, "paint"):
             add_kwargs["paint"] = dict(layer.paint)
+        if (
+            is_google
+            and layer.encoding is not None
+            and layer.encoding.opacity is not None
+            and _has_explicit_param(fn, "style")
+        ):
+            op = float(layer.encoding.opacity)
+            add_kwargs["style"] = {
+                "fillOpacity": op,
+                "strokeOpacity": op,
+                "opacity": op,
+            }
         if _has_explicit_param(fn, "popup_properties"):
-            popup_cols = _resolve_property_columns(fc, layer.popup)
-            if popup_cols:
-                add_kwargs["popup_properties"] = popup_cols
+            if is_google and (layer.popup is False or layer.popup == []):
+                add_kwargs["popup_properties"] = False
+            else:
+                popup_cols = _resolve_property_columns(fc, layer.popup)
+                if popup_cols:
+                    add_kwargs["popup_properties"] = popup_cols
         fn(fc, **add_kwargs)
 
 
