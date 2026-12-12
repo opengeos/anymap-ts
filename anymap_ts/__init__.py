@@ -2,6 +2,7 @@
 
 from anymap_ts._version import __version__
 from anymap_ts.base import MapWidget
+from anymap_ts.brushing import BrushLink, link_brushing
 from anymap_ts.cdn import (
     DEFAULT_CDN_BASE_URL,
     get_cdn_base_url,
@@ -38,6 +39,11 @@ from anymap_ts.raster_math import (
     compute_hillshade,
     compute_slope,
 )
+from anymap_ts.solar import (
+    estimate_cut_fill_volume,
+    measure_3d_distance,
+    solar_position,
+)
 from anymap_ts.stac import search_stac_catalog
 from anymap_ts.streaming import StreamLayerHandle
 from anymap_ts.vector_tiles import (
@@ -58,7 +64,12 @@ __all__ = [
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "BrushLink",
+    "link_brushing",
     "link_maps",
+    "solar_position",
+    "measure_3d_distance",
+    "estimate_cut_fill_volume",
     "set_cdn",
     "is_cdn_enabled",
     "get_cdn_base_url",

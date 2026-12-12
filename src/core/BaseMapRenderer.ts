@@ -5,6 +5,14 @@
 
 import type { FeatureCollection } from 'geojson';
 import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
+import { createIndoorControl, type IndoorControlHandle } from './indoorControl';
+import { createSunControl, type SunControlHandle } from './sunControl';
+import {
+  createSelectionControl,
+  type ScreenSelectionGeometry,
+  type SelectionControlHandle,
+  type SelectionMode,
+} from './selectionControl';
 import {
   createAttributeTableControl,
   createSqlConsoleControl,
@@ -61,6 +69,10 @@ export abstract class BaseMapRenderer<TMap> {
   protected modelListeners: Array<() => void> = [];
   private timelineEl: HTMLDivElement | null = null;
   private timelineTimer: ReturnType<typeof setInterval> | null = null;
+  protected indoorControlHandle: IndoorControlHandle | null = null;
+  protected indoorTargetLayers: string[] = [];
+  protected sunControlHandle: SunControlHandle | null = null;
+  protected selectionControlHandle: SelectionControlHandle | null = null;
   protected attributeTableHandle: WorkbenchControlHandle | null = null;
   protected sqlConsoleHandle: WorkbenchControlHandle | null = null;
   protected zarrScrubberHandle: ZarrScrubberHandle | null = null;
@@ -92,6 +104,13 @@ export abstract class BaseMapRenderer<TMap> {
     this.registerMethod('addUnifiedTimeControl', this.handleAddUnifiedTimeControl.bind(this));
     this.registerMethod('removeUnifiedTimeControl', this.handleRemoveUnifiedTimeControl.bind(this));
     this.registerMethod('setTimeControlStep', this.handleSetTimeControlStep.bind(this));
+    this.registerMethod('addIndoorControl', this.handleAddIndoorControl.bind(this));
+    this.registerMethod('removeIndoorControl', this.handleRemoveIndoorControl.bind(this));
+    this.registerMethod('addSunControl', this.handleAddSunControl.bind(this));
+    this.registerMethod('removeSunControl', this.handleRemoveSunControl.bind(this));
+    this.registerMethod('setSunPosition', this.handleSetSunPosition.bind(this));
+    this.registerMethod('addSelectionControl', this.handleAddSelectionControl.bind(this));
+    this.registerMethod('removeSelectionControl', this.handleRemoveSelectionControl.bind(this));
     this.registerMethod('addAttributeTable', this.handleAddAttributeTable.bind(this));
     this.registerMethod('removeAttributeTable', this.handleRemoveAttributeTable.bind(this));
     this.registerMethod('addSqlConsole', this.handleAddSqlConsole.bind(this));
@@ -474,6 +493,114 @@ export abstract class BaseMapRenderer<TMap> {
     }
   }
 
+  /** Optional subclass hook: filter indoor layers to the chosen floor level. */
+  protected onIndoorFloorChange(
+    _floor: string | number,
+    _targetLayers: string[],
+    _floorProperty: string,
+  ): void {}
+
+  /** Optional subclass hook: restore layer filters when indoor control is removed. */
+  protected onIndoorFloorReset(_targetLayers: string[]): void {}
+
+  /** Optional subclass hook: update 3D lighting from solar azimuth & altitude. */
+  protected onSunPositionChange(_azimuth: number, _altitude: number): void {}
+
+  /** Optional subclass hook: select features inside drawn box/lasso geometry. */
+  protected onSpatialSelection(
+    _selection: ScreenSelectionGeometry,
+    _targetLayers?: string[],
+  ): void {}
+
+  protected handleAddIndoorControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveIndoorControl([], {});
+    const floors = Array.isArray(kwargs.floors)
+      ? (kwargs.floors as Array<string | number>)
+      : [1, 2, 3];
+    const targetLayers = Array.isArray(kwargs.targetLayers)
+      ? (kwargs.targetLayers as string[])
+      : [];
+    const floorProperty = String(kwargs.floorProperty || 'level');
+    this.indoorTargetLayers = [...targetLayers];
+    this.indoorControlHandle = createIndoorControl({
+      floors,
+      activeFloor: kwargs.activeFloor as string | number | undefined,
+      title: (kwargs.title as string) || 'Floor',
+      position: kwargs.position as 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | undefined,
+      onFloorChange: (floor) => {
+        this.onIndoorFloorChange(floor, targetLayers, floorProperty);
+        this.sendEvent('indoor_floor_change', { floor, targetLayers, floorProperty });
+      },
+    });
+    this.mapContainer.appendChild(this.indoorControlHandle.element);
+    this.onIndoorFloorChange(this.indoorControlHandle.getActiveFloor(), targetLayers, floorProperty);
+  }
+
+  protected handleRemoveIndoorControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.indoorTargetLayers.length > 0) {
+      this.onIndoorFloorReset(this.indoorTargetLayers);
+      this.indoorTargetLayers = [];
+    }
+    this.indoorControlHandle?.destroy();
+    this.indoorControlHandle = null;
+  }
+
+  protected handleAddSunControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveSunControl([], {});
+    this.sunControlHandle = createSunControl({
+      lat: typeof kwargs.lat === 'number' ? kwargs.lat : undefined,
+      lng: typeof kwargs.lng === 'number' ? kwargs.lng : undefined,
+      initialHour: typeof kwargs.initialHour === 'number' ? kwargs.initialHour : 14.0,
+      dayOfYear: typeof kwargs.dayOfYear === 'number' ? kwargs.dayOfYear : 172,
+      position: kwargs.position as 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | undefined,
+      onSunChange: (sun) => {
+        this.onSunPositionChange(sun.azimuth, sun.altitude);
+        this.sendEvent('sun_change', sun);
+      },
+    });
+    this.mapContainer.appendChild(this.sunControlHandle.element);
+  }
+
+  protected handleRemoveSunControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.sunControlHandle?.destroy();
+    this.sunControlHandle = null;
+  }
+
+  protected handleSetSunPosition(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const azimuth = typeof kwargs.azimuth === 'number' ? kwargs.azimuth : 180;
+    const altitude = typeof kwargs.altitude === 'number' ? kwargs.altitude : 45;
+    this.onSunPositionChange(azimuth, altitude);
+  }
+
+  protected handleAddSelectionControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveSelectionControl([], {});
+    const targetLayers = Array.isArray(kwargs.targetLayers)
+      ? (kwargs.targetLayers as string[])
+      : undefined;
+    this.selectionControlHandle = createSelectionControl({
+      container: this.mapContainer,
+      initialMode: (kwargs.mode as SelectionMode) || 'none',
+      position: kwargs.position as 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | undefined,
+      onSelect: (sel) => {
+        this.onSpatialSelection(sel, targetLayers);
+        this.sendEvent('spatial_selection', { mode: sel.mode, bbox: sel.bbox });
+      },
+      onClear: () => {
+        this.setSelectedFeatures([]);
+        this.sendEvent('spatial_selection_clear', {});
+      },
+    });
+    this.mapContainer.appendChild(this.selectionControlHandle.element);
+  }
+
+  protected handleRemoveSelectionControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.selectionControlHandle?.destroy();
+    this.selectionControlHandle = null;
+  }
+
   /** Optional subclass hook: zoom map to a clicked Attribute Table row. */
   protected onWorkbenchZoomTo(_row: AttributeTableRow): void {
     // Subclasses may flyTo / fitBounds on row click.
@@ -614,6 +741,9 @@ export abstract class BaseMapRenderer<TMap> {
    */
   protected removeModelListeners(): void {
     this.handleRemoveUnifiedTimeControl([], {});
+    this.handleRemoveIndoorControl([], {});
+    this.handleRemoveSunControl([], {});
+    this.handleRemoveSelectionControl([], {});
     this.handleRemoveAttributeTable([], {});
     this.handleRemoveSqlConsole([], {});
     this.handleRemoveZarrScrubber([], {});

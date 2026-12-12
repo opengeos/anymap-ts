@@ -29,6 +29,7 @@ import { StateManager } from '../core/StateManager';
 import { binaryToGeoJSON, type GeoArrowPayload, unpackGeoArrow } from '../core/geoarrow';
 import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StreamLayerInstance } from '../core/streamLayer';
 import type { AttributeTableRow } from '../core/workbenchControl';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
@@ -7281,6 +7282,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
             pointSize: Number(kwargs.pointSize ?? 12.0),
             opacity: Number(kwargs.opacity ?? 0.95),
             maxSplats: Number(kwargs.maxSplats ?? 500_000),
+            format: (kwargs.format as 'auto' | 'splat' | 'ply' | 'spz' | undefined) ?? 'auto',
           }),
         )
         .then((layer) => {
@@ -7291,6 +7293,125 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
           this.map.addLayer(layer);
         }),
     );
+  }
+
+  private savedIndoorFilters: globalThis.Map<string, maplibregl.FilterSpecification | null | undefined> =
+    new globalThis.Map();
+
+  protected override onIndoorFloorChange(
+    floor: string | number,
+    targetLayers: string[],
+    floorProperty: string,
+  ): void {
+    if (!this.map) return;
+    for (const lid of targetLayers) {
+      if (this.map.getLayer(lid)) {
+        if (!this.savedIndoorFilters.has(lid)) {
+          this.savedIndoorFilters.set(lid, this.map.getFilter(lid) ?? null);
+        }
+        this.map.setFilter(lid, ['==', ['get', floorProperty], floor]);
+      }
+    }
+  }
+
+  protected override onIndoorFloorReset(targetLayers: string[]): void {
+    if (!this.map) return;
+    for (const lid of targetLayers) {
+      if (this.map.getLayer(lid)) {
+        const original = this.savedIndoorFilters.has(lid) ? this.savedIndoorFilters.get(lid) : null;
+        this.map.setFilter(lid, original ?? null);
+      }
+      this.savedIndoorFilters.delete(lid);
+    }
+  }
+
+  protected override onSunPositionChange(azimuth: number, altitude: number): void {
+    if (!this.map) return;
+    const polar = Math.max(0, Math.min(90, 90 - altitude));
+    const intensity = altitude > 0 ? Math.min(1, 0.25 + (altitude / 90) * 0.75) : 0.15;
+    try {
+      this.map.setLight({
+        anchor: 'map',
+        position: [1.5, ((azimuth % 360) + 360) % 360, polar],
+        intensity,
+      });
+    } catch {
+      // Ignore if current style lacks 3D light support
+    }
+  }
+
+  private extractRepresentativePoint(geom: GeoJSON.Geometry | null | undefined): [number, number] | null {
+    if (!geom) return null;
+    if (geom.type === 'Point') {
+      return [geom.coordinates[0], geom.coordinates[1]];
+    }
+    const pts: Array<[number, number]> = [];
+    const collect = (node: unknown): void => {
+      if (!Array.isArray(node)) return;
+      if (typeof node[0] === 'number' && typeof node[1] === 'number') {
+        pts.push([node[0], node[1]]);
+      } else {
+        for (const child of node) collect(child);
+      }
+    };
+    if ('coordinates' in geom) {
+      collect(geom.coordinates);
+    }
+    if (pts.length === 0) return null;
+    let sx = 0;
+    let sy = 0;
+    for (const [x, y] of pts) {
+      sx += x;
+      sy += y;
+    }
+    return [sx / pts.length, sy / pts.length];
+  }
+
+  protected override onSpatialSelection(
+    selection: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map) return;
+    const [minX, minY, maxX, maxY] = selection.bbox;
+    const resolvedLayers =
+      targetLayers && targetLayers.length > 0
+        ? targetLayers.filter((lid) => Boolean(this.map?.getLayer(lid)))
+        : this.userOverlayLayerIds.filter((lid) => Boolean(this.map?.getLayer(lid)));
+    if (resolvedLayers.length === 0) {
+      this.setSelectedFeatures([]);
+      return;
+    }
+    let candidates: maplibregl.MapGeoJSONFeature[] = [];
+    try {
+      candidates = this.map.queryRenderedFeatures(
+        [
+          [minX, minY],
+          [maxX, maxY],
+        ],
+        { layers: resolvedLayers },
+      );
+    } catch {
+      return;
+    }
+
+    const selected: Array<Record<string, unknown>> = [];
+    for (const feat of candidates) {
+      if (selection.mode === 'lasso') {
+        const rep = this.extractRepresentativePoint(feat.geometry);
+        if (rep) {
+          const pt = this.map.project(rep);
+          if (!pointInPolygon(pt.x, pt.y, selection.polygon)) {
+            continue;
+          }
+        }
+      }
+      selected.push({
+        id: feat.id,
+        layerId: feat.layer?.id,
+        properties: { ...(feat.properties || {}) },
+      });
+    }
+    this.setSelectedFeatures(selected);
   }
 
   protected override onWorkbenchZoomTo(row: AttributeTableRow): void {

@@ -188,6 +188,13 @@ grid = GridMap([lf, ml], columns=2, titles=["Leaflet Clusters", "MapLibre GeoArr
 grid.to_html(out / "grid.html", title="GridMap E2E")
 grid.unlink()
 
+# Pillar 4: 3D Sun Control, Indoor Floor Switcher, and Box/Lasso Selection Control
+m3d = MapLibreMap(center=[-122.405, 37.788], zoom=15, pitch=50, controls={})
+m3d.add_indoor_control(floors=[3, 2, 1], target_layers=["rooms"], active_floor=1, position="top-right")
+m3d.add_sun_control(initial_hour=14.0, position="bottom-left")
+m3d.add_selection_control(mode="none", position="top-left")
+m3d.to_html(out / "three_d_brushing.html", title="3D & Brushing E2E")
+
 # Pillar 3: Streaming + Attribute Table + SQL Console + Zarr Scrubber + Band Math
 wb = MapLibreMap(center=[-122.41, 37.785], zoom=11, controls={})
 stream = wb.add_stream_layer(name="fleet-e2e", id_field="vid", trail_length=10, max_features=50)
@@ -293,6 +300,26 @@ wb.to_html(out / "workbench.html", title="Workbench E2E")
     await expect(page.locator('.anymap-print-scale')).toBeVisible();
     const shot = await page.screenshot();
     expect(shot.byteLength).toBeGreaterThan(2000);
+  });
+
+  test('3D Sun control, Indoor floor switcher, and Box/Lasso selection work end-to-end', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'three_d_brushing.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('#map canvas').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.anymap-indoor-control')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-sun-control')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-selection-control')).toBeVisible({ timeout: 15000 });
+
+    // Click floor 3
+    await page.locator('.anymap-indoor-floor-btn[data-floor="3"]').click();
+    await expect(page.locator('.anymap-indoor-floor-btn[data-floor="3"]')).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggle Box selection mode
+    await page.locator('.anymap-select-box').click();
+    await expect(page.locator('.anymap-selection-overlay')).toBeVisible();
+    expect(errors).toEqual([]);
   });
 
   test('Streaming layer, dockable Attribute Table, SQL Console, and Zarr Scrubber work end-to-end', async ({ page }) => {

@@ -3703,8 +3703,10 @@ class MapLibreMap(
         opacity: float = 0.95,
         max_splats: int = 500_000,
         name: str | None = None,
+        *,
+        format: str = "auto",
     ) -> str:
-        """Add a 3D Gaussian Splatting (``.splat``) layer placed at ``(lng, lat, altitude)``."""
+        """Add a 3D Gaussian Splatting (``.splat`` / ``.ply`` / ``.spz``) layer at ``(lng, lat, altitude)``."""
         layer_id = name or self._next_id("splat")
         self.call_js_method(
             "addGaussianSplat",
@@ -3717,6 +3719,7 @@ class MapLibreMap(
             pointSize=point_size,
             opacity=opacity,
             maxSplats=max_splats,
+            format=format,
         )
         self._layers = {
             **self._layers,
