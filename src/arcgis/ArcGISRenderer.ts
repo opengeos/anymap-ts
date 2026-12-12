@@ -9,9 +9,10 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
-import { escapeHtml } from '../utils/html';
+import { escapeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
+  ArcGISExtent,
   ArcGISGraphicsLayer,
   ArcGISHandle,
   ArcGISLayer,
@@ -20,6 +21,36 @@ import type {
   ArcGISViewInstance,
 } from '../types/arcgis';
 import { loadArcGIS } from './arcgisLoader';
+
+const WEB_MERCATOR_HALF_WORLD = 20037508.342789244;
+const EARTH_RADIUS_M = 6378137.0;
+
+/**
+ * Convert an ArcGIS Extent (Web Mercator meters or WGS84 degrees) to `[west, south, east, north]` degrees.
+ */
+export function extentToLngLatBounds(ext: ArcGISExtent): [number, number, number, number] {
+  const wkid = ext.spatialReference?.wkid;
+  const isWebMercator =
+    wkid === 102100 ||
+    wkid === 102113 ||
+    wkid === 3857 ||
+    (wkid === undefined &&
+      (Math.abs(ext.xmin) > 180 ||
+        Math.abs(ext.xmax) > 180 ||
+        Math.abs(ext.ymin) > 90 ||
+        Math.abs(ext.ymax) > 90));
+  if (!isWebMercator) {
+    return [ext.xmin, ext.ymin, ext.xmax, ext.ymax];
+  }
+  const toLng = (x: number): number =>
+    Math.max(-180, Math.min(180, (x / WEB_MERCATOR_HALF_WORLD) * 180.0));
+  const toLat = (y: number): number =>
+    Math.max(
+      -85.05112878,
+      Math.min(85.05112878, (2.0 * Math.atan(Math.exp(y / EARTH_RADIUS_M)) - Math.PI / 2.0) * (180.0 / Math.PI)),
+    );
+  return [toLng(ext.xmin), toLat(ext.ymin), toLng(ext.xmax), toLat(ext.ymax)];
+}
 
 /**
  * Convert standard XYZ `{z}/{x}/{y}` template into Esri WebTileLayer `{level}/{col}/{row}`.
@@ -205,7 +236,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
       const ext = this.map.extent;
       let boundsArr: [number, number, number, number] | undefined;
       if (ext && typeof ext.xmin === 'number' && typeof ext.xmax === 'number') {
-        boundsArr = [ext.xmin, ext.ymin, ext.xmax, ext.ymax];
+        boundsArr = extentToLngLatBounds(ext);
         this.model.set('current_bounds', boundsArr);
         this.model.set('viewport_bounds', boundsArr);
       }
@@ -633,11 +664,85 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     this.mountUiWidget('layer-control', widget, pos, kwargs.collapsed !== false);
   }
 
+  private buildCustomLegendPanel(
+    title: string,
+    entries: Array<{ label: string; color: string }>,
+  ): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'anymap-legend anymap-arcgis-custom-legend';
+    panel.style.cssText =
+      'background:rgba(255,255,255,0.94);color:#111827;padding:8px 12px;border-radius:6px;' +
+      'box-shadow:0 2px 8px rgba(0,0,0,0.18);font:12px/1.4 system-ui,-apple-system,sans-serif;min-width:120px;';
+    if (title) {
+      const heading = document.createElement('div');
+      heading.style.cssText = 'font-weight:600;margin-bottom:6px;';
+      heading.textContent = title;
+      panel.appendChild(heading);
+    }
+    for (const item of entries) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin:2px 0;';
+      const swatch = document.createElement('span');
+      swatch.style.cssText = `display:inline-block;width:12px;height:12px;border-radius:2px;background:${sanitizeCssColor(item.color)};flex-shrink:0;`;
+      const text = document.createElement('span');
+      text.textContent = item.label;
+      row.appendChild(swatch);
+      row.appendChild(text);
+      panel.appendChild(row);
+    }
+    return panel;
+  }
+
   private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map || !this.esri?.Legend) return;
     const pos = normalizeUiPosition(kwargs.position, 'bottom-right');
+    const key = String(kwargs.id || 'legend');
+
+    // Render custom swatch panel when caller provides custom labels/colors/items
+    const customEntries: Array<{ label: string; color: string }> = [];
+    if (Array.isArray(kwargs.items)) {
+      for (const raw of kwargs.items) {
+        if (raw && typeof raw === 'object') {
+          const obj = raw as Record<string, unknown>;
+          customEntries.push({
+            label: String(obj.label ?? ''),
+            color: String(obj.color ?? '#3b82f6'),
+          });
+        }
+      }
+    } else if (kwargs.items && typeof kwargs.items === 'object') {
+      for (const [label, color] of Object.entries(kwargs.items as Record<string, unknown>)) {
+        customEntries.push({ label, color: String(color ?? '#3b82f6') });
+      }
+    } else if (Array.isArray(kwargs.labels)) {
+      const colors = Array.isArray(kwargs.colors) ? kwargs.colors : [];
+      for (let i = 0; i < kwargs.labels.length; i++) {
+        customEntries.push({
+          label: String(kwargs.labels[i] ?? ''),
+          color: String(colors[i] ?? '#3b82f6'),
+        });
+      }
+    }
+
+    if (customEntries.length > 0) {
+      const panel = this.buildCustomLegendPanel(String(kwargs.title || 'Legend'), customEntries);
+      const removable: { destroy(): void } = {
+        destroy: () => panel.remove(),
+      };
+      this.handleRemoveControl([key], {});
+      if (Boolean(kwargs.collapsed) && this.esri.Expand) {
+        const exp = new this.esri.Expand({ view: this.map, content: panel });
+        this.map.ui.add(exp, pos);
+        this.uiWidgets.set(key, exp);
+      } else {
+        this.map.ui.add(panel, pos);
+        this.uiWidgets.set(key, removable);
+      }
+      return;
+    }
+
     const widget = new this.esri.Legend({ view: this.map });
-    this.mountUiWidget(String(kwargs.id || 'legend'), widget, pos, Boolean(kwargs.collapsed));
+    this.mountUiWidget(key, widget, pos, Boolean(kwargs.collapsed));
   }
 
   private handleAddBasemapGallery(_args: unknown[], kwargs: Record<string, unknown>): void {

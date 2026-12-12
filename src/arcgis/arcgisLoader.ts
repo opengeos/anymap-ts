@@ -138,6 +138,8 @@ function requireArcGISModules(amdRequire: NonNullable<LoaderGlobals['require']>)
  */
 export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModules> {
   const page = globalThis as unknown as LoaderGlobals;
+  const { scriptUrl, cssUrl } = buildArcGISAssetUrls(options);
+  ensureCss(cssUrl);
 
   if (page[PRELOADED_KEY]) {
     return Promise.resolve(page[PRELOADED_KEY]!);
@@ -145,9 +147,6 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
   if (page[LOAD_KEY]) {
     return page[LOAD_KEY]!;
   }
-
-  const { scriptUrl, cssUrl } = buildArcGISAssetUrls(options);
-  ensureCss(cssUrl);
 
   const loadPromise = new Promise<ArcGISModules>((resolve, reject) => {
     const finish = (): void => {
@@ -165,11 +164,15 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
     };
 
     // Never trust an arbitrary global `require` (e.g. Classic Jupyter's RequireJS).
-    // Only reuse `page.require` if the Esri ArcGIS script itself has already loaded.
+    // Reuse `page.require` when an Esri ArcGIS script tag is already present and not still loading.
     const existingScript = document.querySelector<HTMLScriptElement>(
       'script[data-anymap-arcgis-sdk], script[src^="https://js.arcgis.com/"]',
     );
-    if (existingScript && existingScript.dataset.loaded === '1' && typeof page.require === 'function') {
+    if (
+      existingScript &&
+      existingScript.dataset.loading !== '1' &&
+      typeof page.require === 'function'
+    ) {
       finish();
       return;
     }
@@ -178,6 +181,7 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
       existingScript.addEventListener(
         'load',
         () => {
+          delete existingScript.dataset.loading;
           existingScript.dataset.loaded = '1';
           finish();
         },
@@ -186,6 +190,7 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
       existingScript.addEventListener(
         'error',
         () => {
+          delete existingScript.dataset.loading;
           delete page[LOAD_KEY];
           reject(new Error(`Could not load ArcGIS Maps SDK from ${scriptUrl}.`));
         },
@@ -198,9 +203,11 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
     script.src = scriptUrl;
     script.async = true;
     script.setAttribute('data-anymap-arcgis-sdk', '1');
+    script.dataset.loading = '1';
     script.addEventListener(
       'load',
       () => {
+        delete script.dataset.loading;
         script.dataset.loaded = '1';
         finish();
       },
@@ -209,6 +216,7 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
     script.addEventListener(
       'error',
       () => {
+        delete script.dataset.loading;
         script.remove();
         delete page[LOAD_KEY];
         reject(new Error(`Could not load ArcGIS Maps SDK from ${scriptUrl}.`));

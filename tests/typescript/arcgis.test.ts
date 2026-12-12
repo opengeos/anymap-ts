@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { ArcGISRenderer, xyzToArcGISTemplate } from '../../src/arcgis/ArcGISRenderer';
+import { ArcGISRenderer, extentToLngLatBounds, xyzToArcGISTemplate } from '../../src/arcgis/ArcGISRenderer';
 import { buildArcGISAssetUrls, loadArcGIS, resetArcGISLoaderCache } from '../../src/arcgis/arcgisLoader';
 import type { MapWidgetModel } from '../../src/types/anywidget';
 import type { ArcGISModules } from '../../src/types/arcgis';
@@ -286,5 +286,42 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
     } finally {
       delete (globalThis as unknown as Record<string, unknown>).require;
     }
+  });
+
+  it('converts Web Mercator wkid 102100 extents to WGS84 degrees and renders custom swatch legends', async () => {
+    const deg = extentToLngLatBounds({
+      xmin: -13627665.27,
+      ymin: 4547675.35,
+      xmax: -13616533.32,
+      ymax: 4558807.30,
+      spatialReference: { wkid: 102100 },
+    });
+    expect(deg[0]).toBeCloseTo(-122.4194, 2);
+    expect(deg[1]).toBeCloseTo(37.7749, 2);
+
+    const mocks = installMockArcGIS();
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const { model } = createMockModel({
+      _js_calls: [
+        {
+          id: 1,
+          method: 'addLegend',
+          args: [],
+          kwargs: { id: 'custom-leg', title: 'Land Cover', labels: ['Forest', 'Water'], colors: ['#228b22', '#1e90ff'], position: 'bottom-left' },
+        },
+      ],
+    });
+    const renderer = new ArcGISRenderer(model, el);
+    await renderer.initialize();
+
+    expect(mocks.uiAdded.length).toBe(1);
+    const addedEl = mocks.uiAdded[0].widget as HTMLElement;
+    expect(addedEl.className).toContain('anymap-arcgis-custom-legend');
+    expect(addedEl.textContent).toContain('Land Cover');
+    expect(addedEl.textContent).toContain('Forest');
+    expect(addedEl.textContent).toContain('Water');
+
+    renderer.destroy();
   });
 });
