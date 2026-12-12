@@ -19,7 +19,13 @@ body {
 .header a { color: #00d9ff; text-decoration: none; font-size: 0.9rem; }
 .header a:hover { text-decoration: underline; }
 
-#map { width: 100%; height: calc(100vh - 60px); }
+#map { position: relative; width: 100%; height: calc(100vh - 60px); background: #0d1117; }
+
+.controls hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  margin: 10px 0;
+}
 
 .controls {
   position: absolute;
@@ -48,3 +54,16 @@ body {
 
 .controls button:hover { background: #00ff88; }
 .controls button.active { background: #00ff88; }
+
+.attribution {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1000;
+  background: rgba(13, 17, 23, 0.8);
+  color: rgba(255, 255, 255, 0.85);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  pointer-events: none;
+}

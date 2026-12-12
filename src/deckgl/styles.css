@@ -1,0 +1,418 @@
+/* Standalone DeckGL widget styles (scoped under .anymap-deckgl-*) */
+
+.anymap-deckgl-root {
+  position: relative;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.anymap-deckgl-canvas-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.anymap-deckgl-canvas-host canvas {
+  display: block;
+  outline: none;
+}
+
+/* Corner control slots */
+.anymap-deckgl-corner {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 20px);
+}
+
+.anymap-deckgl-corner > * {
+  pointer-events: auto;
+}
+
+.anymap-deckgl-corner-top-left {
+  top: 10px;
+  left: 10px;
+  align-items: flex-start;
+}
+
+.anymap-deckgl-corner-top-right {
+  top: 10px;
+  right: 10px;
+  align-items: flex-end;
+}
+
+.anymap-deckgl-corner-bottom-left {
+  bottom: 10px;
+  left: 10px;
+  align-items: flex-start;
+}
+
+.anymap-deckgl-corner-bottom-right {
+  bottom: 10px;
+  right: 10px;
+  align-items: flex-end;
+}
+
+/* Shared button group styling */
+.anymap-deckgl-ctrl-group {
+  display: flex;
+  flex-direction: column;
+  background: rgba(18, 22, 30, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+}
+
+.anymap-deckgl-ctrl-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: #e6edf3;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.anymap-deckgl-ctrl-btn:last-child {
+  border-bottom: none;
+}
+
+.anymap-deckgl-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.anymap-deckgl-ctrl-btn:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: -2px;
+}
+
+.anymap-deckgl-ctrl-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.anymap-deckgl-compass-arrow {
+  transition: transform 0.08s linear;
+}
+
+/* Scale control */
+.anymap-deckgl-scale {
+  background: rgba(18, 22, 30, 0.78);
+  color: #e6edf3;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-top: none;
+  border-radius: 0 0 3px 3px;
+  padding: 1px 4px 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  box-sizing: border-box;
+  backdrop-filter: blur(4px);
+}
+
+/* Attribution control */
+.anymap-deckgl-attribution {
+  background: rgba(18, 22, 30, 0.78);
+  color: rgba(230, 237, 243, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  max-width: 360px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  backdrop-filter: blur(4px);
+}
+
+.anymap-deckgl-attribution a {
+  color: #79c0ff;
+  text-decoration: none;
+}
+
+.anymap-deckgl-attribution a:hover {
+  text-decoration: underline;
+}
+
+/* Layer control */
+.anymap-deckgl-layer-control {
+  background: rgba(18, 22, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  color: #e6edf3;
+  font-size: 12px;
+  max-width: 100%;
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+}
+
+.anymap-deckgl-layer-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: none;
+  background: transparent;
+  color: #e6edf3;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.anymap-deckgl-layer-toggle:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.anymap-deckgl-layer-panel {
+  width: 240px;
+  max-width: 100%;
+  max-height: 320px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+}
+
+.anymap-deckgl-layer-panel.collapsed {
+  display: none;
+}
+
+.anymap-deckgl-layer-section-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(230, 237, 243, 0.55);
+  margin-bottom: 2px;
+}
+
+.anymap-deckgl-layer-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.anymap-deckgl-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.anymap-deckgl-layer-row input[type='checkbox'] {
+  accent-color: #58a6ff;
+  cursor: pointer;
+  margin: 0;
+}
+
+.anymap-deckgl-layer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: #e6edf3;
+}
+
+.anymap-deckgl-layer-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(88, 166, 255, 0.16);
+  color: #79c0ff;
+  white-space: nowrap;
+}
+
+.anymap-deckgl-layer-opacity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 20px;
+  font-size: 10px;
+  color: rgba(230, 237, 243, 0.65);
+}
+
+.anymap-deckgl-layer-opacity input[type='range'] {
+  flex: 1;
+  height: 4px;
+  accent-color: #58a6ff;
+  cursor: pointer;
+}
+
+.anymap-deckgl-layer-empty {
+  color: rgba(230, 237, 243, 0.55);
+  font-style: italic;
+  text-align: center;
+  padding: 6px 0;
+}
+
+/* Hover tooltip */
+.anymap-deckgl-tooltip {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  display: none;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(13, 17, 23, 0.92);
+  color: #e6edf3;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.4;
+  backdrop-filter: blur(8px);
+}
+
+.anymap-deckgl-tooltip-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: #79c0ff;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.anymap-deckgl-tooltip table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.anymap-deckgl-tooltip td {
+  padding: 1px 4px;
+  vertical-align: top;
+}
+
+.anymap-deckgl-tooltip td:first-child {
+  color: rgba(230, 237, 243, 0.65);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.anymap-deckgl-tooltip td:last-child {
+  color: #f0f6fc;
+  word-break: break-word;
+}
+
+/* Marker click popup */
+.anymap-deckgl-popup {
+  position: absolute;
+  z-index: 25;
+  display: none;
+  max-width: min(280px, calc(100% - 16px));
+  padding: 10px 26px 10px 12px;
+  border-radius: 6px;
+  background: rgba(18, 22, 30, 0.96);
+  color: #e6edf3;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: auto;
+}
+
+.anymap-deckgl-popup-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: rgba(230, 237, 243, 0.7);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.anymap-deckgl-popup-close:hover {
+  color: #ffffff;
+}
+
+/* Legend & Colorbar */
+.anymap-deckgl-legend,
+.anymap-deckgl-colorbar {
+  background: rgba(18, 22, 30, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: #e6edf3;
+  font-size: 12px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(8px);
+}
+
+.anymap-deckgl-legend-title,
+.anymap-deckgl-colorbar-title {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.anymap-deckgl-legend-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.anymap-deckgl-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.anymap-deckgl-legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  flex-shrink: 0;
+}
+
+.anymap-deckgl-colorbar-bar {
+  width: 180px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.anymap-deckgl-colorbar-labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11px;
+  color: rgba(230, 237, 243, 0.75);
+}

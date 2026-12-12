@@ -129,7 +129,7 @@ def test_keplergl_repr_html_quotes_cannot_end_srcdoc() -> None:
     assert "'" not in srcdoc.group(1)
 
 
-@pytest.mark.parametrize("map_cls", [MapLibreMap, DeckGLMap])
+@pytest.mark.parametrize("map_cls", [MapLibreMap])
 def test_geoagent_api_keys_are_not_exported(map_cls, monkeypatch) -> None:
     """Provider keys and Earth Engine tokens stay out of exported HTML.
 
@@ -157,3 +157,35 @@ def test_geoagent_api_keys_are_not_exported(map_cls, monkeypatch) -> None:
     # The live widget still receives the keys.
     live = [c for c in m._js_calls if c["method"] == "addGeoAgentControl"][-1]
     assert live["kwargs"]["apiKeys"]["openai-chat"] == "sk-env-secret"
+
+
+def test_deckgl_html_export_redacts_secret_control_kwargs() -> None:
+    """Generic control/call secret fields are redacted from DeckGL HTML exports."""
+    m = DeckGLMap(controls={})
+    m.add_control(
+        "geoagent-control",
+        apiKeys={"openai-chat": "sk-deckgl-secret"},
+        earthEngine={"accessToken": "ya29.deckgl-secret", "projectId": "my-proj"},
+    )
+    m.call_js_method(
+        "addGeoAgentControl",
+        apiKeys={"anthropic": "sk-call-secret"},
+        earthEngine={"accessToken": "ya29.call-secret", "projectId": "my-proj"},
+    )
+    html = m.to_html()
+
+    for secret in (
+        "sk-deckgl-secret",
+        "ya29.deckgl-secret",
+        "sk-call-secret",
+        "ya29.call-secret",
+    ):
+        assert secret not in html
+    state = _extract_state(html)
+    assert "apiKeys" not in state["controls"]["geoagent-control"]
+    assert state["controls"]["geoagent-control"]["earthEngine"] == {
+        "projectId": "my-proj"
+    }
+    call = [c for c in state["js_calls"] if c["method"] == "addGeoAgentControl"][-1]
+    assert "apiKeys" not in call["kwargs"]
+    assert call["kwargs"]["earthEngine"] == {"projectId": "my-proj"}

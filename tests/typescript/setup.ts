@@ -224,9 +224,10 @@ if (typeof global.URL.createObjectURL === 'undefined') {
 
 // Mock ResizeObserver (not available in jsdom)
 if (typeof global.ResizeObserver === 'undefined') {
-  global.ResizeObserver = vi.fn().mockImplementation(() => ({
-    observe: vi.fn(),
-    unobserve: vi.fn(),
-    disconnect: vi.fn(),
-  }));
+  class MockResizeObserver {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  }
+  global.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
 }

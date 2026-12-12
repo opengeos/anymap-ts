@@ -1,55 +1,153 @@
-"""DeckGL map widget implementation extending MapLibre with deck.gl layers."""
+"""Standalone DeckGL map widget implementation powered directly by deck.gl."""
 
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from urllib.parse import urlencode
 
 import traitlets
 
-from .maplibre import (
-    MapLibreMap,
-    _redact_geoagent_secrets_in_calls,
-    _redact_geoagent_secrets_in_controls,
-)
-from .utils import gdf_to_geojson
+from .base import MapWidget
+from .basemaps import get_basemap_url
+from .utils import gdf_to_geojson, get_choropleth_colors, to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
 
+# Backward-compatible mapping from style aliases or Carto style URLs to XYZ basemaps
+_STYLE_TO_BASEMAP: Dict[str, str] = {
+    "dark-matter": "CartoDB.DarkMatter",
+    "dark_matter": "CartoDB.DarkMatter",
+    "darkmatter": "CartoDB.DarkMatter",
+    "positron": "CartoDB.Positron",
+    "voyager": "CartoDB.Voyager",
+    "osm": "OpenStreetMap",
+    "openstreetmap": "OpenStreetMap",
+    "satellite": "Esri.WorldImagery",
+}
 
-class DeckGLMap(MapLibreMap):
-    """Interactive map widget using MapLibre GL JS with deck.gl overlay.
 
-    This class extends MapLibreMap with deck.gl visualization layer support
-    for GPU-accelerated geospatial visualizations.
+def _redact_secret_fields(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a shallow copy of a control/call kwargs dict without credential fields."""
+    redacted = {k: v for k, v in config.items() if k != "apiKeys"}
+    earth_engine = redacted.get("earthEngine")
+    if isinstance(earth_engine, dict):
+        redacted["earthEngine"] = {
+            k: v
+            for k, v in earth_engine.items()
+            if k not in ("accessToken", "tokenType", "tokenExpiresIn")
+        }
+    return redacted
+
+
+def _redact_controls_for_export(controls: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip credential fields from serialized control configs before HTML export."""
+    return {
+        k: (_redact_secret_fields(v) if isinstance(v, dict) else v)
+        for k, v in controls.items()
+    }
+
+
+def _redact_calls_for_export(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Strip credential fields from serialized JS calls before HTML export."""
+    result: List[Dict[str, Any]] = []
+    for call in calls:
+        kwargs = call.get("kwargs")
+        if isinstance(kwargs, dict) and (
+            "apiKeys" in kwargs or "earthEngine" in kwargs
+        ):
+            call = {**call, "kwargs": _redact_secret_fields(kwargs)}
+        result.append(call)
+    return result
+
+
+def _resolve_style_basemap(style: Union[str, Dict[str, Any], None]) -> Optional[str]:
+    """Map legacy style strings to a native DeckGL raster basemap name or URL."""
+    if style is None:
+        return None
+    if not isinstance(style, str):
+        warnings.warn(
+            "DeckGLMap no longer uses MapLibre style dicts; pass `basemap=` or "
+            "call `add_basemap(...)` with a raster basemap name or XYZ tile URL.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
+    cleaned = style.strip()
+    if not cleaned:
+        return None
+    # Preserve direct XYZ tile template URLs verbatim before matching aliases
+    if "{z}" in cleaned and "{x}" in cleaned and "{y}" in cleaned:
+        return cleaned
+    lower = cleaned.lower()
+    if lower in _STYLE_TO_BASEMAP:
+        return _STYLE_TO_BASEMAP[lower]
+    if "basemaps.cartocdn.com" in lower:
+        if "dark-matter" in lower:
+            return "CartoDB.DarkMatter"
+        if "positron" in lower:
+            return "CartoDB.Positron"
+        if "voyager" in lower:
+            return "CartoDB.Voyager"
+    # Named xyzservices provider
+    try:
+        get_basemap_url(cleaned)
+        return cleaned
+    except (ValueError, KeyError, AttributeError):
+        warnings.warn(
+            f"Unrecognized DeckGLMap style {style!r} was ignored. DeckGLMap renders "
+            "natively with deck.gl and does not load MapLibre style JSON; pass "
+            "`basemap=` or call `add_basemap(...)` instead.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
+
+
+class DeckGLMap(MapWidget):
+    """Interactive GPU-accelerated map widget powered directly by deck.gl.
+
+    Uses standalone ``@deck.gl/core`` (``Deck``, ``MapView``, ``GlobeView``,
+    ``OrbitView``, ``WebMercatorViewport``) with native ``TileLayer`` basemaps,
+    30+ deck.gl visualization layers, lighting effects, interactive hover
+    tooltips, and built-in navigation and layer controls without requiring
+    MapLibre or Mapbox.
 
     Example:
         >>> from anymap_ts import DeckGLMap
         >>> m = DeckGLMap(center=[-122.4, 37.8], zoom=10)
+        >>> m.add_basemap("CartoDB.DarkMatter")
         >>> m.add_scatterplot_layer(
-        ...     data=points,
-        ...     get_position='coordinates',
-        ...     get_radius=100,
-        ...     get_fill_color=[255, 0, 0]
+        ...     data=[{"coordinates": [-122.4, 37.8], "radius": 100}],
+        ...     get_position="coordinates",
+        ...     get_radius="radius",
+        ...     get_fill_color=[255, 140, 0, 200],
         ... )
         >>> m
     """
 
-    # ESM module for frontend (uses DeckGL-enabled version)
+    # Standalone DeckGL ESM and CSS bundles
     _esm = STATIC_DIR / "deckgl.js"
+    _css = STATIC_DIR / "deckgl.css"
 
-    @classmethod
-    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
-        """Use the code-split DeckGL CDN entry with flat-bundle fallback."""
-        js_name, css_name, _ = super()._cdn_asset_paths()
-        if js_name != "deckgl.js":
-            return (js_name, css_name, None)
-        return ("cdn/deckgl.js", css_name, "deckgl.js")
+    # DeckGL view state traits
+    bearing = traitlets.Float(0.0).tag(sync=True)
+    pitch = traitlets.Float(0.0).tag(sync=True)
+    min_zoom = traitlets.Float(0.0).tag(sync=True)
+    min_pitch = traitlets.Float(0.0).tag(sync=True)
+    view_type = traitlets.Unicode("map").tag(sync=True)
+    background_color = traitlets.Unicode("#0d1117").tag(sync=True)
+    hover_tooltip = traitlets.Union(
+        [traitlets.Bool(), traitlets.Unicode(), traitlets.Dict()],
+        default_value=True,
+    ).tag(sync=True)
 
-    # DeckGL layer tracking
+    # DeckGL layer tracking & initial camera snapshot for live + exported resets
     _deck_layers = traitlets.Dict({}).tag(sync=True)
+    initial_view_state = traitlets.Dict({}).tag(sync=True)
 
     def __init__(
         self,
@@ -57,40 +155,167 @@ class DeckGLMap(MapLibreMap):
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
-        style: Union[str, Dict] = "https://demotiles.maplibre.org/style.json",
         bearing: float = 0.0,
         pitch: float = 0.0,
+        min_zoom: float = 0.0,
+        max_zoom: float = 20.0,
+        min_pitch: float = 0.0,
         max_pitch: float = 85.0,
-        controls: Optional[Dict[str, Any]] = None,
+        basemap: Optional[str] = None,
+        style: Optional[Union[str, Dict[str, Any]]] = None,
+        view_type: str = "map",
+        background_color: str = "#0d1117",
+        tooltip: Union[bool, str, Dict[str, Any]] = True,
+        controls: Optional[Union[Dict[str, Any], bool]] = None,
         **kwargs,
     ):
-        """Initialize a DeckGL map.
+        """Initialize a standalone DeckGL map.
 
         Args:
-            center: Map center as (longitude, latitude).
+            center: Map center as ``(longitude, latitude)``.
             zoom: Initial zoom level.
             width: Map width as CSS string.
             height: Map height as CSS string.
-            style: MapLibre style URL or style object.
             bearing: Map bearing in degrees.
-            pitch: Map pitch in degrees.
+            pitch: Map pitch angle in degrees.
+            min_zoom: Minimum zoom level.
+            max_zoom: Maximum zoom level.
+            min_pitch: Minimum pitch angle in degrees.
             max_pitch: Maximum pitch angle in degrees (default: 85).
-            controls: Dict of controls to add (e.g., {"navigation": True}).
-            **kwargs: Additional widget arguments.
+            basemap: Optional initial basemap name (e.g. ``"CartoDB.DarkMatter"``,
+                ``"OpenStreetMap"``) or XYZ tile URL template.
+            style: Optional legacy basemap alias or XYZ tile URL.
+            view_type: DeckGL view type (``"map"``, ``"globe"``, ``"orbit"``,
+                ``"orthographic"``, or ``"first-person"``).
+            background_color: CSS background color behind the deck.gl canvas.
+            tooltip: Hover tooltip config: ``True`` (auto), ``False`` (disabled),
+                a ``"{field}"`` template string, or a config dict.
+            controls: Dict of controls to add (default:
+                ``{"navigation": True, "attribution": True}``). Pass ``{}`` or
+                ``False`` to disable default controls.
+            **kwargs: Additional widget arguments (e.g. ``use_cdn``, ``cdn_url``).
         """
         super().__init__(
-            center=center,
+            center=list(center),
             zoom=zoom,
             width=width,
             height=height,
-            style=style,
             bearing=bearing,
             pitch=pitch,
+            min_zoom=min_zoom,
+            max_zoom=max_zoom,
+            min_pitch=min_pitch,
             max_pitch=max_pitch,
-            controls=controls,
+            view_type=view_type,
+            background_color=background_color,
+            hover_tooltip=tooltip,
+            style=style if style is not None else "",
             **kwargs,
         )
         self._deck_layers = {}
+        self._cog_layer_counter = 0
+        self.initial_view_state = {
+            "longitude": float(center[0]),
+            "latitude": float(center[1]),
+            "zoom": float(zoom),
+            "pitch": float(pitch),
+            "bearing": float(bearing),
+            "minZoom": float(min_zoom),
+            "maxZoom": float(max_zoom),
+            "minPitch": float(min_pitch),
+            "maxPitch": float(max_pitch),
+        }
+
+        # Add initial basemap if requested via basemap or compatible style
+        initial_basemap = basemap or _resolve_style_basemap(style)
+        if initial_basemap:
+            self.add_basemap(initial_basemap)
+
+        # Add default controls unless explicitly disabled
+        if controls is None or controls is True:
+            controls = {
+                "navigation": True,
+                "attribution": True,
+            }
+
+        if controls is not False:
+            for control_name, config in controls.items():
+                if config:
+                    self.add_control(
+                        control_name,
+                        **(config if isinstance(config, dict) else {}),
+                    )
+
+    # -------------------------------------------------------------------------
+    # Basemap Methods (Native DeckGL TileLayer + BitmapLayer)
+    # -------------------------------------------------------------------------
+
+    def add_basemap(
+        self,
+        basemap: str = "OpenStreetMap",
+        attribution: Optional[str] = None,
+        opacity: float = 1.0,
+        name: Optional[str] = None,
+        **kwargs,
+    ) -> None:
+        """Add a raster basemap rendered natively via DeckGL TileLayer.
+
+        Args:
+            basemap: Basemap provider name (e.g., ``"CartoDB.DarkMatter"``,
+                ``"CartoDB.Positron"``, ``"OpenStreetMap"``,
+                ``"Esri.WorldImagery"``) or an XYZ tile URL template.
+            attribution: Custom attribution string.
+            opacity: Basemap opacity between 0 and 1.
+            name: Optional display name/ID for the basemap layer.
+            **kwargs: Additional TileLayer options (``minZoom``, ``maxZoom``,
+                ``tileSize``).
+        """
+        try:
+            url, default_attribution = get_basemap_url(basemap)
+        except (ValueError, KeyError, AttributeError) as exc:
+            if "{z}" not in basemap and "://" not in basemap:
+                raise ValueError(f"Unknown basemap {basemap!r}") from exc
+            url = basemap
+            default_attribution = ""
+
+        label = name or basemap
+        layer_id = f"basemap-{label}"
+
+        self.call_js_method(
+            "addBasemap",
+            url,
+            id=layer_id,
+            name=label,
+            attribution=attribution or default_attribution,
+            opacity=opacity,
+            **kwargs,
+        )
+
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "basemap", "name": label, "url": url},
+        }
+
+    def remove_basemap(self, name: str) -> None:
+        """Remove a basemap layer by name or ID.
+
+        Args:
+            name: Basemap name or ``basemap-<name>`` layer ID.
+        """
+        exact = self._layers.get(name)
+        prefixed_id = f"basemap-{name}"
+        prefixed = self._layers.get(prefixed_id)
+        if isinstance(exact, dict) and exact.get("type") == "basemap":
+            target_id: Optional[str] = name
+        elif isinstance(prefixed, dict) and prefixed.get("type") == "basemap":
+            target_id = prefixed_id
+        else:
+            target_id = None
+        if target_id is not None:
+            layers = dict(self._layers)
+            del layers[target_id]
+            self._layers = layers
+        self.call_js_method("removeBasemap", name)
 
     # -------------------------------------------------------------------------
     # DeckGL Scatterplot Layer
@@ -119,10 +344,10 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects or GeoJSON.
             name: Layer ID.
-            get_position: Accessor for point position [lng, lat].
+            get_position: Accessor for point position ``[lng, lat]``.
             get_radius: Accessor for point radius.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             radius_scale: Global radius multiplier.
             radius_min_pixels: Minimum radius in pixels.
             radius_max_pixels: Maximum radius in pixels.
@@ -182,10 +407,10 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with source/target coordinates.
             name: Layer ID.
-            get_source_position: Accessor for source position [lng, lat].
-            get_target_position: Accessor for target position [lng, lat].
-            get_source_color: Accessor for source color [r, g, b, a].
-            get_target_color: Accessor for target color [r, g, b, a].
+            get_source_position: Accessor for source position ``[lng, lat]``.
+            get_target_position: Accessor for target position ``[lng, lat]``.
+            get_source_color: Accessor for source color ``[r, g, b, a]``.
+            get_target_color: Accessor for target color ``[r, g, b, a]``.
             get_width: Accessor for arc width.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
@@ -234,21 +459,18 @@ class DeckGLMap(MapLibreMap):
     ) -> None:
         """Add a point cloud layer for 3D point visualization.
 
-        Renders large point cloud datasets typically from LiDAR or 3D scanning.
-        Supports both 2D and 3D coordinates with optional normal vectors for
-        lighting effects.
-
         Args:
-            data: Array of point data with position [x, y, z] coordinates.
+            data: Array of point data with ``[x, y, z]`` coordinates.
             name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [x, y, z].
-            get_color: Accessor for point color [r, g, b, a].
-            get_normal: Accessor for point normal [nx, ny, nz] for lighting.
-            point_size: Point size in size_units.
-            size_units: Units for point_size ('pixels' or 'meters').
-            coordinate_system: Coordinate system ('CARTESIAN', 'METER_OFFSETS',
-                'LNGLAT', 'LNGLAT_OFFSETS').
-            coordinate_origin: Origin for offset coordinate systems [lng, lat, z].
+            get_position: Accessor for point position ``[x, y, z]``.
+            get_color: Accessor for point color ``[r, g, b, a]``.
+            get_normal: Accessor for point normal ``[nx, ny, nz]``.
+            point_size: Point size in ``size_units``.
+            size_units: Units for ``point_size`` (``'pixels'`` or ``'meters'``).
+            coordinate_system: Coordinate system (``'CARTESIAN'``,
+                ``'METER_OFFSETS'``, ``'LNGLAT'``, ``'LNGLAT_OFFSETS'``).
+            coordinate_origin: Origin for offset coordinate systems
+                ``[lng, lat, z]``.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity (0-1).
             **kwargs: Additional PointCloudLayer props.
@@ -262,13 +484,13 @@ class DeckGLMap(MapLibreMap):
             >>> m.add_point_cloud_layer(
             ...     data=points,
             ...     point_size=5,
-            ...     get_color="color"
+            ...     get_color="color",
             ... )
         """
         layer_id = name or self._next_id("pointcloud")
         processed_data = self._process_deck_data(data)
 
-        layer_kwargs = {
+        layer_kwargs: Dict[str, Any] = {
             "id": layer_id,
             "data": processed_data,
             "getPosition": get_position,
@@ -281,10 +503,8 @@ class DeckGLMap(MapLibreMap):
 
         if get_normal is not None:
             layer_kwargs["getNormal"] = get_normal
-
         if coordinate_system is not None:
             layer_kwargs["coordinateSystem"] = coordinate_system
-
         if coordinate_origin is not None:
             layer_kwargs["coordinateOrigin"] = coordinate_origin
 
@@ -318,8 +538,8 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with path coordinates.
             name: Layer ID.
-            get_path: Accessor for path coordinates [[lng, lat], ...].
-            get_color: Accessor for path color [r, g, b, a].
+            get_path: Accessor for path coordinates ``[[lng, lat], ...]``.
+            get_color: Accessor for path color ``[r, g, b, a]``.
             get_width: Accessor for path width.
             width_scale: Global width multiplier.
             width_min_pixels: Minimum width in pixels.
@@ -377,8 +597,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with polygon coordinates.
             name: Layer ID.
             get_polygon: Accessor for polygon coordinates.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for stroke width.
             get_elevation: Accessor for 3D extrusion height.
             extruded: Whether to render as 3D polygons.
@@ -439,11 +659,11 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for point position [lng, lat].
+            get_position: Accessor for point position ``[lng, lat]``.
             radius: Hexagon radius in meters.
             elevation_scale: Elevation multiplier for 3D.
             extruded: Whether to render as 3D hexagons.
-            color_range: Color gradient for aggregation [[r, g, b], ...].
+            color_range: Color gradient for aggregation ``[[r, g, b], ...]``.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
@@ -501,12 +721,12 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for point position [lng, lat].
+            get_position: Accessor for point position ``[lng, lat]``.
             get_weight: Accessor for point weight.
             radius_pixels: Influence radius in pixels.
             intensity: Intensity multiplier.
             threshold: Minimum density threshold.
-            color_range: Color gradient [[r, g, b, a], ...].
+            color_range: Color gradient ``[[r, g, b, a], ...]``.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
@@ -563,11 +783,11 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for point position [lng, lat].
+            get_position: Accessor for point position ``[lng, lat]``.
             cell_size: Grid cell size in meters.
             elevation_scale: Elevation multiplier for 3D.
             extruded: Whether to render as 3D cells.
-            color_range: Color gradient [[r, g, b], ...].
+            color_range: Color gradient ``[[r, g, b], ...]``.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
@@ -626,11 +846,11 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for icon position [lng, lat].
-            get_icon: Accessor for icon name in icon_mapping.
+            get_position: Accessor for icon position ``[lng, lat]``.
+            get_icon: Accessor for icon name in ``icon_mapping``.
             get_size: Accessor for icon size.
-            get_color: Accessor for icon tint color [r, g, b, a].
-            icon_atlas: URL to icon atlas image.
+            get_color: Accessor for icon tint color ``[r, g, b, a]``.
+            icon_atlas: URL to icon atlas image. Defaults to a built-in pin atlas.
             icon_mapping: Dict mapping icon names to atlas coordinates.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
@@ -683,13 +903,14 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position and text.
             name: Layer ID.
-            get_position: Accessor for text position [lng, lat].
+            get_position: Accessor for text position ``[lng, lat]``.
             get_text: Accessor for text content.
             get_size: Accessor for text size.
-            get_color: Accessor for text color [r, g, b, a].
+            get_color: Accessor for text color ``[r, g, b, a]``.
             get_angle: Accessor for text rotation in degrees.
-            text_anchor: Horizontal alignment ('start', 'middle', 'end').
-            alignment_baseline: Vertical alignment ('top', 'center', 'bottom').
+            text_anchor: Horizontal alignment (``'start'``, ``'middle'``, ``'end'``).
+            alignment_baseline: Vertical alignment
+                (``'top'``, ``'center'``, ``'bottom'``).
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
@@ -704,7 +925,7 @@ class DeckGLMap(MapLibreMap):
             getPosition=get_position,
             getText=get_text,
             getSize=get_size,
-            getColor=get_color or [0, 0, 0, 255],
+            getColor=get_color or [255, 255, 255, 255],
             getAngle=get_angle,
             getTextAnchor=text_anchor,
             getAlignmentBaseline=alignment_baseline,
@@ -719,7 +940,7 @@ class DeckGLMap(MapLibreMap):
         }
 
     # -------------------------------------------------------------------------
-    # DeckGL GeoJSON Layer
+    # DeckGL GeoJSON & Vector Layers
     # -------------------------------------------------------------------------
 
     def add_geojson_layer(
@@ -739,15 +960,16 @@ class DeckGLMap(MapLibreMap):
         point_radius_min_pixels: float = 2,
         pickable: bool = True,
         opacity: float = 0.8,
+        fit_bounds: bool = False,
         **kwargs,
     ) -> None:
         """Add a GeoJSON layer for rendering GeoJSON features.
 
         Args:
-            data: GeoJSON object or URL.
+            data: GeoJSON object, GeoDataFrame, file path, or URL.
             name: Layer ID.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for stroke width.
             get_point_radius: Accessor for point radius.
             get_elevation: Accessor for 3D extrusion height.
@@ -759,10 +981,19 @@ class DeckGLMap(MapLibreMap):
             point_radius_min_pixels: Minimum point radius.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
+            fit_bounds: Whether to fit the viewport to the GeoJSON bounds.
             **kwargs: Additional layer props.
         """
         layer_id = name or self._next_id("geojson")
-        processed_data = self._process_deck_data(data)
+        if (
+            isinstance(data, (str, Path))
+            and not str(data).startswith(("http://", "https://"))
+            and Path(data).exists()
+            and Path(data).suffix.lower() not in (".geojson", ".json")
+        ):
+            processed_data = to_geojson(data)
+        else:
+            processed_data = self._process_deck_data(data)
 
         self.call_js_method(
             "addGeoJsonLayer",
@@ -781,6 +1012,7 @@ class DeckGLMap(MapLibreMap):
             pointRadiusMinPixels=point_radius_min_pixels,
             pickable=pickable,
             opacity=opacity,
+            fitBounds=fit_bounds,
             **kwargs,
         )
 
@@ -788,6 +1020,56 @@ class DeckGLMap(MapLibreMap):
             **self._deck_layers,
             layer_id: {"type": "GeoJsonLayer", "id": layer_id},
         }
+
+    def add_vector(
+        self,
+        data: Any,
+        name: Optional[str] = None,
+        fit_bounds: bool = True,
+        **kwargs,
+    ) -> None:
+        """Add vector data (GeoJSON, GeoDataFrame, URL, or file path) as a GeoJsonLayer.
+
+        Args:
+            data: GeoJSON dict, GeoDataFrame, file path, or URL.
+            name: Layer ID.
+            fit_bounds: Whether to fit viewport to vector bounds.
+            **kwargs: Additional props passed to :meth:`add_geojson_layer`.
+        """
+        layer_id = name or self._next_id("vector")
+        if isinstance(data, str) and data.startswith(("http://", "https://")):
+            geojson: Any = data
+        elif (
+            isinstance(data, (str, Path))
+            and Path(data).exists()
+            and Path(data).suffix.lower() in (".geojson", ".json")
+        ):
+            geojson = self._process_deck_data(data)
+        else:
+            geojson = to_geojson(data)
+        if isinstance(geojson, dict) and geojson.get("type") == "url":
+            geojson = geojson["url"]
+
+        self.add_geojson_layer(
+            data=geojson,
+            name=layer_id,
+            fit_bounds=fit_bounds,
+            **kwargs,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "GeoJsonLayer"},
+        }
+
+    def add_geojson(
+        self,
+        data: Any,
+        name: Optional[str] = None,
+        fit_bounds: bool = True,
+        **kwargs,
+    ) -> None:
+        """Alias for :meth:`add_vector`."""
+        self.add_vector(data, name=name, fit_bounds=fit_bounds, **kwargs)
 
     # -------------------------------------------------------------------------
     # DeckGL Contour Layer
@@ -810,10 +1092,10 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for point position [lng, lat].
+            get_position: Accessor for point position ``[lng, lat]``.
             get_weight: Accessor for point weight.
             cell_size: Grid cell size for aggregation.
-            contours: Contour definitions [{threshold, color, strokeWidth}, ...].
+            contours: Contour definitions ``[{threshold, color, strokeWidth}, ...]``.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
@@ -866,10 +1148,10 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for point position [lng, lat].
+            get_position: Accessor for point position ``[lng, lat]``.
             get_weight: Accessor for point weight.
             cell_size_pixels: Grid cell size in pixels.
-            color_range: Color gradient [[r, g, b, a], ...].
+            color_range: Color gradient ``[[r, g, b, a], ...]``.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
@@ -915,48 +1197,25 @@ class DeckGLMap(MapLibreMap):
         name: Optional[str] = None,
         **kwargs,
     ) -> None:
-        """Add a generic deck.gl layer to the map.
-
-        This method provides a flexible way to add any supported deck.gl layer
-        type using a single interface. For commonly used layers, prefer the
-        specific methods (e.g., add_scatterplot_layer) for better IDE support.
+        """Add any supported deck.gl layer type using a single generic method.
 
         Args:
-            layer_type: The deck.gl layer type. Supported types include:
-                'ScatterplotLayer', 'ArcLayer', 'PathLayer', 'PolygonLayer',
-                'HexagonLayer', 'HeatmapLayer', 'GridLayer', 'IconLayer',
-                'TextLayer', 'GeoJsonLayer', 'ContourLayer', 'ScreenGridLayer',
-                'PointCloudLayer', 'TripsLayer', 'LineLayer'.
-            data: Array of data objects or GeoJSON.
-            name: Layer ID. If None, auto-generated from layer_type.
+            layer_type: DeckGL layer class name (e.g., ``'ScatterplotLayer'``,
+                ``'ArcLayer'``, ``'HexagonLayer'``, ``'TripsLayer'``, etc.).
+            data: Array of data objects, GeoJSON, or URL.
+            name: Layer ID. If None, auto-generated from ``layer_type``.
             **kwargs: Layer-specific properties passed directly to deck.gl.
-                Common properties include:
-                - opacity: Layer opacity (0-1)
-                - pickable: Whether layer responds to hover/click
-                - getPosition: Accessor for position coordinates
-                - getColor/getFillColor/getLineColor: Color accessors
 
         Example:
             >>> m = DeckGLMap()
-            >>> # Add a TripsLayer with animation
             >>> m.add_deckgl_layer(
-            ...     'TripsLayer',
-            ...     data=trips_data,
-            ...     getPath='waypoints',
-            ...     getTimestamps='timestamps',
-            ...     getColor=[253, 128, 93],
-            ...     trailLength=180,
-            ... )
-            >>> # Add a LineLayer
-            >>> m.add_deckgl_layer(
-            ...     'LineLayer',
+            ...     "LineLayer",
             ...     data=lines_data,
-            ...     getSourcePosition='source',
-            ...     getTargetPosition='target',
+            ...     getSourcePosition="source",
+            ...     getTargetPosition="target",
             ...     getColor=[0, 128, 255],
             ... )
         """
-        # Normalize layer type and create prefix
         layer_type_clean = layer_type.replace("Layer", "")
         prefix = layer_type_clean.lower()
         layer_id = name or self._next_id(prefix)
@@ -991,40 +1250,36 @@ class DeckGLMap(MapLibreMap):
         current_time: float = 0,
         pickable: bool = True,
         opacity: float = 0.8,
+        animate: bool = True,
+        animation_speed: float = 30,
         **kwargs,
     ) -> None:
         """Add a trips layer for animated path visualization.
 
-        The TripsLayer renders animated paths showing movement over time,
-        ideal for visualizing vehicle routes, migration patterns, or any
-        time-based trajectory data.
-
         Args:
             data: Array of trip objects with waypoints and timestamps.
             name: Layer ID. If None, auto-generated.
-            get_path: Accessor for waypoint coordinates [[lng, lat], ...].
+            get_path: Accessor for waypoint coordinates ``[[lng, lat], ...]``.
             get_timestamps: Accessor for timestamps at each waypoint.
-            get_color: Accessor for trip color [r, g, b] or [r, g, b, a].
+            get_color: Accessor for trip color ``[r, g, b]`` or ``[r, g, b, a]``.
             width_min_pixels: Minimum trail width in pixels.
             trail_length: Trail length in timestamp units.
-            current_time: Current animation time.
+            current_time: Initial animation time.
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity (0-1).
+            animate: Whether to continuously animate the trips loop.
+            animation_speed: Timestamp units per second when animating.
             **kwargs: Additional TripsLayer props.
 
         Example:
             >>> m = DeckGLMap()
             >>> trips = [
             ...     {
-            ...         "waypoints": [[-122.4, 37.8], [-122.5, 37.7], [-122.6, 37.8]],
-            ...         "timestamps": [0, 50, 100]
+            ...         "waypoints": [[-122.4, 37.8], [-122.5, 37.7]],
+            ...         "timestamps": [0, 100],
             ...     }
             ... ]
-            >>> m.add_trips_layer(
-            ...     data=trips,
-            ...     trail_length=180,
-            ...     current_time=50,
-            ... )
+            >>> m.add_trips_layer(data=trips, trail_length=180, current_time=50)
         """
         layer_id = name or self._next_id("trips")
         processed_data = self._process_deck_data(data)
@@ -1041,6 +1296,8 @@ class DeckGLMap(MapLibreMap):
             currentTime=current_time,
             pickable=pickable,
             opacity=opacity,
+            animate=animate,
+            animationSpeed=animation_speed,
             **kwargs,
         )
 
@@ -1048,6 +1305,28 @@ class DeckGLMap(MapLibreMap):
             **self._deck_layers,
             layer_id: {"type": "TripsLayer", "id": layer_id},
         }
+
+    def set_trips_time(self, layer_id: str, current_time: float) -> None:
+        """Set the current timestamp of a TripsLayer."""
+        self.call_js_method("setTripsTime", layer_id, current_time)
+
+    def pause_trips(self, layer_id: str) -> None:
+        """Pause an animated TripsLayer."""
+        self.call_js_method("pauseTrips", layer_id)
+
+    def play_trips(self, layer_id: str, speed: Optional[float] = None) -> None:
+        """Resume or start animation of a TripsLayer.
+
+        Args:
+            layer_id: Layer identifier.
+            speed: Optional animation speed override (timestamp units per second).
+                When omitted, resumes with the previously configured speed (or 30
+                when starting a static TripsLayer for the first time).
+        """
+        kwargs: Dict[str, Any] = {}
+        if speed is not None:
+            kwargs["speed"] = speed
+        self.call_js_method("playTrips", layer_id, **kwargs)
 
     # -------------------------------------------------------------------------
     # DeckGL Line Layer
@@ -1066,18 +1345,14 @@ class DeckGLMap(MapLibreMap):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a line layer for simple line segment visualization.
-
-        The LineLayer renders straight line segments between source and
-        target positions. Unlike ArcLayer, lines are drawn directly
-        without curvature.
+        """Add a line layer for straight line segment visualization.
 
         Args:
             data: Array of line objects with source/target positions.
             name: Layer ID. If None, auto-generated.
-            get_source_position: Accessor for source position [lng, lat].
-            get_target_position: Accessor for target position [lng, lat].
-            get_color: Accessor for line color [r, g, b] or [r, g, b, a].
+            get_source_position: Accessor for source position ``[lng, lat]``.
+            get_target_position: Accessor for target position ``[lng, lat]``.
+            get_color: Accessor for line color ``[r, g, b, a]``.
             get_width: Accessor for line width.
             width_min_pixels: Minimum line width in pixels.
             pickable: Whether layer responds to hover/click.
@@ -1087,14 +1362,12 @@ class DeckGLMap(MapLibreMap):
         Example:
             >>> m = DeckGLMap()
             >>> lines = [
-            ...     {"sourcePosition": [-122.4, 37.8], "targetPosition": [-122.5, 37.7]},
-            ...     {"sourcePosition": [-122.5, 37.7], "targetPosition": [-122.6, 37.8]},
+            ...     {
+            ...         "sourcePosition": [-122.4, 37.8],
+            ...         "targetPosition": [-122.5, 37.7],
+            ...     },
             ... ]
-            >>> m.add_line_layer(
-            ...     data=lines,
-            ...     get_color=[0, 128, 255],
-            ...     get_width=2,
-            ... )
+            >>> m.add_line_layer(data=lines, get_color=[0, 128, 255], get_width=2)
         """
         layer_id = name or self._next_id("line")
         processed_data = self._process_deck_data(data)
@@ -1119,7 +1392,7 @@ class DeckGLMap(MapLibreMap):
         }
 
     # -------------------------------------------------------------------------
-    # DeckGL COG Layer
+    # DeckGL COG & STAC Layers
     # -------------------------------------------------------------------------
 
     def add_cog_layer(
@@ -1135,10 +1408,7 @@ class DeckGLMap(MapLibreMap):
         before_id: Optional[str] = None,
         **kwargs,
     ) -> None:
-        """Add a Cloud Optimized GeoTIFF (COG) layer using @developmentseed/deck.gl-geotiff.
-
-        This method renders COG files directly in the browser using GPU-accelerated
-        deck.gl rendering with automatic reprojection support.
+        """Add a Cloud Optimized GeoTIFF (COG) layer via deck.gl-geotiff.
 
         Args:
             url: URL to the Cloud Optimized GeoTIFF file.
@@ -1147,10 +1417,10 @@ class DeckGLMap(MapLibreMap):
             visible: Whether layer is visible.
             debug: Show reprojection mesh for debugging.
             debug_opacity: Opacity of debug mesh (0-1).
-            max_error: Maximum reprojection error in pixels. Lower values
-                create denser mesh for better accuracy.
-            fit_bounds: Whether to fit map to COG bounds after loading.
-            before_id: ID of layer to insert before.
+            max_error: Maximum reprojection error in pixels.
+            fit_bounds: Whether to fit viewport to COG bounds after loading.
+            before_id: Deprecated. Standalone DeckGL renders layers in insertion
+                order; passing ``before_id`` emits a ``DeprecationWarning``.
             **kwargs: Additional COGLayer props.
 
         Example:
@@ -1158,10 +1428,16 @@ class DeckGLMap(MapLibreMap):
             >>> m.add_cog_layer(
             ...     "https://example.com/landcover.tif",
             ...     name="landcover",
-            ...     opacity=0.8
+            ...     opacity=0.8,
             ... )
         """
-        # Use a monotonically increasing counter to avoid ID collisions when layers are removed.
+        if before_id is not None:
+            warnings.warn(
+                "`before_id` is ignored in standalone DeckGLMap; layers render in "
+                "insertion order above basemaps.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         counter = getattr(self, "_cog_layer_counter", 0)
         layer_id = name or f"cog-{counter}"
         self._cog_layer_counter = counter + 1
@@ -1176,7 +1452,6 @@ class DeckGLMap(MapLibreMap):
             debugOpacity=debug_opacity,
             maxError=max_error,
             fitBounds=fit_bounds,
-            beforeId=before_id,
             **kwargs,
         )
 
@@ -1185,8 +1460,105 @@ class DeckGLMap(MapLibreMap):
             layer_id: {"type": "COGLayer", "id": layer_id, "url": url},
         }
 
+    def remove_cog_layer(self, layer_id: str) -> None:
+        """Remove a COG layer.
+
+        Args:
+            layer_id: Layer identifier to remove.
+        """
+        self.remove_deck_layer(layer_id)
+
+    def add_stac_layer(
+        self,
+        url: Optional[str] = None,
+        item: Optional[Any] = None,
+        assets: Optional[List[str]] = None,
+        colormap: Optional[str] = None,
+        rescale: Optional[List[float]] = None,
+        opacity: float = 1.0,
+        layer_id: Optional[str] = None,
+        titiler_endpoint: str = "https://titiler.xyz",
+        attribution: str = "",
+        fit_bounds: bool = True,
+        **kwargs,
+    ) -> None:
+        """Add a STAC item raster layer via TiTiler rendered in DeckGL TileLayer.
+
+        Args:
+            url: URL to a STAC item JSON.
+            item: A pystac Item object.
+            assets: List of asset names/bands to visualize.
+            colormap: Colormap name (e.g., ``'viridis'``).
+            rescale: Min/max values for rescaling as ``[min, max]``.
+            opacity: Layer opacity (0-1).
+            layer_id: Custom layer identifier.
+            titiler_endpoint: TiTiler server endpoint URL.
+            attribution: Attribution text for the layer.
+            fit_bounds: Whether to fit map to STAC item bounds (applies when
+                ``item`` with a ``bbox`` is provided; URL-only callers should
+                call :meth:`fit_bounds` manually if desired).
+            **kwargs: Additional TileLayer options.
+        """
+        if url is None and item is None:
+            raise ValueError("Either 'url' or 'item' must be provided")
+        if url is not None and item is not None:
+            raise ValueError("Provide either 'url' or 'item', not both")
+
+        if item is not None:
+            if hasattr(item, "to_dict") and hasattr(item, "self_href"):
+                stac_url = item.self_href
+                if not stac_url and hasattr(item, "links"):
+                    for link in item.links:
+                        if link.rel == "self":
+                            stac_url = link.href
+                            break
+                if not stac_url:
+                    raise ValueError(
+                        "STAC item must have a self_href or self link for "
+                        "tile generation"
+                    )
+            else:
+                raise ValueError(
+                    "Item must be a pystac Item object with to_dict() and "
+                    "self_href attributes"
+                )
+        else:
+            stac_url = url
+
+        tile_params: Dict[str, Any] = {"url": stac_url}
+        if assets:
+            tile_params["assets"] = list(assets)
+        if colormap:
+            tile_params["colormap_name"] = colormap
+        if rescale:
+            if len(rescale) == 2:
+                tile_params["rescale"] = f"{rescale[0]},{rescale[1]}"
+            else:
+                raise ValueError("rescale must be a list of two values [min, max]")
+
+        query_string = urlencode(tile_params, doseq=True)
+        endpoint = titiler_endpoint.rstrip("/")
+        tile_url = (
+            f"{endpoint}/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}"
+            f"?{query_string}"
+        )
+        layer_name = layer_id or self._next_id("stac")
+
+        self.add_tile_layer(
+            tile_url,
+            name=layer_name,
+            opacity=opacity,
+            attribution=attribution,
+            **kwargs,
+        )
+
+        if fit_bounds and item is not None:
+            bbox = getattr(item, "bbox", None)
+            if bbox and len(bbox) == 4:
+                self.fit_bounds(list(bbox))
+
     # -------------------------------------------------------------------------
-    # New DeckGL Layer Types
+    # Additional DeckGL Layer Types
     # -------------------------------------------------------------------------
 
     def add_bitmap_layer(
@@ -1206,14 +1578,14 @@ class DeckGLMap(MapLibreMap):
 
         Args:
             image: URL or data URI of the image.
-            bounds: Bounding box [west, south, east, north].
+            bounds: Bounding box ``[west, south, east, north]``.
             name: Layer ID.
             opacity: Layer opacity (0-1).
             visible: Whether layer is visible.
             pickable: Whether layer responds to hover/click.
             desaturate: Desaturation amount (0-1).
-            transparent_color: Color to make transparent [r, g, b, a].
-            tint_color: Color to tint the image [r, g, b].
+            transparent_color: Color to make transparent ``[r, g, b, a]``.
+            tint_color: Color to tint the image ``[r, g, b]``.
             **kwargs: Additional BitmapLayer props.
         """
         layer_id = name or self._next_id("bitmap")
@@ -1262,9 +1634,9 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for column position [lng, lat].
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_position: Accessor for column position ``[lng, lat]``.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_elevation: Accessor for column height.
             radius: Column radius in meters.
             disk_resolution: Number of sides for column polygon.
@@ -1327,8 +1699,8 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with position coordinates.
             name: Layer ID.
-            get_position: Accessor for cell position [lng, lat].
-            get_color: Accessor for cell color [r, g, b, a].
+            get_position: Accessor for cell position ``[lng, lat]``.
+            get_color: Accessor for cell color ``[r, g, b, a]``.
             get_elevation: Accessor for cell height.
             cell_size: Cell size in meters.
             coverage: Cell coverage (0-1).
@@ -1384,8 +1756,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with polygon coordinates.
             name: Layer ID.
             get_polygon: Accessor for polygon coordinates.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_elevation: Accessor for 3D extrusion height.
             filled: Whether to fill polygons.
             extruded: Whether to render as 3D polygons.
@@ -1435,7 +1807,7 @@ class DeckGLMap(MapLibreMap):
         """Add a tile layer for raster tile visualization.
 
         Args:
-            data: Tile URL template with {z}/{x}/{y} placeholders.
+            data: Tile URL template with ``{z}/{x}/{y}`` placeholders.
             name: Layer ID.
             min_zoom: Minimum zoom level.
             max_zoom: Maximum zoom level.
@@ -1486,13 +1858,13 @@ class DeckGLMap(MapLibreMap):
         """Add a Mapbox Vector Tile (MVT) layer.
 
         Args:
-            data: MVT tile URL template with {z}/{x}/{y} placeholders.
+            data: MVT tile URL template with ``{z}/{x}/{y}`` placeholders.
             name: Layer ID.
             min_zoom: Minimum zoom level.
             max_zoom: Maximum zoom level.
             binary: Whether to use binary format.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for line width.
             get_point_radius: Accessor for point radius.
             line_width_min_pixels: Minimum line width in pixels.
@@ -1542,7 +1914,7 @@ class DeckGLMap(MapLibreMap):
         """Add a 3D Tiles layer for 3D building/terrain visualization.
 
         Args:
-            data: URL to tileset.json.
+            data: URL to ``tileset.json``.
             name: Layer ID.
             point_size: Point size for point cloud tiles.
             pickable: Whether layer responds to hover/click.
@@ -1587,11 +1959,11 @@ class DeckGLMap(MapLibreMap):
         """Add a terrain layer for 3D terrain visualization.
 
         Args:
-            elevation_data: URL to elevation tiles (e.g., Mapbox terrain).
+            elevation_data: URL to elevation tiles.
             name: Layer ID.
             texture: URL to texture tiles for terrain surface.
             mesh_max_error: Maximum mesh error in meters.
-            bounds: Bounding box [west, south, east, north].
+            bounds: Bounding box ``[west, south, east, north]``.
             elevation_decoder: Decoder for elevation data format.
             pickable: Whether layer responds to hover/click.
             visible: Whether layer is visible.
@@ -1648,10 +2020,10 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: Array of data objects with source/target coordinates.
             name: Layer ID.
-            get_source_position: Accessor for source position [lng, lat].
-            get_target_position: Accessor for target position [lng, lat].
-            get_source_color: Accessor for source color [r, g, b, a].
-            get_target_color: Accessor for target color [r, g, b, a].
+            get_source_position: Accessor for source position ``[lng, lat]``.
+            get_target_position: Accessor for target position ``[lng, lat]``.
+            get_source_color: Accessor for source color ``[r, g, b, a]``.
+            get_target_color: Accessor for target color ``[r, g, b, a]``.
             get_width: Accessor for line width.
             width_min_pixels: Minimum line width in pixels.
             width_max_pixels: Maximum line width in pixels.
@@ -1708,8 +2080,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with H3 index.
             name: Layer ID.
             get_hexagon: Accessor for H3 index string.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_elevation: Accessor for 3D extrusion height.
             filled: Whether to fill hexagons.
             stroked: Whether to stroke hexagons.
@@ -1772,8 +2144,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with H3 index arrays.
             name: Layer ID.
             get_hexagons: Accessor for array of H3 index strings.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for line width.
             filled: Whether to fill clusters.
             stroked: Whether to stroke clusters.
@@ -1832,8 +2204,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with S2 token.
             name: Layer ID.
             get_s2_token: Accessor for S2 token string.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for line width.
             get_elevation: Accessor for 3D extrusion height.
             filled: Whether to fill cells.
@@ -1896,8 +2268,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with quadkey.
             name: Layer ID.
             get_quadkey: Accessor for quadkey string.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for line width.
             get_elevation: Accessor for 3D extrusion height.
             filled: Whether to fill cells.
@@ -1960,8 +2332,8 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with geohash.
             name: Layer ID.
             get_geohash: Accessor for geohash string.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
             get_line_width: Accessor for line width.
             get_elevation: Accessor for 3D extrusion height.
             filled: Whether to fill cells.
@@ -2017,9 +2389,9 @@ class DeckGLMap(MapLibreMap):
         Args:
             data: WMS base URL.
             name: Layer ID.
-            service_type: Service type ('wms' or 'template').
+            service_type: Service type (``'wms'`` or ``'template'``).
             layers: WMS layer names to request.
-            srs: Spatial reference system (e.g., 'EPSG:4326').
+            srs: Spatial reference system (e.g., ``'EPSG:4326'``).
             pickable: Whether layer responds to hover/click.
             visible: Whether layer is visible.
             opacity: Layer opacity (0-1).
@@ -2069,11 +2441,11 @@ class DeckGLMap(MapLibreMap):
             mesh: URL to OBJ/glTF mesh file.
             name: Layer ID.
             texture: URL to texture image.
-            get_position: Accessor for mesh position [lng, lat, z].
-            get_color: Accessor for mesh color [r, g, b, a].
-            get_orientation: Accessor for mesh orientation [pitch, yaw, roll].
-            get_scale: Accessor for mesh scale [x, y, z].
-            get_translation: Accessor for mesh translation [x, y, z].
+            get_position: Accessor for mesh position ``[lng, lat, z]``.
+            get_color: Accessor for mesh color ``[r, g, b, a]``.
+            get_orientation: Accessor for mesh orientation ``[pitch, yaw, roll]``.
+            get_scale: Accessor for mesh scale ``[x, y, z]``.
+            get_translation: Accessor for mesh translation ``[x, y, z]``.
             size_scale: Global size multiplier.
             wireframe: Whether to render as wireframe.
             pickable: Whether layer responds to hover/click.
@@ -2083,7 +2455,7 @@ class DeckGLMap(MapLibreMap):
         layer_id = name or self._next_id("simplemesh")
         processed_data = self._process_deck_data(data)
 
-        layer_kwargs = {
+        layer_kwargs: Dict[str, Any] = {
             "id": layer_id,
             "data": processed_data,
             "mesh": mesh,
@@ -2135,11 +2507,11 @@ class DeckGLMap(MapLibreMap):
             data: Array of data objects with position coordinates.
             scenegraph: URL to glTF/GLB model file.
             name: Layer ID.
-            get_position: Accessor for model position [lng, lat, z].
-            get_color: Accessor for model tint color [r, g, b, a].
-            get_orientation: Accessor for model orientation [pitch, yaw, roll].
-            get_scale: Accessor for model scale [x, y, z].
-            get_translation: Accessor for model translation [x, y, z].
+            get_position: Accessor for model position ``[lng, lat, z]``.
+            get_color: Accessor for model tint color ``[r, g, b, a]``.
+            get_orientation: Accessor for model orientation ``[pitch, yaw, roll]``.
+            get_scale: Accessor for model scale ``[x, y, z]``.
+            get_translation: Accessor for model translation ``[x, y, z]``.
             size_scale: Global size multiplier.
             size_min_pixels: Minimum model size in pixels.
             size_max_pixels: Maximum model size in pixels.
@@ -2150,7 +2522,7 @@ class DeckGLMap(MapLibreMap):
         layer_id = name or self._next_id("scenegraph")
         processed_data = self._process_deck_data(data)
 
-        layer_kwargs = {
+        layer_kwargs: Dict[str, Any] = {
             "id": layer_id,
             "data": processed_data,
             "scenegraph": scenegraph,
@@ -2178,16 +2550,8 @@ class DeckGLMap(MapLibreMap):
             layer_id: {"type": "ScenegraphLayer", "id": layer_id},
         }
 
-    def remove_cog_layer(self, layer_id: str) -> None:
-        """Remove a COG layer.
-
-        Args:
-            layer_id: Layer identifier to remove.
-        """
-        self.remove_deck_layer(layer_id)
-
     # -------------------------------------------------------------------------
-    # DeckGL Layer Management
+    # Layer Management
     # -------------------------------------------------------------------------
 
     def remove_deck_layer(self, layer_id: str) -> None:
@@ -2200,7 +2564,24 @@ class DeckGLMap(MapLibreMap):
             layers = dict(self._deck_layers)
             del layers[layer_id]
             self._deck_layers = layers
+        if layer_id in self._layers:
+            layers = dict(self._layers)
+            del layers[layer_id]
+            self._layers = layers
         self.call_js_method("removeDeckLayer", layer_id)
+
+    def remove_layer(self, layer_id: str) -> None:
+        """Remove a data layer or basemap by ID."""
+        self.remove_deck_layer(layer_id)
+
+    def update_deck_layer(self, layer_id: str, **kwargs) -> None:
+        """Update properties on an existing deck.gl layer.
+
+        Args:
+            layer_id: Layer identifier to update.
+            **kwargs: Updated layer properties (camelCase deck.gl prop names).
+        """
+        self.call_js_method("updateDeckLayer", id=layer_id, **kwargs)
 
     def set_deck_layer_visibility(self, layer_id: str, visible: bool) -> None:
         """Set deck.gl layer visibility.
@@ -2211,6 +2592,404 @@ class DeckGLMap(MapLibreMap):
         """
         self.call_js_method("setDeckLayerVisibility", layer_id, visible)
 
+    def set_visibility(self, layer_id: str, visible: bool) -> None:
+        """Alias for :meth:`set_deck_layer_visibility`."""
+        self.set_deck_layer_visibility(layer_id, visible)
+
+    def set_deck_layer_opacity(self, layer_id: str, opacity: float) -> None:
+        """Set deck.gl layer opacity.
+
+        Args:
+            layer_id: Layer identifier.
+            opacity: Opacity value between 0 and 1.
+        """
+        self.call_js_method("setDeckLayerOpacity", layer_id, opacity)
+
+    def set_opacity(self, layer_id: str, opacity: float) -> None:
+        """Alias for :meth:`set_deck_layer_opacity`."""
+        self.set_deck_layer_opacity(layer_id, opacity)
+
+    def clear_layers(self) -> None:
+        """Remove all deck.gl data layers (keeping basemaps)."""
+        self._deck_layers = {}
+        self._layers = {
+            k: v for k, v in self._layers.items() if v.get("type") == "basemap"
+        }
+        self.call_js_method("clearLayers")
+
+    # -------------------------------------------------------------------------
+    # Markers
+    # -------------------------------------------------------------------------
+
+    def add_marker(
+        self,
+        lng: float,
+        lat: float,
+        popup: Optional[str] = None,
+        tooltip: Optional[str] = None,
+        color: Union[str, List[int]] = "#3388ff",
+        radius: float = 8,
+        name: Optional[str] = None,
+    ) -> str:
+        """Add an interactive marker rendered in DeckGL.
+
+        Args:
+            lng: Longitude.
+            lat: Latitude.
+            popup: Optional text shown in a popup on click.
+            tooltip: Optional hover tooltip text.
+            color: Marker fill color as hex string or ``[r, g, b, a]``.
+            radius: Marker radius in pixels.
+            name: Optional marker ID.
+
+        Returns:
+            The marker ID.
+        """
+        marker_id = name or self._next_id("marker")
+        self.call_js_method(
+            "addMarker",
+            lng,
+            lat,
+            id=marker_id,
+            popup=popup,
+            tooltip=tooltip,
+            color=color,
+            radius=radius,
+        )
+        return marker_id
+
+    def remove_marker(self, marker_id: str) -> None:
+        """Remove a marker by ID."""
+        self.call_js_method("removeMarker", marker_id)
+
+    def clear_markers(self) -> None:
+        """Remove all markers."""
+        self.call_js_method("clearMarkers")
+
+    # -------------------------------------------------------------------------
+    # Camera, Views, Lighting & Tooltip
+    # -------------------------------------------------------------------------
+
+    def set_pitch(self, pitch: float) -> None:
+        """Set the map pitch angle in degrees."""
+        self.pitch = float(pitch)
+        self.call_js_method("setPitch", float(pitch))
+
+    def set_bearing(self, bearing: float) -> None:
+        """Set the map bearing (rotation) in degrees."""
+        self.bearing = float(bearing)
+        self.call_js_method("setBearing", float(bearing))
+
+    def set_view_state(
+        self,
+        longitude: Optional[float] = None,
+        latitude: Optional[float] = None,
+        zoom: Optional[float] = None,
+        pitch: Optional[float] = None,
+        bearing: Optional[float] = None,
+        transition_duration: int = 0,
+        **kwargs,
+    ) -> None:
+        """Set DeckGL view state properties directly.
+
+        Args:
+            longitude: Target longitude.
+            latitude: Target latitude.
+            zoom: Target zoom level.
+            pitch: Target pitch in degrees.
+            bearing: Target bearing in degrees.
+            transition_duration: Optional animation duration in milliseconds.
+            **kwargs: Additional viewState fields (e.g. ``target`` for OrbitView).
+        """
+        payload: Dict[str, Any] = dict(kwargs)
+        if longitude is not None:
+            payload["longitude"] = float(longitude)
+        if latitude is not None:
+            payload["latitude"] = float(latitude)
+        if zoom is not None:
+            payload["zoom"] = float(zoom)
+        if pitch is not None:
+            payload["pitch"] = float(pitch)
+        if bearing is not None:
+            payload["bearing"] = float(bearing)
+        if transition_duration > 0:
+            payload["transitionDuration"] = transition_duration
+        self.call_js_method("setViewState", **payload)
+
+    def fly_to(
+        self,
+        lng: float,
+        lat: float,
+        zoom: Optional[float] = None,
+        duration: int = 2000,
+        *,
+        pitch: Optional[float] = None,
+        bearing: Optional[float] = None,
+    ) -> None:
+        """Smoothly fly to a location using DeckGL FlyToInterpolator.
+
+        Args:
+            lng: Target longitude.
+            lat: Target latitude.
+            zoom: Optional zoom level.
+            duration: Animation duration in milliseconds.
+            pitch: Optional pitch angle in degrees (keyword-only).
+            bearing: Optional bearing in degrees (keyword-only).
+        """
+        kwargs: Dict[str, Any] = {"duration": duration}
+        if zoom is not None:
+            kwargs["zoom"] = zoom
+        if pitch is not None:
+            kwargs["pitch"] = pitch
+        if bearing is not None:
+            kwargs["bearing"] = bearing
+        self.call_js_method("flyTo", lng, lat, **kwargs)
+
+    def ease_to(
+        self,
+        center: Optional[Tuple[float, float]] = None,
+        zoom: Optional[float] = None,
+        pitch: Optional[float] = None,
+        bearing: Optional[float] = None,
+        duration: int = 1000,
+    ) -> None:
+        """Smoothly interpolate view state using DeckGL LinearInterpolator."""
+        kwargs: Dict[str, Any] = {"duration": duration}
+        if center is not None:
+            kwargs["center"] = list(center)
+        if zoom is not None:
+            kwargs["zoom"] = zoom
+        if pitch is not None:
+            kwargs["pitch"] = pitch
+        if bearing is not None:
+            kwargs["bearing"] = bearing
+        self.call_js_method("easeTo", **kwargs)
+
+    def reset_view(self, duration: int = 600) -> None:
+        """Reset camera to the initial view state."""
+        self.call_js_method("resetView", duration=duration)
+
+    def set_view(self, view_type: str = "map") -> None:
+        """Switch the DeckGL view projection.
+
+        Args:
+            view_type: One of ``"map"``, ``"globe"``, ``"orbit"``,
+                ``"orthographic"``, or ``"first-person"``.
+        """
+        self.view_type = view_type
+
+    def set_lighting(
+        self,
+        ambient: Optional[Dict[str, Any]] = None,
+        directional: Optional[List[Dict[str, Any]]] = None,
+        enabled: bool = True,
+    ) -> None:
+        """Configure DeckGL LightingEffect for 3D layers.
+
+        Args:
+            ambient: Ambient light config ``{"color": [r,g,b], "intensity": float}``.
+            directional: List of directional light configs
+                ``[{"color": [r,g,b], "intensity": float, "direction": [x,y,z]}]``.
+            enabled: Set ``False`` to disable lighting effects.
+        """
+        kwargs: Dict[str, Any] = {"enabled": enabled}
+        if ambient is not None:
+            kwargs["ambient"] = ambient
+        if directional is not None:
+            kwargs["directional"] = directional
+        self.call_js_method("setLighting", **kwargs)
+
+    def set_background_color(self, color: str) -> None:
+        """Set the canvas background color (CSS color string)."""
+        self.background_color = color
+
+    def set_tooltip(
+        self,
+        tooltip: Union[bool, str, Dict[str, Any]] = True,
+    ) -> None:
+        """Configure hover tooltips for pickable DeckGL layers.
+
+        Args:
+            tooltip: ``True`` for automatic property table, ``False`` to
+                disable, a ``"{field}"`` format string, or a dict with keys
+                ``enabled``, ``html``, ``text``, ``fields``, ``style``.
+        """
+        self.hover_tooltip = tooltip
+
+    # -------------------------------------------------------------------------
+    # Controls & UI Overlays
+    # -------------------------------------------------------------------------
+
+    def add_control(
+        self,
+        control_type: str,
+        position: Optional[str] = None,
+        **kwargs,
+    ) -> None:
+        """Add a UI control to the DeckGL map.
+
+        Args:
+            control_type: Control type (``"navigation"``, ``"fullscreen"``,
+                ``"scale"``, ``"attribution"``, ``"layer-control"``).
+            position: Corner placement (``"top-left"``, ``"top-right"``,
+                ``"bottom-left"``, ``"bottom-right"``).
+            **kwargs: Control-specific options.
+        """
+        self.call_js_method("addControl", control_type, position=position, **kwargs)
+        self._controls = {
+            **self._controls,
+            control_type: {"type": control_type, "position": position, **kwargs},
+        }
+
+    def remove_control(self, control_id: str) -> None:
+        """Remove a control by ID."""
+        if control_id in self._controls:
+            controls = dict(self._controls)
+            del controls[control_id]
+            self._controls = controls
+        self.call_js_method("removeControl", control_id)
+
+    def add_layer_control(
+        self,
+        layers: Optional[List[str]] = None,
+        position: str = "top-right",
+        collapsed: bool = True,
+    ) -> None:
+        """Add an interactive collapsible layer control panel.
+
+        Args:
+            layers: Optional list of layer IDs to include. If None, shows all layers.
+            position: Corner placement.
+            collapsed: Whether the panel starts collapsed.
+        """
+        self.call_js_method(
+            "addLayerControl",
+            layers=layers,
+            position=position,
+            collapsed=collapsed,
+        )
+        self._controls = {
+            **self._controls,
+            "layer-control": {
+                "type": "layer-control",
+                "position": position,
+                "collapsed": collapsed,
+                "layers": layers,
+            },
+        }
+
+    def remove_layer_control(self) -> None:
+        """Remove the layer control panel."""
+        self.remove_control("layer-control")
+
+    def add_legend(
+        self,
+        title: str = "",
+        labels: Optional[List[str]] = None,
+        colors: Optional[List[str]] = None,
+        legend_dict: Optional[Dict[str, str]] = None,
+        position: str = "bottom-right",
+        legend_id: Optional[str] = None,
+    ) -> str:
+        """Add a categorical legend overlay.
+
+        Args:
+            title: Legend title.
+            labels: List of category labels.
+            colors: List of CSS color strings matching ``labels``.
+            legend_dict: Optional ``{label: color}`` mapping.
+            position: Corner placement.
+            legend_id: Optional control ID.
+
+        Returns:
+            The legend control ID.
+        """
+        cid = legend_id or self._next_id("legend")
+        items: List[Dict[str, str]] = []
+        if legend_dict:
+            items = [{"label": str(k), "color": str(v)} for k, v in legend_dict.items()]
+        elif labels and colors:
+            items = [
+                {"label": str(lbl), "color": str(col)}
+                for lbl, col in zip(labels, colors)
+            ]
+
+        self.call_js_method(
+            "addLegend",
+            id=cid,
+            title=title,
+            items=items,
+            position=position,
+        )
+        self._controls = {
+            **self._controls,
+            cid: {
+                "type": "legend",
+                "title": title,
+                "items": items,
+                "position": position,
+            },
+        }
+        return cid
+
+    def remove_legend(self, legend_id: str) -> None:
+        """Remove a legend overlay by ID."""
+        self.remove_control(legend_id)
+
+    def add_colorbar(
+        self,
+        colors: Optional[List[str]] = None,
+        colormap: str = "viridis",
+        vmin: float = 0.0,
+        vmax: float = 1.0,
+        label: str = "",
+        position: str = "bottom-right",
+        colorbar_id: Optional[str] = None,
+    ) -> str:
+        """Add a continuous gradient colorbar overlay.
+
+        Args:
+            colors: Explicit list of CSS color stops. If None, derived from
+                ``colormap``.
+            colormap: Colormap name used when ``colors`` is None.
+            vmin: Minimum value label.
+            vmax: Maximum value label.
+            label: Colorbar title/label.
+            position: Corner placement.
+            colorbar_id: Optional control ID.
+
+        Returns:
+            The colorbar control ID.
+        """
+        cid = colorbar_id or self._next_id("colorbar")
+        resolved_colors = colors or get_choropleth_colors(colormap, 7)
+
+        self.call_js_method(
+            "addColorbar",
+            id=cid,
+            colors=resolved_colors,
+            vmin=vmin,
+            vmax=vmax,
+            label=label,
+            position=position,
+        )
+        self._controls = {
+            **self._controls,
+            cid: {
+                "type": "colorbar",
+                "colors": resolved_colors,
+                "vmin": vmin,
+                "vmax": vmax,
+                "label": label,
+                "position": position,
+            },
+        }
+        return cid
+
+    def remove_colorbar(self, colorbar_id: str) -> None:
+        """Remove a colorbar overlay by ID."""
+        self.remove_control(colorbar_id)
+
     # -------------------------------------------------------------------------
     # Data Processing Helpers
     # -------------------------------------------------------------------------
@@ -2218,7 +2997,8 @@ class DeckGLMap(MapLibreMap):
     def _process_deck_data(self, data: Any) -> Any:
         """Process data for deck.gl layers.
 
-        Handles GeoDataFrame, GeoJSON, and list of dicts.
+        Handles GeoDataFrame (reprojected to EPSG:4326), ``__geo_interface__``,
+        local JSON/GeoJSON file paths, URLs, dicts, and lists.
 
         Args:
             data: Input data in various formats.
@@ -2226,28 +3006,19 @@ class DeckGLMap(MapLibreMap):
         Returns:
             Processed data suitable for deck.gl.
         """
-        # Handle GeoDataFrame (reprojected to EPSG:4326)
         if hasattr(data, "to_crs") and hasattr(data, "to_json"):
             return gdf_to_geojson(data)
-        # Handle other objects with a geo interface (e.g. shapely geometries)
         if hasattr(data, "__geo_interface__"):
             return data.__geo_interface__
 
-        # Handle file path
         if isinstance(data, (str, Path)):
             path = Path(data)
             if path.exists() and path.suffix.lower() in [".geojson", ".json"]:
-                with open(path) as f:
+                with open(path, encoding="utf-8") as f:
                     return json.load(f)
-            # Could be URL, return as-is
             return str(data)
 
-        # Handle dict (GeoJSON or config)
-        if isinstance(data, dict):
-            return data
-
-        # Handle list of dicts
-        if isinstance(data, list):
+        if isinstance(data, (dict, list)):
             return data
 
         return data
@@ -2261,22 +3032,21 @@ class DeckGLMap(MapLibreMap):
         state = {
             "center": self.center,
             "zoom": self.zoom,
-            "style": self.style,
             "bearing": self.bearing,
             "pitch": self.pitch,
-            "antialias": self.antialias,
-            "double_click_zoom": self.double_click_zoom,
-            "projection": self.projection,
-            "max_pitch": self.max_pitch,
+            "min_zoom": self.min_zoom,
             "max_zoom": self.max_zoom,
+            "min_pitch": self.min_pitch,
+            "max_pitch": self.max_pitch,
+            "initial_view_state": self.initial_view_state,
+            "view_type": self.view_type,
+            "background_color": self.background_color,
+            "hover_tooltip": self.hover_tooltip,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
-            "sources": self._sources,
-            "controls": _redact_geoagent_secrets_in_controls(self._controls),
-            "draw_data": self._draw_data,
-            "plugins": self._plugins,
+            "controls": _redact_controls_for_export(self._controls),
             "deckLayers": self._deck_layers,
-            "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
+            "js_calls": _redact_calls_for_export(self._js_calls),
         }
         return self._generate_bundle_html(state)
