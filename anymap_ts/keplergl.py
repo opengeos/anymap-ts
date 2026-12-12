@@ -75,7 +75,8 @@ class KeplerGLMap(MapWidget):
             zoom: Initial zoom level.
             width: Widget width as CSS string.
             height: Widget height as CSS string.
-            config: KeplerGL configuration dict.
+            config: KeplerGL configuration dict. Values in its mapState take
+                precedence over the corresponding center and zoom arguments.
             read_only: Whether the UI is read-only.
             show_data_table: Whether to show the data table panel.
             mapbox_token: Mapbox access token for basemaps.
@@ -113,6 +114,12 @@ class KeplerGLMap(MapWidget):
 
     def _sync_camera(self, change: dict) -> None:
         """Keep existing saved views consistent with direct trait assignments."""
+        # A newer camera assignment supersedes explicit flyTo commands that
+        # otherwise would run after the snapshot on display or export.
+        if change["name"] in ("center", "zoom") and self._js_calls:
+            self._js_calls = [
+                call for call in self._js_calls if call["method"] != "flyTo"
+            ]
         if self._syncing_camera:
             return
         self._syncing_camera = True
@@ -486,7 +493,7 @@ class KeplerGLMap(MapWidget):
         Each display embeds all current rows and, by default, the renderer
         bundle. For large maps, save one HTML file and link to it instead.
         """
-        doc = html_lib.escape(self.to_html(), quote=True)
+        doc = html_lib.escape(self.to_html() or "", quote=True)
         width = html_lib.escape(self.width, quote=True)
         height = html_lib.escape(self.height, quote=True)
         return (

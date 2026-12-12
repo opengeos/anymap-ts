@@ -275,3 +275,15 @@ def test_dataset_path_errors(tmp_path):
     path.touch()
     with pytest.raises(ValueError, match="Unsupported dataset file type"):
         m.add_data(path)
+
+
+def test_new_camera_supersedes_queued_fly_to():
+    m = KeplerGLMap()
+    m.call_js_method("addFilter", filter={"name": ["score"]})
+    m.call_js_method("flyTo", lng=12, lat=40, zoom=8)
+    m.center = [15, 42]
+    assert [call["method"] for call in m._js_calls] == ["addFilter"]
+    assert '"flyTo"' not in m.to_html().split('id="anymap-bundle"')[0]
+    m.call_js_method("flyTo", lng=12, lat=40, zoom=8)
+    m.set_config({"mapState": {"zoom": 4}})
+    assert [call["method"] for call in m._js_calls] == ["addFilter"]

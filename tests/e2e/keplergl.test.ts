@@ -47,6 +47,9 @@ test('Kepler.gl renders live notebook updates and standalone HTML', async ({ pag
     await label.fill('Updated sites');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('button', { name: 'Synced' })).toBeVisible();
+    await expect(page.locator('iframe[title="Kepler.gl"]')).toHaveAccessibleDescription(
+      /Updated sites/,
+    );
     await map.getByText('sites', { exact: true }).hover();
     await map.locator('.remove-dataset svg').click();
     await map.getByText('Delete', { exact: true }).click();

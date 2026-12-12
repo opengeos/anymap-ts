@@ -101,9 +101,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   let pending = 0;
   let syncing = false;
 
-  // A Python mutation can deliver both a trait update and a custom message.
-  // Coalesce them before dispatching so layers and filters are added once.
-  function schedule() {
+  function describeView() {
     const vis = config.visState;
     const layers = (vis?.layers ?? []).map((layer) => layer.config?.label || layer.type);
     const filters = (vis?.filters ?? []).flatMap((filter) => filter.name ?? []);
@@ -113,6 +111,11 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       `Filters: ${filters.join(', ') || 'none'}.`,
       `Longitude ${center[0].toFixed(4)}, latitude ${center[1].toFixed(4)}, zoom ${zoom}.`,
     ].join(' ');
+  }
+
+  // Coalesce related trait updates before dispatching to Kepler.
+  function schedule() {
+    describeView();
     if (update && !pending)
       pending = requestAnimationFrame(() => {
         pending = 0;
@@ -229,6 +232,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
         }
         model.set('config', model.get('config')?.config ? local : config);
         model.save_changes();
+        describeView();
       } finally {
         syncing = false;
       }
@@ -251,6 +255,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
           try {
             model.set('datasets', datasets);
             model.save_changes();
+            describeView();
           } finally {
             syncing = false;
           }
