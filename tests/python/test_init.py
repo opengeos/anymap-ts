@@ -88,10 +88,13 @@ class TestWidgetInheritance:
         m = MapLibreMap(controls={})
         assert isinstance(m, MapWidget)
 
-    def test_deckgl_extends_maplibre(self):
+    def test_deckgl_is_standalone_mapwidget(self):
+        from anymap_ts.base import MapWidget
+
         m = DeckGLMap(controls={})
-        assert isinstance(m, MapLibreMap)
+        assert isinstance(m, MapWidget)
         assert isinstance(m, DeckGLMap)
+        assert not isinstance(m, MapLibreMap)
 
     def test_all_widgets_have_call_js_method(self):
         widgets = [

@@ -244,7 +244,7 @@ m.to_html("map.html", title="My Map")
 | `MapboxMap` | Mapbox GL JS | 3D terrain, Mapbox styles |
 | `LeafletMap` | Leaflet | Lightweight, plugins |
 | `OpenLayersMap` | OpenLayers | WMS/WMTS, projections |
-| `DeckGLMap` | DeckGL + MapLibre | GPU layers, aggregations |
+| `DeckGLMap` | DeckGL (`@deck.gl/core`) | Standalone GPU layers, aggregations, 3D views |
 | `CesiumMap` | Cesium | 3D globe, terrain, 3D Tiles |
 | `KeplerGLMap` | KeplerGL | Data exploration UI |
 | `PotreeViewer` | Potree | Point cloud visualization |

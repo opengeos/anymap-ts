@@ -19,7 +19,13 @@ body {
 .header a { color: #00d9ff; text-decoration: none; font-size: 0.9rem; }
 .header a:hover { text-decoration: underline; }
 
-#map { width: 100%; height: calc(100vh - 60px); }
+#map { position: relative; width: 100%; height: calc(100vh - 60px); background: #0d1117; }
+
+.controls hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  margin: 10px 0;
+}
 
 .controls {
   position: absolute;

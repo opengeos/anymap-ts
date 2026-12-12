@@ -27,7 +27,7 @@ from anymap_ts.cdn import build_cdn_esm, extract_static_filename
 
 ALL_BACKENDS = [
     (MapLibreMap, "cdn/maplibre.js", "maplibre.css", "maplibre.js"),
-    (DeckGLMap, "cdn/deckgl.js", "maplibre.css", "deckgl.js"),
+    (DeckGLMap, "deckgl.js", "deckgl.css", None),
     (MapboxMap, "cdn/mapbox.js", "mapbox.css", "mapbox.js"),
     (LeafletMap, "leaflet.js", "leaflet.css", None),
     (OpenLayersMap, "openlayers.js", "openlayers.css", None),

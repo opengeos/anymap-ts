@@ -26,7 +26,7 @@ src/
   mapbox/           # Mapbox GL JS renderer
   leaflet/          # Leaflet renderer
   openlayers/       # OpenLayers renderer
-  deckgl/           # Deck.gl renderer (extends MapLibre)
+  deckgl/           # Standalone Deck.gl renderer (@deck.gl/core)
   cesium/           # Cesium 3D globe renderer
   keplergl/         # Kepler.gl renderer
   potree/           # Potree point cloud viewer
@@ -85,7 +85,7 @@ Subclasses implement `createMap()`, `onCenterChange()`, `onZoomChange()`, `onSty
 BaseMapRenderer<TMap>
   |
   +-- MapLibreRenderer        (primary, ~80+ handlers)
-  |     +-- DeckGLRenderer    (extends with heavy geo-layers)
+  +-- DeckGLRenderer          (standalone @deck.gl/core with TileLayer basemaps & 30+ GPU layers)
   |
   +-- MapboxRenderer           (standalone, similar API to MapLibre)
   +-- LeafletRenderer         (standalone)

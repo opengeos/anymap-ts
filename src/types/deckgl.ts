@@ -4,6 +4,64 @@
 
 export type ControlPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
+export type DeckViewType = 'map' | 'globe' | 'orbit' | 'orthographic' | 'first-person';
+
+export interface DeckViewState {
+  longitude: number;
+  latitude: number;
+  zoom: number;
+  pitch: number;
+  bearing: number;
+  minZoom?: number;
+  maxZoom?: number;
+  minPitch?: number;
+  maxPitch?: number;
+  target?: [number, number, number];
+  rotationX?: number;
+  rotationOrbit?: number;
+  transitionDuration?: number;
+  transitionInterpolator?: unknown;
+}
+
+export interface DeckLightingConfig {
+  ambient?: {
+    color?: [number, number, number];
+    intensity?: number;
+  };
+  directional?: Array<{
+    color?: [number, number, number];
+    intensity?: number;
+    direction?: [number, number, number];
+  }>;
+}
+
+export interface DeckTooltipConfig {
+  enabled?: boolean;
+  html?: string;
+  text?: string;
+  fields?: string[];
+  style?: Record<string, string>;
+}
+
+export interface DeckLayerMeta {
+  id: string;
+  type: string;
+  label: string;
+  visible: boolean;
+  opacity: number;
+  isBasemap: boolean;
+  attribution?: string;
+}
+
+export interface DeckMarkerItem {
+  id: string;
+  coordinates: [number, number];
+  color: [number, number, number, number];
+  radius: number;
+  popup?: string;
+  tooltip?: string;
+}
+
 export interface DeckGLLayerConfig {
   id: string;
   type: string;

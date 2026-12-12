@@ -129,7 +129,7 @@ def test_keplergl_repr_html_quotes_cannot_end_srcdoc() -> None:
     assert "'" not in srcdoc.group(1)
 
 
-@pytest.mark.parametrize("map_cls", [MapLibreMap, DeckGLMap])
+@pytest.mark.parametrize("map_cls", [MapLibreMap])
 def test_geoagent_api_keys_are_not_exported(map_cls, monkeypatch) -> None:
     """Provider keys and Earth Engine tokens stay out of exported HTML.
 

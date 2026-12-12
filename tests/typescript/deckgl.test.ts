@@ -1,0 +1,434 @@
+/**
+ * Comprehensive unit tests for the standalone DeckGL renderer, layer factory, and UI.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// Capture Deck constructor calls and setProps updates without requiring a real WebGL context in jsdom
+const deckInstances: Array<{
+  props: Record<string, unknown>;
+  setProps: ReturnType<typeof vi.fn>;
+  finalize: ReturnType<typeof vi.fn>;
+}> = [];
+
+vi.mock('@deck.gl/core', async () => {
+  const actual = await vi.importActual<typeof import('@deck.gl/core')>('@deck.gl/core');
+  class MockDeck {
+    props: Record<string, unknown>;
+    setProps: ReturnType<typeof vi.fn>;
+    finalize: ReturnType<typeof vi.fn>;
+
+    constructor(props: Record<string, unknown>) {
+      this.props = { ...props };
+      this.setProps = vi.fn((next: Record<string, unknown>) => {
+        this.props = { ...this.props, ...next };
+      });
+      this.finalize = vi.fn();
+      deckInstances.push(this);
+    }
+  }
+  return {
+    ...actual,
+    Deck: MockDeck,
+  };
+});
+
+vi.mock('../../src/deckgl/styles.css', () => ({}));
+
+import {
+  DeckGLRenderer,
+  createDeckLayer,
+  createBasemapTileLayer,
+  makeAccessor,
+  expandTileUrls,
+  parseColorToRgba,
+  resolveCoordinateSystem,
+  computeScaleBar,
+  formatTooltipHtml,
+} from '../../src/deckgl/index';
+import { COORDINATE_SYSTEM } from '@deck.gl/core';
+import type { MapWidgetModel } from '../../src/types/anywidget';
+
+function createMockModel(initialState: Record<string, unknown> = {}): MapWidgetModel & {
+  _state: Record<string, unknown>;
+  _listeners: Map<string, Array<(...args: unknown[]) => void>>;
+  trigger: (event: string, ...args: unknown[]) => void;
+} {
+  const state: Record<string, unknown> = {
+    center: [-122.4, 37.8],
+    zoom: 10,
+    pitch: 0,
+    bearing: 0,
+    min_zoom: 0,
+    max_zoom: 20,
+    min_pitch: 0,
+    max_pitch: 85,
+    width: '100%',
+    height: '600px',
+    view_type: 'map',
+    background_color: '#0d1117',
+    tooltip: true,
+    _js_calls: [],
+    _js_events: [],
+    _layers: {},
+    _sources: {},
+    _controls: {},
+    ...initialState,
+  };
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+
+  const model = {
+    _state: state,
+    _listeners: listeners,
+    get(key: string) {
+      return state[key];
+    },
+    set(key: string, value: unknown) {
+      state[key] = value;
+    },
+    save_changes: vi.fn(),
+    send: vi.fn(),
+    on(event: string, callback: (...args: unknown[]) => void) {
+      if (!listeners.has(event)) listeners.set(event, []);
+      listeners.get(event)!.push(callback);
+    },
+    off(event: string, callback?: (...args: unknown[]) => void) {
+      if (!callback) {
+        listeners.delete(event);
+      } else {
+        const list = listeners.get(event);
+        if (list) listeners.set(event, list.filter((cb) => cb !== callback));
+      }
+    },
+    trigger(event: string, ...args: unknown[]) {
+      const list = listeners.get(event) || [];
+      for (const cb of list.slice()) {
+        cb(...args);
+      }
+    },
+  };
+  return model as unknown as ReturnType<typeof createMockModel>;
+}
+
+function sendCall(
+  model: ReturnType<typeof createMockModel>,
+  id: number,
+  method: string,
+  args: unknown[] = [],
+  kwargs: Record<string, unknown> = {},
+): void {
+  model.trigger('msg:custom', {
+    type: 'js_call',
+    call: { id, method, args, kwargs },
+  });
+}
+
+describe('DeckGLLayerFactory helpers', () => {
+  it('resolves coordinate system names to deck.gl COORDINATE_SYSTEM constants', () => {
+    expect(resolveCoordinateSystem('CARTESIAN')).toBe(COORDINATE_SYSTEM.CARTESIAN);
+    expect(resolveCoordinateSystem('meter-offsets')).toBe(COORDINATE_SYSTEM.METER_OFFSETS);
+    expect(resolveCoordinateSystem('LNGLAT')).toBe(COORDINATE_SYSTEM.LNGLAT);
+    expect(resolveCoordinateSystem('LNGLAT_OFFSETS')).toBe(COORDINATE_SYSTEM.LNGLAT_OFFSETS);
+    expect(resolveCoordinateSystem(2)).toBe(2);
+    expect(resolveCoordinateSystem('unknown')).toBeUndefined();
+  });
+
+  it('expands {s} subdomains and removes {r} placeholders', () => {
+    expect(expandTileUrls('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png')).toEqual([
+      'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+      'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+      'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+    ]);
+    expect(expandTileUrls('https://tile.openstreetmap.org/{z}/{x}/{y}.png')).toBe(
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    );
+  });
+
+  it('parses hex, rgb, rgba, and array colors', () => {
+    expect(parseColorToRgba('#ff8800')).toEqual([255, 136, 0, 255]);
+    expect(parseColorToRgba('#0f8')).toEqual([0, 255, 136, 255]);
+    expect(parseColorToRgba('rgba(10, 20, 30, 0.5)')).toEqual([10, 20, 30, 128]);
+    expect(parseColorToRgba([1, 2, 3])).toEqual([1, 2, 3, 255]);
+    expect(parseColorToRgba([1, 2, 3, 4])).toEqual([1, 2, 3, 4]);
+  });
+
+  it('resolves string accessors for flat objects and GeoJSON Feature properties', () => {
+    const elevAccessor = makeAccessor('elevation', 'elevation');
+    expect(elevAccessor({ elevation: 250 })).toBe(250);
+    expect(
+      elevAccessor({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [] },
+        properties: { elevation: 500 },
+      }),
+    ).toBe(500);
+
+    const coordAccessor = makeAccessor('coordinates', 'coordinates');
+    expect(
+      coordAccessor({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [-122.4, 37.8] },
+        properties: {},
+      }),
+    ).toEqual([-122.4, 37.8]);
+  });
+
+  it('creates native TileLayer basemaps and all major DeckGL layer types', () => {
+    const basemap = createBasemapTileLayer(
+      'basemap-osm',
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    );
+    expect(basemap.id).toBe('basemap-osm');
+
+    const scatter = createDeckLayer('ScatterplotLayer', {
+      id: 'pts',
+      data: [{ coordinates: [-122.4, 37.8], radius: 10 }],
+      getPosition: 'coordinates',
+      getRadius: 'radius',
+    });
+    expect(scatter?.id).toBe('pts');
+
+    const geojson = createDeckLayer('GeoJsonLayer', {
+      id: 'gj',
+      data: { type: 'FeatureCollection', features: [] },
+      extruded: true,
+      getElevation: 'elevation',
+    });
+    expect(geojson?.id).toBe('gj');
+
+    const icon = createDeckLayer('IconLayer', {
+      id: 'icons',
+      data: [{ coordinates: [-122.4, 37.8] }],
+    });
+    expect(icon?.id).toBe('icons');
+    expect((icon?.props as Record<string, unknown>).iconMapping).toHaveProperty('marker');
+
+    const pc = createDeckLayer('PointCloudLayer', {
+      id: 'pc',
+      data: [{ position: [0, 0, 1] }],
+      coordinateSystem: 'CARTESIAN',
+    });
+    expect((pc?.props as Record<string, unknown>).coordinateSystem).toBe(
+      COORDINATE_SYSTEM.CARTESIAN,
+    );
+
+    expect(createDeckLayer('NonExistentLayer', { id: 'bad' })).toBeNull();
+  });
+});
+
+describe('DeckGLUI helpers', () => {
+  it('computes metric and imperial scale bars', () => {
+    const metric = computeScaleBar(37.8, 10, 100, 'metric');
+    expect(metric.label).toMatch(/(m|km)$/);
+    expect(metric.widthPx).toBeGreaterThanOrEqual(24);
+    expect(metric.widthPx).toBeLessThanOrEqual(100);
+
+    const imperial = computeScaleBar(37.8, 10, 100, 'imperial');
+    expect(imperial.label).toMatch(/(ft|mi)$/);
+  });
+
+  it('escapes HTML in auto-generated and template tooltips', () => {
+    const info = {
+      picked: true,
+      x: 50,
+      y: 60,
+      layer: { id: '<b>bad</b>' },
+      object: {
+        properties: {
+          name: '<script>alert(1)</script>',
+          score: 42,
+        },
+      },
+    } as never;
+
+    const autoHtml = formatTooltipHtml(info, true);
+    expect(autoHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(autoHtml).not.toContain('<script>');
+    expect(autoHtml).toContain('&lt;b&gt;bad&lt;/b&gt;');
+
+    const tplHtml = formatTooltipHtml(info, 'Name: {name} ({score})');
+    expect(tplHtml).toBe('Name: &lt;script&gt;alert(1)&lt;/script&gt; (42)');
+  });
+});
+
+describe('DeckGLRenderer standalone integration', () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    deckInstances.length = 0;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+  });
+
+  it('initializes standalone Deck without MapLibre and mounts canvas host', async () => {
+    const model = createMockModel({ center: [-122.4, 37.8], zoom: 11, pitch: 45, bearing: -15 });
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    expect(deckInstances).toHaveLength(1);
+    const deck = deckInstances[0];
+    expect(deck.props.controller).toBe(true);
+    expect((deck.props.viewState as Record<string, unknown>).longitude).toBe(-122.4);
+    expect((deck.props.viewState as Record<string, unknown>).latitude).toBe(37.8);
+    expect((deck.props.viewState as Record<string, unknown>).zoom).toBe(11);
+    expect((deck.props.viewState as Record<string, unknown>).pitch).toBe(45);
+    expect((deck.props.viewState as Record<string, unknown>).bearing).toBe(-15);
+    expect(container.querySelector('.anymap-deckgl-canvas-host')).not.toBeNull();
+
+    renderer.destroy();
+    expect(deck.finalize).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders basemaps underneath data layers and supports visibility/opacity/removal', async () => {
+    const model = createMockModel();
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    sendCall(model, 1, 'addScatterplotLayer', [], {
+      id: 'scatter-1',
+      data: [{ coordinates: [-122.4, 37.8], radius: 50 }],
+    });
+    sendCall(model, 2, 'addBasemap', ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], {
+      name: 'OSM',
+      attribution: '© OpenStreetMap',
+    });
+
+    const deck = deckInstances[0];
+    const layers = deck.props.layers as Array<{ id: string; props: Record<string, unknown> }>;
+    // Basemap must be placed BEFORE data layers regardless of call order
+    expect(layers.map((l) => l.id)).toEqual(['basemap-OSM', 'scatter-1']);
+
+    // Visibility and opacity updates
+    sendCall(model, 3, 'setDeckLayerVisibility', ['scatter-1', false]);
+    const hiddenLayers = deck.props.layers as Array<{ id: string; props: Record<string, unknown> }>;
+    expect(hiddenLayers[1].props.visible).toBe(false);
+
+    sendCall(model, 4, 'setDeckLayerOpacity', ['scatter-1', 0.35]);
+    const fadedLayers = deck.props.layers as Array<{ id: string; props: Record<string, unknown> }>;
+    expect(fadedLayers[1].props.opacity).toBeCloseTo(0.35);
+
+    // Update layer props
+    sendCall(model, 5, 'updateDeckLayer', [], {
+      id: 'scatter-1',
+      radiusScale: 5,
+    });
+    const updatedLayers = deck.props.layers as Array<{ id: string; props: Record<string, unknown> }>;
+    expect(updatedLayers[1].props.radiusScale).toBe(5);
+
+    // Remove data layer
+    sendCall(model, 6, 'removeDeckLayer', ['scatter-1']);
+    expect(renderer.getLayerIds()).toEqual([]);
+    expect(renderer.getBasemapIds()).toEqual(['basemap-OSM']);
+
+    renderer.destroy();
+  });
+
+  it('supports layer control UI toggling visibility and opacity', async () => {
+    const model = createMockModel();
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    sendCall(model, 1, 'addLayerControl', [], { position: 'top-right', collapsed: false });
+    sendCall(model, 2, 'addBasemap', ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], {
+      name: 'OSM',
+      attribution: 'OSM',
+    });
+    sendCall(model, 3, 'addHexagonLayer', [], {
+      id: 'hex-1',
+      data: [{ coordinates: [-122.4, 37.8] }],
+    });
+
+    const item = container.querySelector('[data-layer-id="hex-1"]');
+    expect(item).not.toBeNull();
+
+    const checkbox = item!.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event('change'));
+
+    const deck = deckInstances[0];
+    const layers = deck.props.layers as Array<{ id: string; props: Record<string, unknown> }>;
+    const hex = layers.find((l) => l.id === 'hex-1');
+    expect(hex?.props.visible).toBe(false);
+
+    renderer.destroy();
+  });
+
+  it('handles camera methods, fitBounds, view switching, lighting, and markers', async () => {
+    const model = createMockModel();
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    sendCall(model, 1, 'flyTo', [-74.0, 40.7], { zoom: 12, pitch: 40, bearing: 25, duration: 500 });
+    expect(renderer.getViewState().longitude).toBeCloseTo(-74.0);
+    expect(renderer.getViewState().latitude).toBeCloseTo(40.7);
+    expect(renderer.getViewState().zoom).toBe(12);
+    expect(renderer.getViewState().pitch).toBe(40);
+    expect(renderer.getViewState().bearing).toBe(25);
+
+    sendCall(model, 2, 'fitBounds', [[-122.6, 37.6, -122.2, 38.0]], { padding: 40, duration: 0 });
+    expect(renderer.getViewState().longitude).toBeCloseTo(-122.4, 1);
+    expect(renderer.getViewState().latitude).toBeCloseTo(37.8, 1);
+
+    sendCall(model, 3, 'setView', ['globe']);
+    expect(renderer.getViewType()).toBe('globe');
+
+    sendCall(model, 4, 'setLighting', [], { enabled: false });
+    expect(deckInstances[0].props.effects).toEqual([]);
+
+    sendCall(model, 5, 'addMarker', [-122.4, 37.8], { id: 'm1', popup: 'San Francisco' });
+    const layers = deckInstances[0].props.layers as Array<{ id: string }>;
+    expect(layers.some((l) => l.id === '__anymap_deckgl_markers__')).toBe(true);
+
+    // Simulate clicking the marker to show popup and send click event
+    const onClick = deckInstances[0].props.onClick as (info: unknown) => void;
+    onClick({
+      picked: true,
+      x: 120,
+      y: 140,
+      coordinate: [-122.4, 37.8],
+      index: 0,
+      layer: { id: '__anymap_deckgl_markers__' },
+      object: { id: 'm1', popup: 'San Francisco' },
+    });
+    const popupEl = container.querySelector('.anymap-deckgl-popup') as HTMLDivElement;
+    expect(popupEl.style.display).toBe('block');
+    expect(popupEl.textContent).toContain('San Francisco');
+
+    const events = model.get('_js_events') as Array<{ type: string }>;
+    expect(events.some((e) => e.type === 'click')).toBe(true);
+
+    renderer.destroy();
+  });
+
+  it('handles generic addDeckGLLayer and static TripsLayer cleanly', async () => {
+    const model = createMockModel();
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    sendCall(model, 1, 'addDeckGLLayer', [], {
+      layerType: 'ArcLayer',
+      id: 'arcs-generic',
+      data: [{ source: [-122.4, 37.8], target: [-74.0, 40.7] }],
+    });
+    sendCall(model, 2, 'addTripsLayer', [], {
+      id: 'trips-static',
+      data: [{ waypoints: [[-122.4, 37.8], [-122.5, 37.7]], timestamps: [0, 100] }],
+      animate: false,
+      currentTime: 50,
+    });
+    sendCall(model, 3, 'setTripsTime', ['trips-static', 75]);
+
+    expect(renderer.getLayerIds()).toEqual(['arcs-generic', 'trips-static']);
+    const deck = deckInstances[0];
+    const layers = deck.props.layers as Array<{ id: string; props: Record<string, unknown> }>;
+    const trips = layers.find((l) => l.id === 'trips-static');
+    expect(trips?.props.currentTime).toBe(75);
+
+    renderer.destroy();
+  });
+});
