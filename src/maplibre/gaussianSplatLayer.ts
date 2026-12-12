@@ -35,15 +35,16 @@ export interface ParsedSplatData {
   scales: Float32Array;
   /** Normalized unit quaternions `(qw, qx, qy, qz)` per splat. */
   rotations: Float32Array;
-  /** Anisotropic screen-space ellipse descriptors `(cosTheta, sinTheta, aspectRatio)` per splat. */
+  /** Model-space XY anisotropic ellipse descriptors `(cosTheta, sinTheta, aspectRatio)` per splat. */
   ellipses: Float32Array;
 }
 
 const SH_C0 = 0.28209479177387814;
 
 /**
- * Derive a screen-aligned anisotropic ellipse `(cosTheta, sinTheta, aspectRatio)`
- * from a splat's 3D scale `(sx, sy, sz)` and unit quaternion `(qw, qx, qy, qz)`.
+ * Derive a model-space XY anisotropic ellipse `(cosTheta, sinTheta, aspectRatio)`
+ * from a splat's 3D scale `(sx, sy, sz)` and unit quaternion `(qw, qx, qy, qz)`
+ * by projecting `Sigma = R * diag(s^2) * R^T` onto the model XY plane.
  */
 export function computeAnisotropicEllipse(
   sx: number,
@@ -214,6 +215,9 @@ export function parsePlySplatBuffer(
 
   for (const rawLine of headerLines) {
     const line = rawLine.trim();
+    if (line.startsWith('format binary_big_endian')) {
+      throw new Error('Big-endian binary PLY files are not supported.');
+    }
     if (line.startsWith('format ascii')) isAscii = true;
     else if (line.startsWith('element ')) {
       const parts = line.split(/\s+/);
@@ -231,6 +235,11 @@ export function parsePlySplatBuffer(
 
   const propMap = new Map(props.map((p, idx) => [p.name, { ...p, idx }]));
   const count = Math.min(vertexCount, maxSplats);
+  if (!isAscii && count > 0 && buffer.byteLength < headerEndOffset + count * rowStride) {
+    throw new Error(
+      `Truncated binary PLY buffer: expected at least ${headerEndOffset + count * rowStride} bytes, got ${buffer.byteLength}`,
+    );
+  }
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 4);
   const sizes = new Float32Array(count);
@@ -253,9 +262,24 @@ export function parsePlySplatBuffer(
     }
     const off = rowStart + p.offset;
     switch (p.type) {
+      case 'char':
+      case 'int8':
+        return dv.getInt8(off);
       case 'uchar':
       case 'uint8':
         return dv.getUint8(off);
+      case 'short':
+      case 'int16':
+        return dv.getInt16(off, true);
+      case 'ushort':
+      case 'uint16':
+        return dv.getUint16(off, true);
+      case 'int':
+      case 'int32':
+        return dv.getInt32(off, true);
+      case 'uint':
+      case 'uint32':
+        return dv.getUint32(off, true);
       case 'double':
       case 'float64':
         return dv.getFloat64(off, true);
@@ -467,6 +491,8 @@ export async function createGaussianSplatLayer(
   let material: InstanceType<typeof THREE.ShaderMaterial> | null = null;
   let points: InstanceType<typeof THREE.Points> | null = null;
   let mapRef: maplibregl.Map | null = null;
+  let splatPositions: Float32Array | null = null;
+  let lastSortDir: [number, number, number] = [0, 0, 1];
   let disposed = false;
 
   const projMatrix = new THREE.Matrix4();
@@ -507,7 +533,9 @@ export async function createGaussianSplatLayer(
           geometry.setAttribute('aSize', new THREE.BufferAttribute(parsed.sizes, 1));
           geometry.setAttribute('aEllipse', new THREE.BufferAttribute(parsed.ellipses, 3));
 
-          const sortedIndices = sortSplatsBackToFront(parsed.positions, [0, 0, 1]);
+          splatPositions = parsed.positions;
+          lastSortDir = [0, 0, 1];
+          const sortedIndices = sortSplatsBackToFront(parsed.positions, lastSortDir);
           geometry.setIndex(new THREE.BufferAttribute(sortedIndices, 1));
 
           material = new THREE.ShaderMaterial({
@@ -565,6 +593,26 @@ export async function createGaussianSplatLayer(
       if (!renderer || !scene || !camera) return;
       projMatrix.fromArray(Array.from(args.defaultProjectionData.mainMatrix));
       camera.projectionMatrix.copy(projMatrix).multiply(modelMatrix);
+
+      if (geometry && splatPositions) {
+        // Extract approximate view-depth axis from the combined MVP Z row and
+        // re-sort splats back-to-front whenever camera orientation changes noticeably.
+        const m = camera.projectionMatrix.elements;
+        const dx = m[2];
+        const dy = m[6];
+        const dz = m[10];
+        const len = Math.hypot(dx, dy, dz) || 1;
+        const nx = dx / len;
+        const ny = dy / len;
+        const nz = dz / len;
+        const dot = nx * lastSortDir[0] + ny * lastSortDir[1] + nz * lastSortDir[2];
+        if (dot < 0.995) {
+          lastSortDir = [nx, ny, nz];
+          const reSorted = sortSplatsBackToFront(splatPositions, lastSortDir);
+          geometry.setIndex(new THREE.BufferAttribute(reSorted, 1));
+        }
+      }
+
       renderer.resetState();
       renderer.render(scene, camera);
     },

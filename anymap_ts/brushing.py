@@ -63,6 +63,12 @@ class BrushLink:
                                     continue
                                 if isinstance(new_val, list):
                                     setattr(peer, tname, list(new_val))
+                                    if (
+                                        tname == "viewport_bounds"
+                                        and len(new_val) == 4
+                                        and callable(getattr(peer, "fit_bounds", None))
+                                    ):
+                                        peer.fit_bounds(list(new_val), duration=0)
                                 elif isinstance(new_val, dict):
                                     setattr(peer, tname, dict(new_val))
                                 else:

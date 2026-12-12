@@ -76,6 +76,9 @@ export default defineConfig({
         'maplibre-pmtiles': resolve(__dirname, 'examples/maplibre/pmtiles_layer.html'),
         'maplibre-gaussian-splat-3d': resolve(__dirname, 'examples/maplibre/gaussian_splat_3d.html'),
         'maplibre-brushing-selection': resolve(__dirname, 'examples/maplibre/brushing_selection.html'),
+        'maplibre-workbench-streaming': resolve(__dirname, 'examples/maplibre/workbench_streaming.html'),
+        'maplibre-lazy-plugins': resolve(__dirname, 'examples/maplibre/lazy_plugins.html'),
+        'maplibre-geoarrow': resolve(__dirname, 'examples/maplibre/geoarrow_layer.html'),
         // Other map libraries
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),
         mapbox: resolve(__dirname, 'examples/mapbox/index.html'),

@@ -1,6 +1,36 @@
 import * as maplibregl from 'maplibre-gl';
 import { createIndoorControl } from '../../src/core/indoorControl';
 import { createSunControl } from '../../src/core/sunControl';
+import { createGaussianSplatLayer } from '../../src/maplibre/gaussianSplatLayer';
+
+/** Generate a compact synthetic 32-byte-per-splat .splat Blob URL for offline demo rendering. */
+function buildDemoSplatBlobUrl(count = 96): string {
+  const buf = new ArrayBuffer(count * 32);
+  const f32 = new Float32Array(buf);
+  const u8 = new Uint8Array(buf);
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 6;
+    const radius = 12 + (i % 8) * 3;
+    const height = 10 + (i / count) * 45;
+    const baseF = i * 8;
+    const baseB = i * 32;
+    f32[baseF] = Math.cos(angle) * radius;
+    f32[baseF + 1] = Math.sin(angle) * radius;
+    f32[baseF + 2] = height;
+    f32[baseF + 3] = 2.8;
+    f32[baseF + 4] = 1.2;
+    f32[baseF + 5] = 1.6;
+    u8[baseB + 24] = Math.round(56 + (i / count) * 180);
+    u8[baseB + 25] = Math.round(189 - (i / count) * 60);
+    u8[baseB + 26] = 248;
+    u8[baseB + 27] = 220;
+    u8[baseB + 28] = 255;
+    u8[baseB + 29] = 128;
+    u8[baseB + 30] = 128;
+    u8[baseB + 31] = 128;
+  }
+  return URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }));
+}
 
 const container = document.getElementById('map') as HTMLElement;
 
@@ -85,4 +115,19 @@ map.on('load', () => {
     },
   });
   container.appendChild(sun.element);
+
+  const splatUrl = buildDemoSplatBlobUrl(96);
+  void createGaussianSplatLayer({
+    id: 'demo-gaussian-splat',
+    url: splatUrl,
+    lng: -122.406,
+    lat: 37.7885,
+    altitude: 0,
+    scale: 1.0,
+    pointSize: 16,
+    opacity: 0.9,
+    format: 'splat',
+  }).then((layer) => {
+    map.addLayer(layer);
+  });
 });

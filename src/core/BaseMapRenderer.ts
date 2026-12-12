@@ -3,6 +3,7 @@
  * Handles anywidget model communication and state management.
  */
 
+import type { FeatureCollection } from 'geojson';
 import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
 import { createIndoorControl, type IndoorControlHandle } from './indoorControl';
 import { createSunControl, type SunControlHandle } from './sunControl';
@@ -12,6 +13,22 @@ import {
   type SelectionControlHandle,
   type SelectionMode,
 } from './selectionControl';
+import {
+  createAttributeTableControl,
+  createSqlConsoleControl,
+  normalizeTableRows,
+  type AttributeTableRow,
+  type WorkbenchControlHandle,
+} from './workbenchControl';
+import {
+  createZarrScrubberControl,
+  type ZarrDimensionAxis,
+  type ZarrScrubberHandle,
+} from './zarrScrubberControl';
+import {
+  createStacSearchControl,
+  type StacSearchControlHandle,
+} from './stacSearchControl';
 
 /**
  * Method handler function type.
@@ -53,8 +70,13 @@ export abstract class BaseMapRenderer<TMap> {
   private timelineEl: HTMLDivElement | null = null;
   private timelineTimer: ReturnType<typeof setInterval> | null = null;
   protected indoorControlHandle: IndoorControlHandle | null = null;
+  protected indoorTargetLayers: string[] = [];
   protected sunControlHandle: SunControlHandle | null = null;
   protected selectionControlHandle: SelectionControlHandle | null = null;
+  protected attributeTableHandle: WorkbenchControlHandle | null = null;
+  protected sqlConsoleHandle: WorkbenchControlHandle | null = null;
+  protected zarrScrubberHandle: ZarrScrubberHandle | null = null;
+  protected stacSearchHandle: StacSearchControlHandle | null = null;
   protected pendingRpcsByPosition: Map<number, Array<() => void>> = new Map();
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
@@ -89,6 +111,14 @@ export abstract class BaseMapRenderer<TMap> {
     this.registerMethod('setSunPosition', this.handleSetSunPosition.bind(this));
     this.registerMethod('addSelectionControl', this.handleAddSelectionControl.bind(this));
     this.registerMethod('removeSelectionControl', this.handleRemoveSelectionControl.bind(this));
+    this.registerMethod('addAttributeTable', this.handleAddAttributeTable.bind(this));
+    this.registerMethod('removeAttributeTable', this.handleRemoveAttributeTable.bind(this));
+    this.registerMethod('addSqlConsole', this.handleAddSqlConsole.bind(this));
+    this.registerMethod('removeSqlConsole', this.handleRemoveSqlConsole.bind(this));
+    this.registerMethod('addZarrScrubber', this.handleAddZarrScrubber.bind(this));
+    this.registerMethod('removeZarrScrubber', this.handleRemoveZarrScrubber.bind(this));
+    this.registerMethod('addStacSearch', this.handleAddStacSearch.bind(this));
+    this.registerMethod('removeStacSearch', this.handleRemoveStacSearch.bind(this));
     this.registerMethod('setSelectedFeatures', (_args, kwargs) => {
       // Selection state is synchronized via the selected_features trait;
       // emit a local event without writing back into the model on replay.
@@ -470,6 +500,9 @@ export abstract class BaseMapRenderer<TMap> {
     _floorProperty: string,
   ): void {}
 
+  /** Optional subclass hook: restore layer filters when indoor control is removed. */
+  protected onIndoorFloorReset(_targetLayers: string[]): void {}
+
   /** Optional subclass hook: update 3D lighting from solar azimuth & altitude. */
   protected onSunPositionChange(_azimuth: number, _altitude: number): void {}
 
@@ -489,6 +522,7 @@ export abstract class BaseMapRenderer<TMap> {
       ? (kwargs.targetLayers as string[])
       : [];
     const floorProperty = String(kwargs.floorProperty || 'level');
+    this.indoorTargetLayers = [...targetLayers];
     this.indoorControlHandle = createIndoorControl({
       floors,
       activeFloor: kwargs.activeFloor as string | number | undefined,
@@ -504,6 +538,10 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   protected handleRemoveIndoorControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.indoorTargetLayers.length > 0) {
+      this.onIndoorFloorReset(this.indoorTargetLayers);
+      this.indoorTargetLayers = [];
+    }
     this.indoorControlHandle?.destroy();
     this.indoorControlHandle = null;
   }
@@ -563,6 +601,140 @@ export abstract class BaseMapRenderer<TMap> {
     this.selectionControlHandle = null;
   }
 
+  /** Optional subclass hook: zoom map to a clicked Attribute Table row. */
+  protected onWorkbenchZoomTo(_row: AttributeTableRow): void {
+    // Subclasses may flyTo / fitBounds on row click.
+  }
+
+  /** Optional subclass hook: execute a DuckDB spatial SQL query from SQL Console. */
+  protected async executeWorkbenchSql(_sql: string): Promise<FeatureCollection> {
+    throw new Error('Browser DuckDB SQL execution is currently implemented only for the MapLibre backend.');
+  }
+
+  /** Optional subclass hook: add a GeoJSON FeatureCollection returned by SQL or STAC. */
+  protected onWorkbenchResultLayer(_layerId: string, _fc: FeatureCollection): void {
+    // Subclasses may render the returned FeatureCollection on the map.
+  }
+
+  /** Optional subclass hook: update Zarr selector when scrubber slider moves. */
+  protected onZarrScrubberChange(
+    _layerId: string,
+    _selector: Record<string, string | number>,
+  ): void {
+    // Subclasses may update Zarr layer selector.
+  }
+
+  /** Optional subclass hook: return current viewport bbox [w, s, e, n] for STAC search. */
+  protected getWorkbenchViewportBbox(): [number, number, number, number] | null {
+    const b = this.model.get('current_bounds');
+    if (Array.isArray(b) && b.length === 4) {
+      return [Number(b[0]), Number(b[1]), Number(b[2]), Number(b[3])];
+    }
+    return null;
+  }
+
+  protected handleAddAttributeTable(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveAttributeTable([], {});
+    const rows = normalizeTableRows(kwargs.data);
+    this.attributeTableHandle = createAttributeTableControl({
+      title: (kwargs.title as string) || (kwargs.name as string) || 'Attribute Table',
+      rows,
+      columns: Array.isArray(kwargs.columns) ? (kwargs.columns as string[]) : undefined,
+      collapsed: Boolean(kwargs.collapsed),
+      maxVisibleRows: typeof kwargs.maxVisibleRows === 'number' ? kwargs.maxVisibleRows : 200,
+      onRowClick: (row) => {
+        this.onWorkbenchZoomTo(row);
+        this.setSelectedFeatures([{ id: row._index, properties: row.values }]);
+        this.sendEvent('attribute_row_click', { index: row._index, properties: row.values });
+      },
+    });
+    this.mapContainer.appendChild(this.attributeTableHandle.element);
+  }
+
+  protected handleRemoveAttributeTable(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.attributeTableHandle?.destroy();
+    this.attributeTableHandle = null;
+  }
+
+  protected handleAddSqlConsole(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveSqlConsole([], {});
+    const targetId = (kwargs.layerId as string) || 'sql-console-result';
+    this.sqlConsoleHandle = createSqlConsoleControl({
+      title: (kwargs.title as string) || 'DuckDB Spatial SQL',
+      defaultSql: kwargs.defaultSql as string | undefined,
+      presets: Array.isArray(kwargs.presets)
+        ? (kwargs.presets as Array<{ label: string; sql: string }>)
+        : undefined,
+      collapsed: Boolean(kwargs.collapsed),
+      onExecute: (sql) => this.executeWorkbenchSql(sql),
+      onResultLayer: (fc, sql) => {
+        this.onWorkbenchResultLayer(targetId, fc);
+        this.sendEvent('sql_result', { layerId: targetId, sql, count: fc.features.length });
+      },
+    });
+    this.mapContainer.appendChild(this.sqlConsoleHandle.element);
+  }
+
+  protected handleRemoveSqlConsole(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.sqlConsoleHandle?.destroy();
+    this.sqlConsoleHandle = null;
+  }
+
+  protected handleAddZarrScrubber(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveZarrScrubber([], {});
+    const layerId = String(kwargs.layerId || 'zarr-layer');
+    const dimensions = Array.isArray(kwargs.dimensions)
+      ? (kwargs.dimensions as ZarrDimensionAxis[])
+      : [];
+    if (dimensions.length === 0) return;
+    this.zarrScrubberHandle = createZarrScrubberControl({
+      layerId,
+      dimensions,
+      title: kwargs.title as string | undefined,
+      position: kwargs.position as 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | undefined,
+      onSelectorChange: (selector) => {
+        this.onZarrScrubberChange(layerId, selector);
+        this.sendEvent('zarr_selector_change', { layerId, selector });
+      },
+    });
+    this.mapContainer.appendChild(this.zarrScrubberHandle.element);
+  }
+
+  protected handleRemoveZarrScrubber(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.zarrScrubberHandle?.destroy();
+    this.zarrScrubberHandle = null;
+  }
+
+  protected handleAddStacSearch(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveStacSearch([], {});
+    const targetId = (kwargs.layerId as string) || 'stac-search-results';
+    this.stacSearchHandle = createStacSearchControl({
+      catalogUrl: kwargs.catalogUrl as string | undefined,
+      collections: Array.isArray(kwargs.collections) ? (kwargs.collections as string[]) : undefined,
+      datetime: kwargs.datetime as string | undefined,
+      limit: typeof kwargs.limit === 'number' ? kwargs.limit : 15,
+      position: kwargs.position as 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | undefined,
+      getCurrentBbox: () => this.getWorkbenchViewportBbox(),
+      onResults: (fc) => {
+        this.onWorkbenchResultLayer(targetId, fc);
+        this.sendEvent('stac_results', { layerId: targetId, count: fc.features.length });
+      },
+      onItemSelect: (feat) => {
+        this.sendEvent('stac_item_select', { id: feat.id, properties: feat.properties });
+      },
+    });
+    this.mapContainer.appendChild(this.stacSearchHandle.element);
+  }
+
+  protected handleRemoveStacSearch(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.stacSearchHandle?.destroy();
+    this.stacSearchHandle = null;
+  }
+
   /**
    * Remove model trait listeners and close the async call queue so queued,
    * unstarted calls do not run after destruction.
@@ -572,6 +744,10 @@ export abstract class BaseMapRenderer<TMap> {
     this.handleRemoveIndoorControl([], {});
     this.handleRemoveSunControl([], {});
     this.handleRemoveSelectionControl([], {});
+    this.handleRemoveAttributeTable([], {});
+    this.handleRemoveSqlConsole([], {});
+    this.handleRemoveZarrScrubber([], {});
+    this.handleRemoveStacSearch([], {});
     this.callQueueClosed = true;
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];

@@ -6,8 +6,6 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
-import numpy as np
-
 
 def solar_position(
     lat: float,
@@ -131,6 +129,8 @@ def estimate_cut_fill_volume(
     cell_size: float = 1.0,
 ) -> dict[str, float]:
     """Estimate cut, fill, and net earthwork volumes (m^3) relative to a reference plane."""
+    import numpy as np
+
     arr = np.asarray(elevations, dtype=np.float64)
     valid = arr[np.isfinite(arr)]
     cell_area = float(cell_size) ** 2

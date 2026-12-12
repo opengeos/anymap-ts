@@ -131,6 +131,7 @@ export function createSelectionControl(options: SelectionControlOptions): Select
   const onPointerDown = (e: PointerEvent): void => {
     if (mode === 'none') return;
     e.preventDefault();
+    overlay.setPointerCapture?.(e.pointerId);
     drawing = true;
     startPt = getRelPt(e);
     lassoPts = [startPt];
@@ -150,14 +151,35 @@ export function createSelectionControl(options: SelectionControlOptions): Select
         [x0, y1],
       ]);
     } else {
-      lassoPts.push(cur);
-      renderShape(lassoPts);
+      const last = lassoPts[lassoPts.length - 1];
+      if (!last || (Math.hypot(cur[0] - last[0], cur[1] - last[1]) >= 3 && lassoPts.length < 5000)) {
+        lassoPts.push(cur);
+        renderShape(lassoPts);
+      }
+    }
+  };
+
+  const onPointerCancel = (e: PointerEvent): void => {
+    if (!drawing) return;
+    drawing = false;
+    startPt = null;
+    lassoPts = [];
+    shapeEl.setAttribute('points', '');
+    try {
+      overlay.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer was not captured
     }
   };
 
   const onPointerUp = (e: PointerEvent): void => {
     if (!drawing || !startPt || mode === 'none') return;
     drawing = false;
+    try {
+      overlay.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer was not captured
+    }
     const endPt = getRelPt(e);
     let polygon: Array<[number, number]>;
     if (mode === 'box') {
@@ -188,6 +210,7 @@ export function createSelectionControl(options: SelectionControlOptions): Select
   overlay.addEventListener('pointerdown', onPointerDown);
   overlay.addEventListener('pointermove', onPointerMove);
   overlay.addEventListener('pointerup', onPointerUp);
+  overlay.addEventListener('pointercancel', onPointerCancel);
 
   boxBtn.addEventListener('click', () => {
     mode = mode === 'box' ? 'none' : 'box';
@@ -217,6 +240,7 @@ export function createSelectionControl(options: SelectionControlOptions): Select
       overlay.removeEventListener('pointerdown', onPointerDown);
       overlay.removeEventListener('pointermove', onPointerMove);
       overlay.removeEventListener('pointerup', onPointerUp);
+      overlay.removeEventListener('pointercancel', onPointerCancel);
       overlay.remove();
       toolbar.remove();
     },
