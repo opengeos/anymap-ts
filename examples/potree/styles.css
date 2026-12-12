@@ -67,6 +67,8 @@ body {
   position: absolute;
   bottom: 20px;
   left: 20px;
+  max-height: calc(100% - 40px);
+  overflow-y: auto;
   background: rgba(15, 20, 32, 0.85);
   backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);

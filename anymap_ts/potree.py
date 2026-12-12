@@ -13,6 +13,7 @@ import mimetypes
 import re
 import secrets
 import threading
+import warnings
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,8 +29,57 @@ from .base import MapWidget
 STATIC_DIR = Path(__file__).parent / "static"
 
 _REMOTE_URL_RE = re.compile(r"^(?:https?://|blob:|data:|//)", re.IGNORECASE)
+_LOCAL_SERVER_URL_RE = re.compile(r"^http://127\.0\.0\.1:\d+/pc/")
 _BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
 _STREAM_CHUNK_SIZE = 64 * 1024
+_ALLOWED_POTREE_EXTENSIONS = frozenset({".js", ".json", ".bin", ".hrc", ".las", ".laz"})
+_VALID_POINT_SIZE_TYPES = frozenset({"fixed", "attenuated", "adaptive"})
+_VALID_POINT_SHAPES = frozenset({"square", "circle", "paraboloid"})
+_VALID_COLOR_TYPES = frozenset(
+    {
+        "rgb",
+        "rgba",
+        "color",
+        "depth",
+        "height",
+        "elevation",
+        "intensity",
+        "intensity_gradient",
+        "lod",
+        "level_of_detail",
+        "point_index",
+        "classification",
+        "return_number",
+        "source",
+        "normal",
+        "normals",
+        "phong",
+        "rgb_height",
+        "composite",
+    }
+)
+_VALID_GRADIENTS = frozenset(
+    {
+        "spectral",
+        "viridis",
+        "plasma",
+        "inferno",
+        "rainbow",
+        "grayscale",
+        "yellow_green",
+    }
+)
+_VALID_CLIP_MODES = frozenset(
+    {"disabled", "clip_outside", "clip_inside", "highlight_inside"}
+)
+_VALID_CLIP_BOX_MODES = frozenset({"include", "exclude"})
+
+
+def _validate_choice(value: str, allowed: frozenset[str], param: str) -> str:
+    if value not in allowed:
+        opts = ", ".join(sorted(allowed))
+        raise ValueError(f"Invalid {param} {value!r}; expected one of: {opts}")
+    return value
 
 
 class _LocalPotreeServer:
@@ -101,6 +151,8 @@ class _LocalPotreeServer:
                     except OSError:
                         return None
                     if not candidate.is_file():
+                        return None
+                    if candidate.suffix.lower() not in _ALLOWED_POTREE_EXTENSIONS:
                         return None
                     try:
                         candidate.relative_to(root)
@@ -734,6 +786,7 @@ class PotreeViewer(MapWidget):
             size_type: ``'fixed'``, ``'attenuated'``, or ``'adaptive'``.
             name: Optional point cloud name (None applies to all).
         """
+        _validate_choice(size_type, _VALID_POINT_SIZE_TYPES, "size_type")
         self._update_stored_material({"pointSizeType": size_type}, name=name)
         kwargs: Dict[str, Any] = {"sizeType": size_type}
         if name is not None:
@@ -747,6 +800,7 @@ class PotreeViewer(MapWidget):
             shape: ``'square'``, ``'circle'``, or ``'paraboloid'``.
             name: Optional point cloud name (None applies to all).
         """
+        _validate_choice(shape, _VALID_POINT_SHAPES, "shape")
         self._update_stored_material({"shape": shape}, name=name)
         kwargs: Dict[str, Any] = {"shape": shape}
         if name is not None:
@@ -763,6 +817,7 @@ class PotreeViewer(MapWidget):
                 ``'source'``, ``'composite'``.
             name: Optional point cloud name (None applies to all).
         """
+        _validate_choice(color_type.lower(), _VALID_COLOR_TYPES, "color_type")
         self._update_stored_material({"pointColorType": color_type}, name=name)
         kwargs: Dict[str, Any] = {"colorType": color_type}
         if name is not None:
@@ -792,6 +847,7 @@ class PotreeViewer(MapWidget):
                 ``'inferno'``, ``'rainbow'``, ``'grayscale'``, ``'yellow_green'``.
             name: Optional point cloud name (None applies to all).
         """
+        _validate_choice(gradient, _VALID_GRADIENTS, "gradient")
         self._update_stored_material({"gradient": gradient}, name=name)
         kwargs: Dict[str, Any] = {"gradient": gradient}
         if name is not None:
@@ -990,6 +1046,7 @@ class PotreeViewer(MapWidget):
             "size": [float(size[0]), float(size[1]), float(size[2])],
         }
         if mode is not None:
+            _validate_choice(mode, _VALID_CLIP_BOX_MODES, "mode")
             entry["mode"] = mode
 
         existing = [b for b in self.clip_boxes if b.get("id") != cid]
@@ -1006,6 +1063,7 @@ class PotreeViewer(MapWidget):
             mode: One of ``'disabled'``, ``'clip_outside'``, ``'clip_inside'``,
                 or ``'highlight_inside'``.
         """
+        _validate_choice(mode, _VALID_CLIP_MODES, "clip_mode")
         self.clip_mode = mode
         self.call_js_method("setClipMode", mode=mode)
 
@@ -1020,7 +1078,27 @@ class PotreeViewer(MapWidget):
     # -------------------------------------------------------------------------
 
     def _generate_html_template(self) -> str:
-        """Generate standalone HTML for Potree viewer using the built bundle."""
+        """Generate standalone HTML for Potree viewer using the built bundle.
+
+        Note:
+            Point clouds loaded from local filesystem paths reference an
+            ephemeral localhost server that only runs while the Python process
+            is alive. A ``UserWarning`` is emitted when exporting such clouds.
+        """
+        local_clouds = [
+            name
+            for name, cfg in self.point_clouds.items()
+            if _LOCAL_SERVER_URL_RE.match(str(cfg.get("url", "")))
+        ]
+        if local_clouds:
+            warnings.warn(
+                "Exported HTML references ephemeral localhost URLs for local "
+                f"point cloud(s) {local_clouds}; they will stop loading once "
+                "this Python process exits. Host the Potree files on an HTTP "
+                "server for permanent standalone HTML exports.",
+                UserWarning,
+                stacklevel=3,
+            )
         state = {
             "point_budget": self.point_budget,
             "point_size": self.point_size,

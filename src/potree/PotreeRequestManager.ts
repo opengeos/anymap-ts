@@ -90,6 +90,7 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
   private readonly search: string;
   private readonly abortController = new AbortController();
   private readonly fullFileCache = new Map<string, Promise<ArrayBuffer>>();
+  private totalCachedBytes = 0;
   private readonly rangeSupportKnown = new Set<string>();
   private readonly rangeProbes = new Map<string, Promise<void>>();
   private readonly failureCounts = new Map<string, number>();
@@ -105,6 +106,36 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
     this.baseUrl = baseUrl;
     this.search = search;
     this.onErrorCallback = onError;
+    // Bind methods so detached callbacks passed into potree-core keep `this`.
+    this.getUrl = this.getUrl.bind(this);
+    this.fetch = this.fetch.bind(this);
+  }
+
+  /**
+   * Silent existence check for entry-file detection (does not report UI errors
+   * or poison permanentFailures, while still honoring manager abort).
+   */
+  async probeExists(relativeUrl: string): Promise<boolean> {
+    const target = await this.getUrl(relativeUrl);
+    for (const method of ['HEAD', 'GET'] as const) {
+      try {
+        const res = await globalThis.fetch(target, {
+          method,
+          signal: this.abortController.signal,
+        });
+        if (method === 'GET') {
+          void res.body?.cancel?.().catch(() => {});
+        }
+        if (res.ok) return true;
+        if (method === 'HEAD' && res.status !== 405 && res.status !== 501) {
+          return false;
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
+        if (method === 'GET') return false;
+      }
+    }
+    return false;
   }
 
   async getUrl(relativeUrl: string): Promise<string> {
@@ -171,6 +202,16 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
       }
     }
 
+    const callerSignal = init?.signal ?? (isReq ? input.signal : undefined);
+    let combinedSignal: AbortSignal = this.abortController.signal;
+    if (callerSignal) {
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+        combinedSignal = AbortSignal.any([this.abortController.signal, callerSignal]);
+      } else if (callerSignal.aborted) {
+        throw new DOMException('Request aborted', 'AbortError');
+      }
+    }
+
     const cleanInit: RequestInit = {
       ...(isReq
         ? {
@@ -185,7 +226,7 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
       ...init,
       method,
       headers,
-      signal: this.abortController.signal,
+      signal: combinedSignal,
     };
 
     try {
@@ -217,17 +258,21 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
         throw new Error(msg);
       }
 
-      // Server honored Range (HTTP 206): allow concurrent range fetches without waiting.
+      // Server honored Range (HTTP 206): reset transient failure count and allow parallel fetches.
       if (byteRange && response.status === 206) {
+        this.failureCounts.delete(cacheKey);
         this.rangeSupportKnown.add(urlStr);
         return response;
       }
 
-      // Server returned HTTP 200 to a Range request: cache the full file (up to size cap)
+      // Server returned HTTP 200 to a Range request: cache the full file (up to cumulative size cap)
       // and slice the requested byte range.
       if (byteRange && response.status === 200) {
         const declaredLen = Number(response.headers.get('content-length') ?? '0');
-        if (Number.isFinite(declaredLen) && declaredLen > MAX_FULL_CACHE_BYTES) {
+        if (
+          Number.isFinite(declaredLen) &&
+          this.totalCachedBytes + declaredLen > MAX_FULL_CACHE_BYTES
+        ) {
           const msg = `Server ignored HTTP Range for ${urlStr} (${declaredLen} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`;
           this.recordFailure(cacheKey, urlStr, true, true, msg);
           throw new Error(msg);
@@ -235,12 +280,13 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
 
         if (!this.fullFileCache.has(urlStr)) {
           const fullPromise = response.arrayBuffer().then((buf) => {
-            if (buf.byteLength > MAX_FULL_CACHE_BYTES) {
+            if (this.totalCachedBytes + buf.byteLength > MAX_FULL_CACHE_BYTES) {
               this.fullFileCache.delete(urlStr);
               throw new Error(
                 `Server ignored HTTP Range for ${urlStr} (${buf.byteLength} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`
               );
             }
+            this.totalCachedBytes += buf.byteLength;
             return buf;
           });
           fullPromise.catch(() => {
@@ -260,9 +306,11 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
           probeRef.resolve = null;
         }
 
+        this.failureCounts.delete(cacheKey);
         return this.serveFromFullCache(urlStr, byteRange, cacheKey);
       }
 
+      this.failureCounts.delete(cacheKey);
       return response;
     } finally {
       if (probeRef.resolve) {
@@ -337,6 +385,7 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
   dispose(): void {
     this.abortController.abort();
     this.fullFileCache.clear();
+    this.totalCachedBytes = 0;
     this.rangeSupportKnown.clear();
     this.rangeProbes.clear();
     this.failureCounts.clear();

@@ -396,13 +396,14 @@ class TestLocalPointCloudServer:
             v.load_local_point_cloud(empty_dir)
 
     def test_local_server_blocks_path_traversal_and_outside_symlinks(self, tmp_path):
-        secret = tmp_path / "secret.txt"
-        secret.write_text("top-secret", encoding="utf-8")
+        secret = tmp_path / "secret.json"
+        secret.write_text('{"secret": true}', encoding="utf-8")
 
         scan_dir = tmp_path / "public_scan"
         scan_dir.mkdir()
         (scan_dir / "cloud.js").write_text('{"version": "1.7"}', encoding="utf-8")
-        escape_link = scan_dir / "escape.txt"
+        (scan_dir / "notes.txt").write_text("disallowed extension", encoding="utf-8")
+        escape_link = scan_dir / "escape.json"
         escape_link.symlink_to(secret)
 
         v = PotreeViewer()
@@ -411,10 +412,29 @@ class TestLocalPointCloudServer:
         base_url = served_url.rsplit("/", 1)[0]
 
         for bad_path in (
-            f"{base_url}/../secret.txt",
-            f"{base_url}/%2e%2e/secret.txt",
-            f"{base_url}/escape.txt",
+            f"{base_url}/../secret.json",
+            f"{base_url}/%2e%2e/secret.json",
+            f"{base_url}/escape.json",
+            f"{base_url}/notes.txt",
         ):
             with pytest.raises(HTTPError) as exc_info:
                 urlopen(bad_path)
             assert exc_info.value.code == 404
+
+        with pytest.warns(UserWarning, match="ephemeral localhost"):
+            v.to_html()
+
+    def test_invalid_enum_values_raise_value_error(self):
+        v = PotreeViewer()
+        with pytest.raises(ValueError, match="clip"):
+            v.set_clip_mode("invalid_mode")
+        with pytest.raises(ValueError, match="color_type"):
+            v.set_point_color_type("invalid_color")
+        with pytest.raises(ValueError, match="gradient"):
+            v.set_gradient("invalid_gradient")
+        with pytest.raises(ValueError, match="shape"):
+            v.set_point_shape("triangle")
+        with pytest.raises(ValueError, match="size_type"):
+            v.set_point_size_type("huge")
+        with pytest.raises(ValueError, match="mode"):
+            v.add_clip_box((0, 0, 0), (1, 1, 1), mode="both")

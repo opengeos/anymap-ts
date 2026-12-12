@@ -210,6 +210,9 @@ export class PotreeViewerWidget {
   private currentColorType: PointColorTypeName = 'rgb';
   private currentSolidColor = '#38bdf8';
   private currentGradient: GradientName = 'spectral';
+  private hasGlobalColorTypeOverride = false;
+  private hasGlobalSolidColorOverride = false;
+  private hasGlobalGradientOverride = false;
   private currentEdlEnabled = true;
   private currentEdlRadius = 1.4;
   private currentEdlStrength = 0.4;
@@ -857,6 +860,9 @@ export class PotreeViewerWidget {
           size: this.currentPointSize,
           pointSizeType: this.currentPointSizeType,
           shape: this.currentShape,
+          ...(this.hasGlobalColorTypeOverride ? { pointColorType: this.currentColorType } : {}),
+          ...(this.hasGlobalSolidColorOverride ? { color: this.currentSolidColor } : {}),
+          ...(this.hasGlobalGradientOverride ? { gradient: this.currentGradient } : {}),
           ...source.material,
         };
         this.applyPointCloudConfig(pco, effectiveMaterial, source.visible);
@@ -867,6 +873,7 @@ export class PotreeViewerWidget {
         this.scene.add(pco);
         this.pointClouds.set(name, pco);
         this.pointCloudList = Array.from(this.pointClouds.values());
+        this.ui?.clearError();
 
         // Frame camera smartly unless caller opted out or set an explicit camera
         if (source.fitToScreen && !this.hasUserCameraOverride) {
@@ -919,23 +926,8 @@ export class PotreeViewerWidget {
 
   private async detectEntryFile(requestManager: PotreeRequestManager): Promise<string> {
     for (const candidate of ['metadata.json', 'cloud.js']) {
-      try {
-        const target = await requestManager.getUrl(candidate);
-        const res = await requestManager.fetch(target, { method: 'HEAD' });
-        if (res.ok) return candidate;
-      } catch (err) {
-        if ((err as Error)?.name === 'AbortError') throw err;
-        // Retry with GET in case host rejects HEAD (HTTP 405 / 501)
-        try {
-          const target = await requestManager.getUrl(candidate);
-          const getRes = await requestManager.fetch(target, { method: 'GET' });
-          if (getRes.ok) {
-            void getRes.body?.cancel?.().catch(() => {});
-            return candidate;
-          }
-        } catch (getErr) {
-          if ((getErr as Error)?.name === 'AbortError') throw getErr;
-        }
+      if (await requestManager.probeExists(candidate)) {
+        return candidate;
       }
     }
     return 'cloud.js';
@@ -1437,7 +1429,10 @@ export class PotreeViewerWidget {
     const key = colorType.toLowerCase();
     if (!Object.prototype.hasOwnProperty.call(POINT_COLOR_TYPE_MAP, key)) return;
     const mapped = POINT_COLOR_TYPE_MAP[key];
-    if (!name) this.currentColorType = colorType;
+    if (!name) {
+      this.currentColorType = colorType;
+      this.hasGlobalColorTypeOverride = true;
+    }
     this.updatePendingSources(name, { pointColorType: colorType });
     this.forEachTargetCloud(name, (pco) => {
       pco.material.pointColorType = mapped;
@@ -1457,6 +1452,8 @@ export class PotreeViewerWidget {
     if (!name) {
       this.currentSolidColor = hex;
       this.currentColorType = 'color';
+      this.hasGlobalSolidColorOverride = true;
+      this.hasGlobalColorTypeOverride = true;
     }
     this.updatePendingSources(name, { color: hex, pointColorType: 'color' });
     this.forEachTargetCloud(name, (pco) => {
@@ -1469,7 +1466,10 @@ export class PotreeViewerWidget {
   setGradient(gradient: GradientName, name?: string): void {
     if (!Object.prototype.hasOwnProperty.call(GRADIENT_MAP, gradient)) return;
     const mapped = GRADIENT_MAP[gradient];
-    if (!name) this.currentGradient = gradient;
+    if (!name) {
+      this.currentGradient = gradient;
+      this.hasGlobalGradientOverride = true;
+    }
     this.updatePendingSources(name, { gradient });
     this.forEachTargetCloud(name, (pco) => {
       pco.material.gradient = mapped;

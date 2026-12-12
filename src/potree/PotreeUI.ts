@@ -578,6 +578,7 @@ export class PotreeUI {
       ['normal', 'Normal'],
       ['phong', 'Phong'],
       ['lod', 'Level of Detail'],
+      ['point_index', 'Point Index'],
       ['depth', 'Depth'],
       ['color', 'Solid Color'],
       ['return_number', 'Return Number'],
@@ -877,7 +878,9 @@ export class PotreeUI {
       this.shapeSelect.value = s.shape;
     }
     if (this.colorTypeSelect) {
-      const normalized = s.pointColorType === 'height' ? 'elevation' : s.pointColorType;
+      let normalized: PointColorTypeName = s.pointColorType;
+      if (normalized === 'height') normalized = 'elevation';
+      else if (normalized === 'level_of_detail') normalized = 'lod';
       this.colorTypeSelect.value = normalized;
       this.updateColorSubfields(normalized);
     }
