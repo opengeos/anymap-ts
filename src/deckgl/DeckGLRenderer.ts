@@ -28,7 +28,8 @@ import { TripsLayer } from '@deck.gl/geo-layers';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import type { COGSource } from '../core/cogLayer';
-import { unpackGeoArrowPoints, toDeckBinaryScatterData } from '../core/geoarrow';
+import { unpackGeoArrow } from '../core/geoarrow';
+import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
@@ -1760,7 +1761,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   // =========================================================================
 
   /**
-   * Render zero-copy binary GeoArrow point buffers via Deck.gl ScatterplotLayer.
+   * Render zero-copy binary GeoArrow buffers (Points, LineStrings, or Polygons)
+   * directly on the GPU via Deck.gl ScatterplotLayer, PathLayer, or SolidPolygonLayer.
    */
   private handleAddGeoArrowLayer(
     _args: unknown[],
@@ -1768,34 +1770,34 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     buffers?: DataView[],
   ): void {
     const id = (kwargs.id as string) || `geoarrow-${Date.now()}`;
-    const payload = unpackGeoArrowPoints(kwargs, buffers);
-    const binaryData = toDeckBinaryScatterData(payload);
+    const payload = unpackGeoArrow(kwargs, buffers);
     const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9;
     const visible = kwargs.visible !== false;
-    const radiusScale = typeof kwargs.radiusScale === 'number' ? kwargs.radiusScale : 1;
-    const radiusMinPixels =
-      typeof kwargs.radiusMinPixels === 'number' ? kwargs.radiusMinPixels : 2;
-    const radiusMaxPixels =
-      typeof kwargs.radiusMaxPixels === 'number' ? kwargs.radiusMaxPixels : 100;
-    const radiusUnits = (kwargs.radiusUnits as 'meters' | 'pixels' | 'common') || 'pixels';
 
-    const layer = new ScatterplotLayer({
-      id,
-      data: binaryData as unknown as unknown[],
-      opacity,
-      visible,
-      pickable: kwargs.pickable !== false,
-      stroked: Boolean(kwargs.stroked),
-      filled: true,
-      radiusScale,
-      radiusMinPixels,
-      radiusMaxPixels,
-      radiusUnits,
+    const layer = createGeoArrowDeckLayer(id, payload, kwargs, {
+      onHover: (feature) => {
+        if (typeof this.setHoveredFeature === 'function' && this.model) {
+          this.setHoveredFeature(feature);
+        }
+      },
+      onClick: (feature) => {
+        if (typeof this.setSelectedFeatures === 'function' && this.model) {
+          this.setSelectedFeatures([feature]);
+        }
+        this.sendEvent('click', feature);
+      },
     });
+
+    const layerType =
+      payload.geometryType === 'LineString'
+        ? 'GeoArrowPathLayer'
+        : payload.geometryType === 'Polygon'
+          ? 'GeoArrowSolidPolygonLayer'
+          : 'GeoArrowScatterplotLayer';
 
     this.layerEntries.set(id, {
       id,
-      type: 'GeoArrowScatterplotLayer',
+      type: layerType,
       label: (kwargs.name as string) || id,
       kwargs,
       layer,

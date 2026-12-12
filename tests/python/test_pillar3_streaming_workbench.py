@@ -45,9 +45,13 @@ def test_stream_layer_handle_ring_buffer_trails_and_async():
     assert trails["features"][0]["geometry"]["type"] == "LineString"
     assert len(trails["features"][0]["geometry"]["coordinates"]) == 2
 
-    # Ring buffer caps at max_features=2
+    # Ring buffer caps at max_features=2 and evicts least-recently updated entity (B), keeping A & C
     stream.push({"vid": "C", "lng": -122.39, "lat": 37.80})
     assert stream.count == 2
+    remaining_ids = {
+        f["properties"]["vid"] for f in stream.to_feature_collection()["features"]
+    }
+    assert remaining_ids == {"A", "C"}
 
     async def _gen():
         yield [{"vid": "A", "lng": -122.40, "lat": 37.79}]
@@ -98,6 +102,11 @@ def test_band_math_to_image_overlay_and_map_method():
     png_bytes = base64.b64decode(data_url.split(",", 1)[1])
     assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
     assert bounds == [-122.5, 37.7, -122.3, 37.9]
+
+    # Arrays containing +-inf and NaN colorize safely without IndexError
+    inf_arr = np.array([[0.0, np.inf], [-np.inf, 1.0]], dtype=np.float64)
+    inf_url, _ = band_math_to_image_overlay(inf_arr, [-122.5, 37.7, -122.3, 37.9])
+    assert inf_url.startswith("data:image/png;base64,")
 
     m = MapLibreMap(center=[-122.4, 37.8], zoom=10, controls={})
     lid = m.add_band_math_layer(

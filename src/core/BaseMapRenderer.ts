@@ -481,7 +481,7 @@ export abstract class BaseMapRenderer<TMap> {
 
   /** Optional subclass hook: execute a DuckDB spatial SQL query from SQL Console. */
   protected async executeWorkbenchSql(_sql: string): Promise<FeatureCollection> {
-    throw new Error('Browser DuckDB SQL execution is supported on MapLibre, Mapbox, and DeckGL backends.');
+    throw new Error('Browser DuckDB SQL execution is currently implemented only for the MapLibre backend.');
   }
 
   /** Optional subclass hook: add a GeoJSON FeatureCollection returned by SQL or STAC. */

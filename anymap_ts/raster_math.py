@@ -8,9 +8,11 @@ import io
 import math
 import struct
 import zlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
+
 
 BAND_MATH_PRESETS: dict[str, str] = {
     "ndvi": "(nir - red) / (nir + red + 1e-6)",
@@ -21,74 +23,91 @@ BAND_MATH_PRESETS: dict[str, str] = {
     "nbr": "(nir - swir2) / (nir + swir2 + 1e-6)",
 }
 
-_SAFE_FUNCS: dict[str, Any] = {
-    "abs": np.abs,
-    "sqrt": lambda x: np.sqrt(np.maximum(x, 0.0)),
-    "clip": np.clip,
-    "log": lambda x: np.log(np.maximum(x, 1e-12)),
-    "log10": lambda x: np.log10(np.maximum(x, 1e-12)),
-    "exp": np.exp,
-    "minimum": np.minimum,
-    "maximum": np.maximum,
-    "where": np.where,
-    "sin": np.sin,
-    "cos": np.cos,
-}
 
-_SAFE_BINOPS: dict[type[ast.operator], Any] = {
-    ast.Add: np.add,
-    ast.Sub: np.subtract,
-    ast.Mult: np.multiply,
-    ast.Div: np.true_divide,
-    ast.Pow: np.power,
-}
+def _build_safe_ops() -> tuple[
+    dict[str, Any],
+    dict[type[ast.operator], Any],
+    dict[type[ast.unaryop], Any],
+    dict[type[ast.cmpop], Any],
+]:
+    import numpy as np
 
-_SAFE_UNARYOPS: dict[type[ast.unaryop], Any] = {
-    ast.UAdd: lambda x: x,
-    ast.USub: np.negative,
-}
+    safe_funcs: dict[str, Any] = {
+        "abs": np.abs,
+        "sqrt": lambda x: np.sqrt(np.maximum(x, 0.0)),
+        "clip": np.clip,
+        "log": lambda x: np.log(np.maximum(x, 1e-12)),
+        "log10": lambda x: np.log10(np.maximum(x, 1e-12)),
+        "exp": np.exp,
+        "minimum": np.minimum,
+        "maximum": np.maximum,
+        "where": np.where,
+        "sin": np.sin,
+        "cos": np.cos,
+    }
+    safe_binops: dict[type[ast.operator], Any] = {
+        ast.Add: np.add,
+        ast.Sub: np.subtract,
+        ast.Mult: np.multiply,
+        ast.Div: np.true_divide,
+        ast.Pow: np.power,
+    }
+    safe_unaryops: dict[type[ast.unaryop], Any] = {
+        ast.UAdd: lambda x: x,
+        ast.USub: np.negative,
+    }
+    safe_cmpops: dict[type[ast.cmpop], Any] = {
+        ast.Gt: np.greater,
+        ast.GtE: np.greater_equal,
+        ast.Lt: np.less,
+        ast.LtE: np.less_equal,
+        ast.Eq: np.equal,
+        ast.NotEq: np.not_equal,
+    }
+    return safe_funcs, safe_binops, safe_unaryops, safe_cmpops
 
-_SAFE_CMPOPS: dict[type[ast.cmpop], Any] = {
-    ast.Gt: np.greater,
-    ast.GtE: np.greater_equal,
-    ast.Lt: np.less,
-    ast.LtE: np.less_equal,
-    ast.Eq: np.equal,
-    ast.NotEq: np.not_equal,
-}
 
-
-def _eval_ast_node(node: ast.AST, env: dict[str, np.ndarray]) -> Any:
+def _eval_ast_node(
+    node: ast.AST,
+    env: dict[str, np.ndarray],
+    ops: tuple[
+        dict[str, Any],
+        dict[type[ast.operator], Any],
+        dict[type[ast.unaryop], Any],
+        dict[type[ast.cmpop], Any],
+    ],
+) -> Any:
+    safe_funcs, safe_binops, safe_unaryops, safe_cmpops = ops
     if isinstance(node, ast.Expression):
-        return _eval_ast_node(node.body, env)
+        return _eval_ast_node(node.body, env, ops)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
         return float(node.value)
     if isinstance(node, ast.Name):
         if node.id in env:
             return env[node.id]
         raise ValueError(f"Unknown band or identifier in expression: {node.id!r}")
-    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
-        left = _eval_ast_node(node.left, env)
-        right = _eval_ast_node(node.right, env)
-        return _SAFE_BINOPS[type(node.op)](left, right)
-    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARYOPS:
-        return _SAFE_UNARYOPS[type(node.op)](_eval_ast_node(node.operand, env))
+    if isinstance(node, ast.BinOp) and type(node.op) in safe_binops:
+        left = _eval_ast_node(node.left, env, ops)
+        right = _eval_ast_node(node.right, env, ops)
+        return safe_binops[type(node.op)](left, right)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in safe_unaryops:
+        return safe_unaryops[type(node.op)](_eval_ast_node(node.operand, env, ops))
     if (
         isinstance(node, ast.Compare)
         and len(node.ops) == 1
         and len(node.comparators) == 1
     ):
         op_type = type(node.ops[0])
-        if op_type in _SAFE_CMPOPS:
-            return _SAFE_CMPOPS[op_type](
-                _eval_ast_node(node.left, env),
-                _eval_ast_node(node.comparators[0], env),
+        if op_type in safe_cmpops:
+            return safe_cmpops[op_type](
+                _eval_ast_node(node.left, env, ops),
+                _eval_ast_node(node.comparators[0], env, ops),
             )
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         fn_name = node.func.id
-        if fn_name in _SAFE_FUNCS and not node.keywords:
-            args = [_eval_ast_node(arg, env) for arg in node.args]
-            return _SAFE_FUNCS[fn_name](*args)
+        if fn_name in safe_funcs and not node.keywords:
+            args = [_eval_ast_node(arg, env, ops) for arg in node.args]
+            return safe_funcs[fn_name](*args)
         raise ValueError(f"Disallowed function in band math expression: {fn_name!r}")
     raise ValueError(
         f"Disallowed syntax in band math expression: {type(node).__name__}"
@@ -103,6 +122,8 @@ def compute_hillshade(
     cell_size: float = 30.0,
 ) -> np.ndarray:
     """Compute a 0..1 analytical hillshade raster from a 2D elevation array."""
+    import numpy as np
+
     arr = np.asarray(dem, dtype=np.float64) * float(z_factor)
     dy, dx = np.gradient(arr, float(cell_size))
     slope = np.arctan(np.hypot(dx, dy))
@@ -122,6 +143,8 @@ def compute_slope(
     degrees: bool = True,
 ) -> np.ndarray:
     """Compute terrain slope from a 2D elevation array (degrees or radians)."""
+    import numpy as np
+
     arr = np.asarray(dem, dtype=np.float64) * float(z_factor)
     dy, dx = np.gradient(arr, float(cell_size))
     slope_rad = np.arctan(np.hypot(dx, dy))
@@ -151,6 +174,8 @@ def compute_band_math(
     if not expression and not preset:
         raise ValueError("Provide either 'expression' or 'preset'.")
 
+    import numpy as np
+
     env: dict[str, np.ndarray] = {}
     for key, raw in bands.items():
         arr = np.asarray(raw, dtype=np.float64)
@@ -179,8 +204,9 @@ def compute_band_math(
 
     assert expression is not None
     tree = ast.parse(expression.strip(), mode="eval")
+    ops = _build_safe_ops()
     with np.errstate(divide="ignore", invalid="ignore"):
-        result = np.asarray(_eval_ast_node(tree, env), dtype=np.float64)
+        result = np.asarray(_eval_ast_node(tree, env, ops), dtype=np.float64)
     return result
 
 
@@ -236,6 +262,8 @@ def band_math_to_image_overlay(
     vmax: float | None = None,
 ) -> tuple[str, list[float]]:
     """Colorize a 2D band-math array into a base64 PNG data URL and WGS84 bounds."""
+    import numpy as np
+
     arr = np.asarray(array, dtype=np.float64)
     if arr.ndim != 2:
         raise ValueError(f"Expected a 2D array, got shape {arr.shape}")
@@ -244,8 +272,9 @@ def band_math_to_image_overlay(
     if not np.any(valid):
         lo, hi = 0.0, 1.0
     else:
-        lo = float(np.nanmin(arr)) if vmin is None else float(vmin)
-        hi = float(np.nanmax(arr)) if vmax is None else float(vmax)
+        finite = arr[valid]
+        lo = float(finite.min()) if vmin is None else float(vmin)
+        hi = float(finite.max()) if vmax is None else float(vmax)
     span = (hi - lo) if hi > lo else 1.0
     norm = np.clip((arr - lo) / span, 0.0, 1.0)
 

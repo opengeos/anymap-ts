@@ -107,7 +107,11 @@ export function normalizeTableRows(data: unknown): AttributeTableRow[] {
  */
 export function rowsToCsv(rows: AttributeTableRow[], columns: string[]): string {
   const esc = (v: unknown): string => {
-    const s = v === null || v === undefined ? '' : String(v);
+    let s = v === null || v === undefined ? '' : String(v);
+    // Neutralize spreadsheet formula injection for non-numeric strings starting with = + - @ tab CR
+    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) {
+      s = `'${s}`;
+    }
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const header = columns.map(esc).join(',');

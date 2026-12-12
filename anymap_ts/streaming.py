@@ -94,6 +94,7 @@ class StreamLayerHandle:
                 entity_key = feat["properties"].get(self.id_field, feat.get("id"))
                 if entity_key is not None:
                     key_str = str(entity_key)
+                    self._by_id.pop(key_str, None)
                     self._by_id[key_str] = feat
                     if len(self._by_id) > self.max_features:
                         oldest_key = next(iter(self._by_id))
