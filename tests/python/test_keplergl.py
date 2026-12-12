@@ -309,3 +309,33 @@ def test_equal_fly_to_supersedes_replay_and_moves_live_view():
     assert not m._js_calls
     assert messages[0]["call"]["method"] == "flyTo"
     assert messages[0]["call"]["kwargs"] == {"lng": -122.4, "lat": 37.8, "zoom": 10}
+
+
+def test_equal_config_supersedes_old_camera():
+    m = KeplerGLMap(config={"mapState": {"longitude": 12, "latitude": 40, "zoom": 5}})
+    m.call_js_method("addFilter", filter={"name": ["score"]})
+    m.call_js_method("flyTo", lng=2, lat=3, zoom=8)
+    m.set_config(m.config)
+    assert [c["method"] for c in m._js_calls] == ["addFilter"]
+    assert (m.center, m.zoom) == ([12, 40], 5)
+
+
+def test_preprocessed_rows_are_json_safe():
+    m = KeplerGLMap()
+    m.add_data(
+        {
+            "fields": [{"name": "score", "type": "real"}],
+            "rows": [[float("nan")], [float("inf")], [-float("inf")], [2]],
+        },
+        name="test",
+    )
+    assert m.datasets["test"]["data"]["rows"] == [[None], [None], [None], [2]]
+    json.dumps(m.datasets, allow_nan=False)
+
+
+def test_empty_replay_acknowledgement():
+    m = KeplerGLMap()
+    messages = []
+    m.send = messages.append
+    m._on_custom_msg(m, {"type": "request_replay", "reply_if_empty": True})
+    assert messages == [{"type": "js_calls_replay", "calls": []}]

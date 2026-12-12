@@ -1,4 +1,3 @@
-import equal from 'fast-deep-equal';
 import type { AnyModel } from '@anywidget/types';
 import type { VisState, MapState } from '../types/keplergl';
 
@@ -129,7 +128,11 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       });
   }
 
-  // A live message may arrive before the initial replay response.
+  // Only live models lack the standalone command log. Hold live calls until
+  // the kernel replies so an older setConfig cannot overwrite newer edits.
+  const initialCalls: Call[] | undefined = model.get('_js_calls');
+  let buffered: Call[] | undefined =
+    initialCalls == null && typeof model.send === 'function' ? [] : undefined;
   const applied = new Set<number>();
   let lastId = 0;
   function applyCalls(calls: Call[]) {
@@ -149,6 +152,11 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
         case 'setConfig':
           if (!kwargs.config) continue;
           config = kwargs.config.config ?? kwargs.config;
+          center = [
+            config.mapState?.longitude ?? center[0],
+            config.mapState?.latitude ?? center[1],
+          ];
+          zoom = config.mapState?.zoom ?? zoom;
           cameraPending = false;
           configPending = true;
           break;
@@ -309,7 +317,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       // their replacements. Kepler cannot update row containers in place.
       const next = new Map(Object.entries(datasets));
       for (const [id, previous] of managed) {
-        if (equal(previous, next.get(id))) {
+        const entry = next.get(id);
+        // Serialized trait data can have arbitrary keys such as valueOf.
+        // Never invoke methods on user-provided records.
+        if (previous === entry || (entry && JSON.stringify(previous) === JSON.stringify(entry))) {
           next.set(id, previous);
         } else if (Object.hasOwn(loaded, id)) {
           store.dispatch(k.removeDataset(id));
@@ -390,16 +401,27 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
     'change:_js_calls': () => applyCalls(model.get('_js_calls') ?? []),
     'msg:custom': (msg) => {
-      if (msg?.type === 'js_call' && msg.call) applyCalls([msg.call]);
-      if (msg?.type === 'js_calls_replay' && Array.isArray(msg.calls)) applyCalls(msg.calls);
+      if (msg?.type === 'js_call' && msg.call) {
+        if (buffered) buffered.push(msg.call);
+        else applyCalls([msg.call]);
+      }
+      if (msg?.type === 'js_calls_replay' && Array.isArray(msg.calls)) {
+        const calls = [...msg.calls, ...(buffered ?? [])];
+        buffered = undefined;
+        applyCalls(calls.sort((a, b) => a.id - b.id));
+      }
     },
   };
   for (const [name, fn] of Object.entries(listeners)) model.on(name, fn);
   // Exports supply _js_calls through the standalone model. In a live view
   // the log is Python-only, so request explicit call_js_method commands
   // queued before display. Trait-backed methods are excluded from replay.
-  applyCalls(model.get('_js_calls') ?? []);
-  model.send?.({ type: 'request_replay', after_id: lastId });
+  applyCalls(initialCalls ?? []);
+  model.send?.({
+    type: 'request_replay',
+    after_id: lastId,
+    ...(buffered && { reply_if_empty: true }),
+  });
   frame.onload = mount;
   frame.srcdoc = runtime;
   el.append(description, frame);

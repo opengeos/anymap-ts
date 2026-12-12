@@ -29,6 +29,7 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
       dispatch: vi.fn(),
     };
     const updateMap = vi.fn();
+    const processRowObject = vi.fn((rows) => rows);
     Object.assign(win, {
       React: { createElement: vi.fn() },
       ReactDOM: {
@@ -42,6 +43,7 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
         enhanceReduxMiddleware: () => [],
         KeplerGlSchema: { getConfigToSave: () => ({ version: 'v1', config }) },
         addDataToMap: vi.fn(),
+        processRowObject,
         updateMap,
       },
     });
@@ -63,6 +65,12 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
     vi.advanceTimersByTime(250);
     expect(updateMap).toHaveBeenCalledTimes(1);
     expect(model.save_changes).toHaveBeenCalledTimes(1);
+    for (const value of [1, 1, 2]) {
+      model.set('datasets', { sites: { data: [{ valueOf: value, toString: 'field' }] } });
+      model.trigger('change:datasets');
+      vi.advanceTimersByTime(50);
+    }
+    expect(processRowObject).toHaveBeenCalledTimes(2);
   } finally {
     cleanup();
     el.remove();
@@ -88,6 +96,46 @@ it('handles zoom-only commands and replays unseen lower IDs once', () => {
     });
     expect(el.textContent).toContain('sites');
     expect(el.textContent).toContain('zoom 8');
+  } finally {
+    cleanup();
+  }
+});
+
+it('orders live filters after an earlier replayed config and updates the camera', () => {
+  const model = createMockModel();
+  model.set('_js_calls', undefined);
+  const el = document.createElement('div');
+  const cleanup = kepler.render({ model: model as any, el });
+  try {
+    expect(model.send).toHaveBeenCalledWith({
+      type: 'request_replay',
+      after_id: 0,
+      reply_if_empty: true,
+    });
+    const filter = { id: 2, method: 'addFilter', kwargs: { filter: { name: ['score'] } } };
+    model.trigger('msg:custom', { type: 'js_call', call: filter });
+    model.trigger('msg:custom', {
+      type: 'js_calls_replay',
+      calls: [
+        filter,
+        {
+          id: 1,
+          method: 'setConfig',
+          kwargs: {
+            config: {
+              mapState: { longitude: 12, latitude: 40, zoom: 5 },
+              visState: { filters: [] },
+            },
+          },
+        },
+      ],
+    });
+    model.trigger('msg:custom', {
+      type: 'js_call',
+      call: { id: 3, method: 'flyTo', kwargs: { zoom: 9 } },
+    });
+    expect(el.textContent).toContain('Filters: score.');
+    expect(el.textContent).toContain('Longitude 12.0000, latitude 40.0000, zoom 9');
   } finally {
     cleanup();
   }

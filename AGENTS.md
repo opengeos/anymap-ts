@@ -327,6 +327,9 @@ zensical build
 
 ## Security Considerations
 
+- Kepler.gl uses a same-origin iframe to access React and Redux directly. Its pinned
+  third-party scripts run with notebook privileges. Verify the SHA-384 integrity
+  hashes against jsDelivr when updating the runtime.
 - HTML export (`to_html()`) generates standalone files with embedded JavaScript
 - User-provided URLs for tiles/WMS are passed through to the frontend
 - No sanitization of GeoJSON properties (displayed as-is in popups)

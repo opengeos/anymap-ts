@@ -119,6 +119,13 @@ class KeplerGLMap(MapWidget):
                 call for call in self._js_calls if call["method"] != method
             ]
 
+    def _discard_config_commands(self) -> None:
+        """A complete replacement view also supersedes older camera commands."""
+        self._discard_commands("setConfig")
+        state = self.config.get("config", self.config).get("mapState", {})
+        if {"longitude", "latitude", "zoom"}.issubset(state):
+            self._discard_commands("flyTo")
+
     def _sync_camera(self, change: dict) -> None:
         """Keep existing saved views consistent with direct trait assignments."""
         # A newer camera assignment supersedes explicit flyTo commands that
@@ -126,7 +133,7 @@ class KeplerGLMap(MapWidget):
         if change["name"] in ("center", "zoom"):
             self._discard_commands("flyTo")
         elif change["name"] == "config":
-            self._discard_commands("setConfig")
+            self._discard_config_commands()
         if self._syncing_camera:
             return
         self._syncing_camera = True
@@ -279,11 +286,11 @@ class KeplerGLMap(MapWidget):
                 "MultiPolygon",
                 "GeometryCollection",
             ]:
-                return {"type": "geojson", "data": data}
+                return {"type": "geojson", "data": self._to_json_value(data)}
             if isinstance(data.get("fields"), list) and isinstance(
                 data.get("rows"), list
             ):
-                return data
+                return self._to_json_value(data)
             raise ValueError(
                 "Expected GeoJSON or a dataset with fields and rows. "
                 "For column-oriented dictionaries, use pd.DataFrame(columns)."
@@ -336,13 +343,17 @@ class KeplerGLMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def set_config(self, config: Dict) -> None:
-        """Set the KeplerGL configuration.
+        """Replace the KeplerGL configuration.
+
+        Use this method before adding layers and filters from Python.
+        A raw call_js_method only updates JavaScript, so a later Python
+        config update replaces its effects.
 
         Args:
             config: Configuration dict.
         """
         if self.config == config:
-            self._discard_commands("setConfig")
+            self._discard_config_commands()
             self._call_js_method_ephemeral("setConfig", config=config)
         else:
             self.config = config

@@ -42,6 +42,13 @@ bundle. For large datasets, export once and share a link to the saved file.
 For column-oriented dictionaries, pass `pd.DataFrame(columns)` to `add_data`.
 Raw dictionaries must contain GeoJSON or Kepler.gl `fields` and `rows`.
 
+Adding or removing data in a notebook sends the complete dataset collection
+to each view. For large tables, batch rows into one DataFrame before calling
+`add_data`. Missing paths and unsupported file types raise `ValueError`.
+Use the Python methods to keep configuration and data synchronized. Direct
+`call_js_method` calls affect the frontend and a later Python configuration
+can replace those edits.
+
 ## TypeScript example
 
 Run `npm run dev` and open [the Kepler.gl example](http://localhost:5173/keplergl/).

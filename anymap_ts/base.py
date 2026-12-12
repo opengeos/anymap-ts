@@ -217,7 +217,9 @@ class MapWidget(anywidget.AnyWidget):
             if not isinstance(after_id, (int, float)):
                 after_id = 0
             pending = [call for call in self._js_calls if call.get("id", 0) > after_id]
-            if pending:
+            # Views buffering live commands need an end-of-replay signal
+            # even when the Python log is empty.
+            if pending or content.get("reply_if_empty"):
                 self.send({"type": "js_calls_replay", "calls": pending})
 
     def _handle_js_events(self, change: Dict[str, Any]) -> None:
