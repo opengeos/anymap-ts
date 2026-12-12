@@ -163,7 +163,8 @@ def _geojson_to_rustgis_dataset(name: str, geojson: dict[str, Any]) -> dict[str,
             return "Null"
         if ftype == "Double":
             if isinstance(val, (int, float)) and not isinstance(val, bool):
-                return {"Float": float(val)}
+                fval = float(val)
+                return {"Float": fval} if math.isfinite(fval) else "Null"
             return "Null"
         return {"Text": str(val)}
 
@@ -221,6 +222,14 @@ def _geojson_to_rustgis_dataset(name: str, geojson: dict[str, Any]) -> dict[str,
         gkind, gval = encoded
         if detected_type is None:
             detected_type = gkind
+        elif gkind != detected_type:
+            logger.warning(
+                "Skipping %s feature in RustGIS dataset %r (dataset geometry_type is %s)",
+                gkind,
+                name,
+                detected_type,
+            )
+            continue
         props = feat.get("properties") or {}
         attrs = [encode_value(props.get(k), field_types[k]) for k in field_names]
         features.append({"id": len(features) + 1, "geometry": gval, "attrs": attrs})
@@ -446,7 +455,7 @@ class RustGISMap(MapWidget):
         return active
 
     def _sync_project_trait(self) -> None:
-        text = json.dumps(self._project_dict, separators=(",", ":"))
+        text = json.dumps(self._project_dict, separators=(",", ":"), allow_nan=False)
         self._suppress_project_observe = True
         try:
             self._project = text
@@ -468,7 +477,11 @@ class RustGISMap(MapWidget):
             parsed = json.loads(text)
         except json.JSONDecodeError:
             return
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("maps"), list):
+        if (
+            not isinstance(parsed, dict)
+            or not isinstance(parsed.get("maps"), list)
+            or not all(isinstance(m, dict) for m in parsed["maps"])
+        ):
             logger.debug("Ignoring invalid RustGIS project payload from embedded app")
             return
         self._project_dict = parsed
@@ -605,7 +618,13 @@ class RustGISMap(MapWidget):
         tms: bool = False,
         overlay: bool = False,
     ) -> str:
-        """Add a RustGIS tile layer (``raster``, ``vector``, ``style``, ``pmtiles``, ``cog``, ``wms``, ``zarr``)."""
+        """Add a RustGIS tile layer (``raster``, ``vector``, ``style``, ``pmtiles``, ``cog``, ``wms``, ``zarr``).
+
+        Note that tile URLs (including any query tokens) are synced to the
+        embedded RustGIS origin so the browser can fetch tiles; ``to_html()``,
+        ``to_dict()``, and ``save_rgis()`` redact secret query parameters by
+        default.
+        """
         layer_id = name or self._next_id("tile")
         tiles = self._active_map().setdefault("tiles", [])
         tiles[:] = [t for t in tiles if t.get("name") != layer_id]
@@ -949,7 +968,12 @@ class RustGISMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def to_dict(self, include_calls: bool = True) -> dict[str, Any]:
-        """Serialize this RustGIS widget to an ``anymap-ts`` project spec."""
+        """Serialize this RustGIS widget to an ``anymap-ts`` project spec.
+
+        Secret query parameters in tile URLs are redacted to ``REDACTED`` so
+        exported specs never leak credentials; re-supply credentials after
+        ``from_dict()`` if restored tile layers require authentication.
+        """
         spec = super().to_dict(include_calls=include_calls)
         spec["rustgis_options"] = {
             "app_url": str(self.app_url),

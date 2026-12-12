@@ -148,11 +148,16 @@ def test_geojson_null_leading_geometry_and_mixed_field_types():
             },
             {
                 "type": "Feature",
-                "properties": {"score": "N/A", "val": 2.5},
+                "properties": {"score": "N/A", "val": float("nan")},
                 "geometry": {
                     "type": "Polygon",
                     "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
                 },
+            },
+            {
+                "type": "Feature",
+                "properties": {"score": 20, "val": 2.5},
+                "geometry": {"type": "Point", "coordinates": [0, 0]},
             },
         ],
     }
@@ -164,15 +169,19 @@ def test_geojson_null_leading_geometry_and_mixed_field_types():
     field_map = {f["name"]: f["ty"] for f in ds["fields"]}
     assert field_map["score"] == "Text"
     assert field_map["val"] == "Double"
+    val_idx = [f["name"] for f in ds["fields"]].index("val")
+    assert ds["features"][0]["attrs"][val_idx] == "Null"
 
 
 def test_malformed_inbound_project_is_ignored():
     m = RustGISMap(center=(-83.9, 35.9), zoom=6)
     original = m.to_rustgis_project()
-    # Non-dict JSON and dict with non-list maps must be ignored safely
+    # Non-dict JSON, non-list maps, and non-dict map entries must be ignored safely
     m._project = "[]"
     assert m.to_rustgis_project() == original
     m._project = '{"format": 2, "maps": null}'
+    assert m.to_rustgis_project() == original
+    m._project = '{"format": 2, "maps": [1]}'
     assert m.to_rustgis_project() == original
     # Subsequent mutators must still work without AttributeError
     m.set_zoom(8)

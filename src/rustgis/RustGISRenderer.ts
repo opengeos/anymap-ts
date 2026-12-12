@@ -94,7 +94,6 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   }
 
   private registerMethods(): void {
-    this.registerMethod('setProject', this.handleSetProject.bind(this));
     this.registerMethod('runCommand', this.handleRunCommand.bind(this));
   }
 
@@ -282,18 +281,9 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     // Basemap / style updates flow through `_project` JSON synchronization.
   }
 
-  private handleSetProject(args: unknown[], kwargs: Record<string, unknown>): void {
-    const text = String(args[0] ?? kwargs.text ?? '');
-    if (!text) return;
-    this.lastFromApp = null;
-    if (this.isMapReady) {
-      this.postToApp({ rustgis: 'project', text });
-    }
-  }
-
   private handleRunCommand(args: unknown[], kwargs: Record<string, unknown>): void {
     const command = String(args[0] ?? kwargs.command ?? '').trim();
-    if (!command) return;
+    if (!command || !command.startsWith('ui.')) return;
     const params =
       (kwargs.params && typeof kwargs.params === 'object'
         ? (kwargs.params as Record<string, unknown>)

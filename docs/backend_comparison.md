@@ -40,8 +40,8 @@ print(get_backend_capabilities("cesium"))
 | COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes |
 | 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes |
 | 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No |
-| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | Yes |
-| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | Yes |
-| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes |
+| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI |
+| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | App UI |
+| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | No |
 | Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes (Key Redacted) | HTML Only (iframe) |
 | Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) |
