@@ -40,10 +40,13 @@ export function buildRustGISEmbedUrl(
   baseHref?: string,
 ): { src: string; origin: string } {
   const url = parseRustGISAppUrl(appUrl, baseHref);
-  url.searchParams.set('embed', '1');
+  // RustGIS web checks bare `?embed` (split('&').any(|kv| kv == "embed")).
+  url.searchParams.delete('embed');
   if (options.lang && options.lang.trim()) {
     url.searchParams.set('lang', options.lang.trim());
   }
+  const rest = url.searchParams.toString();
+  url.search = rest ? `?embed&${rest}` : '?embed';
   return { src: url.href, origin: url.origin };
 }
 
@@ -144,7 +147,7 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     iframe.style.height = '100%';
     iframe.style.border = '0';
     iframe.style.display = 'block';
-    iframe.allow = 'fullscreen; clipboard-read; clipboard-write';
+    iframe.allow = 'fullscreen; clipboard-write';
     iframe.allowFullscreen = true;
     iframe.setAttribute('title', 'RustGIS Interactive Map');
     this.mapContainer.appendChild(iframe);
@@ -183,13 +186,13 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
         this.lastFromApp = null;
         this.sendCurrentProject();
 
-        const initialTheme = String(this.model.get('theme') || '').trim();
-        if (initialTheme) {
+        const initialTheme = String(this.model.get('theme') || '').trim().toLowerCase();
+        if (initialTheme === 'dark' || initialTheme === 'light') {
           this.postToApp({
             rustgis: 'run',
             id: ++this.commandSeq,
             command: 'ui.theme',
-            params: { theme: initialTheme },
+            params: { dark: initialTheme === 'dark' },
           });
         }
 

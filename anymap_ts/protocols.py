@@ -325,7 +325,7 @@ BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
         "legend_colorbar": True,
         "linked_maps": True,
         "html_export": True,
-        "static_image_export": True,
+        "static_image_export": False,
         "project_spec_serde": True,
         "offline_bundle": False,
     },

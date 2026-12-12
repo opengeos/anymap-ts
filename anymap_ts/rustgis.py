@@ -11,6 +11,7 @@ the ``rustgis`` Python package is installed.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -26,6 +27,8 @@ from .base import (
 )
 from .basemaps import get_basemap_url
 from .utils import fetch_geojson, get_bounds, to_geojson
+
+logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -87,7 +90,13 @@ def _parse_hex_rgba(
 
 
 def _normalize_projection(projection: str) -> Any:
-    """Convert a user-friendly projection string to RustGIS's JSON representation."""
+    """Convert a user-friendly projection string to RustGIS's JSON representation.
+
+    Matches ``crates/map/src/globe.rs`` ``Projection``: ``WebMercator``,
+    ``Globe``, or ``Custom(String)`` (which accepts preset ids like
+    ``equal-earth`` / ``robinson``, ``EPSG:<code>``, ``ESRI:<code>``, or
+    ``local:lon,lat``).
+    """
     raw = str(projection or "WebMercator").strip()
     low = raw.lower().replace(" ", "").replace("_", "").replace("-", "")
     if low in ("mercator", "webmercator", "epsg:3857", "2d"):
@@ -108,25 +117,38 @@ def _geojson_to_rustgis_dataset(name: str, geojson: dict[str, Any]) -> dict[str,
     else:
         raw_features = []
 
-    # Discover field names and infer RustGIS FieldType
-    field_types: dict[str, str] = {}
+    # Discover field names and infer a consistent RustGIS FieldType across all rows.
+    # Widening rules: Integer + Double -> Double; any other mismatch -> Text.
+    inferred: dict[str, str | None] = {}
     for feat in raw_features:
         props = feat.get("properties") or {}
         if not isinstance(props, dict):
             continue
         for k, v in props.items():
             key = str(k)
+            if key not in inferred:
+                inferred[key] = None
             if v is None:
-                field_types.setdefault(key, "Text")
-            elif isinstance(v, bool):
-                field_types.setdefault(key, "Boolean")
+                continue
+            if isinstance(v, bool):
+                val_type = "Boolean"
             elif isinstance(v, int):
-                field_types.setdefault(key, "Integer")
+                val_type = "Integer"
             elif isinstance(v, float):
-                field_types[key] = "Double"
+                val_type = "Double"
             else:
-                field_types[key] = "Text"
+                val_type = "Text"
 
+            cur = inferred[key]
+            if cur is None:
+                inferred[key] = val_type
+            elif cur != val_type:
+                if {cur, val_type} == {"Integer", "Double"}:
+                    inferred[key] = "Double"
+                else:
+                    inferred[key] = "Text"
+
+    field_types: dict[str, str] = {k: (t or "Text") for k, t in inferred.items()}
     field_names = list(field_types.keys())
     fields = [{"name": k, "ty": field_types[k], "alias": None} for k in field_names]
 
@@ -134,15 +156,15 @@ def _geojson_to_rustgis_dataset(name: str, geojson: dict[str, Any]) -> dict[str,
         if val is None:
             return "Null"
         if ftype == "Boolean":
-            return {"Bool": bool(val)}
-        if ftype == "Integer" and isinstance(val, int) and not isinstance(val, bool):
-            return {"Int": int(val)}
-        if (
-            ftype == "Double"
-            and isinstance(val, (int, float))
-            and not isinstance(val, bool)
-        ):
-            return {"Float": float(val)}
+            return {"Bool": val} if isinstance(val, bool) else "Null"
+        if ftype == "Integer":
+            if isinstance(val, int) and not isinstance(val, bool):
+                return {"Int": int(val)}
+            return "Null"
+        if ftype == "Double":
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return {"Float": float(val)}
+            return "Null"
         return {"Text": str(val)}
 
     def encode_geom(geom: dict[str, Any] | None) -> tuple[str, dict[str, Any]] | None:
@@ -190,22 +212,22 @@ def _geojson_to_rustgis_dataset(name: str, geojson: dict[str, Any]) -> dict[str,
             }
         return None
 
-    detected_type = "Point"
+    detected_type: str | None = None
     features: list[dict[str, Any]] = []
-    for idx, feat in enumerate(raw_features, start=1):
+    for feat in raw_features:
         encoded = encode_geom(feat.get("geometry"))
         if encoded is None:
             continue
         gkind, gval = encoded
-        if idx == 1:
+        if detected_type is None:
             detected_type = gkind
         props = feat.get("properties") or {}
         attrs = [encode_value(props.get(k), field_types[k]) for k in field_names]
-        features.append({"id": idx, "geometry": gval, "attrs": attrs})
+        features.append({"id": len(features) + 1, "geometry": gval, "attrs": attrs})
 
     return {
         "name": name,
-        "geometry_type": detected_type,
+        "geometry_type": detected_type or "Point",
         "fields": fields,
         "features": features,
         "source": None,
@@ -433,8 +455,8 @@ class RustGISMap(MapWidget):
         if self._session is not None and hasattr(self._session, "run"):
             try:
                 self._session.run("project.openText", {"text": text})
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("RustGIS session project.openText failed: %s", exc)
 
     def _on_project_from_app(self, change: dict[str, Any]) -> None:
         if getattr(self, "_suppress_project_observe", False):
@@ -443,14 +465,18 @@ class RustGISMap(MapWidget):
         if not isinstance(text, str) or not text.strip():
             return
         try:
-            self._project_dict = json.loads(text)
+            parsed = json.loads(text)
         except json.JSONDecodeError:
             return
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("maps"), list):
+            logger.debug("Ignoring invalid RustGIS project payload from embedded app")
+            return
+        self._project_dict = parsed
         if self._session is not None and hasattr(self._session, "run"):
             try:
                 self._session.run("project.openText", {"text": text})
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("RustGIS session project.openText failed: %s", exc)
 
     # -------------------------------------------------------------------------
     # View, Projection & Appearance
@@ -729,20 +755,24 @@ class RustGISMap(MapWidget):
         }
         layers.append(layer_entry)
 
+        synced = False
         if fit_bounds:
             bounds = get_bounds(fc)
             if bounds:
                 west, south, east, north = bounds
                 if abs(east - west) > 1e-6 or abs(north - south) > 1e-6:
                     self.fit_bounds([west, south, east, north])
+                    synced = True
                 else:
                     self.fly_to(west, south, zoom=max(float(self.zoom), 10.0))
+                    synced = True
 
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
         }
-        self._sync_project_trait()
+        if not synced:
+            self._sync_project_trait()
         return layer_id
 
     def add_vector(
@@ -864,9 +894,10 @@ class RustGISMap(MapWidget):
         self.call_js_method("runCommand", cmd, params=dict(params or {}))
 
     def set_theme(self, theme: str) -> None:
-        """Switch the RustGIS UI theme (e.g. ``"light"`` or ``"dark"``)."""
-        self.theme = str(theme)
-        self.run_ui_command("ui.theme", {"theme": str(theme)})
+        """Switch the RustGIS UI theme (``"light"`` or ``"dark"``)."""
+        norm = "dark" if str(theme).strip().lower() == "dark" else "light"
+        self.theme = norm
+        self.run_ui_command("ui.theme", {"dark": norm == "dark"})
 
     def set_language(self, lang: str) -> None:
         """Switch the RustGIS interface language (e.g. ``"en"``, ``"de"``, ``"ja"``)."""

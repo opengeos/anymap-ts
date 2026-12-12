@@ -2,7 +2,7 @@
  * End-to-end Playwright verification of the RustGISMap backend.
  *
  * Uses a local mock embed host over loopback HTTP so CI verifies the real
- * compiled `anymap_ts/static/rustgis.js` bundle, iframe mounting, `?embed=1`
+ * compiled `anymap_ts/static/rustgis.js` bundle, iframe mounting, bare `?embed`
  * handshake, `.rgis` project delivery, and `ui.*` command dispatch without
  * depending on external network availability.
  */
@@ -47,7 +47,9 @@ window.addEventListener('message', (ev) => {
     window.parent.postMessage({ rustgis: 'result', id: ev.data.id, ok: true, value: ev.data.command }, '*');
   }
 });
-window.parent.postMessage({ rustgis: 'ready' }, '*');
+if (window.location.search.replace(/^\\?/, '').split('&').includes('embed')) {
+  window.parent.postMessage({ rustgis: 'ready' }, '*');
+}
 </script>
 </body></html>`;
 

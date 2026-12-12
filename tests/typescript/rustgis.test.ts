@@ -68,8 +68,9 @@ describe('RustGISRenderer', () => {
     expect(() => parseRustGISAppUrl('javascript:alert(1)')).toThrow(/http or https/i);
     const { src, origin } = buildRustGISEmbedUrl('https://web.rustgis.app/', { lang: 'de' });
     expect(origin).toBe('https://web.rustgis.app');
-    expect(src).toContain('embed=1');
-    expect(src).toContain('lang=de');
+    expect(src).toBe('https://web.rustgis.app/?embed&lang=de');
+    const bare = buildRustGISEmbedUrl('https://web.rustgis.app/');
+    expect(bare.src).toBe('https://web.rustgis.app/?embed');
 
     const [lng, lat] = mercatorToLngLat(0, 0);
     expect(lng).toBeCloseTo(0, 5);
@@ -90,7 +91,8 @@ describe('RustGISRenderer', () => {
 
     const iframe = el.querySelector('iframe') as HTMLIFrameElement;
     expect(iframe).not.toBeNull();
-    expect(iframe.src).toContain('https://web.rustgis.app/?embed=1');
+    expect(iframe.src).toBe('https://web.rustgis.app/?embed');
+    expect(iframe.allow).not.toContain('clipboard-read');
 
     const posted: Array<{ msg: unknown; origin: string }> = [];
     const fakeWin = {
@@ -111,6 +113,7 @@ describe('RustGISRenderer', () => {
     expect(posted.length).toBe(3);
     expect((posted[0].msg as Record<string, unknown>).rustgis).toBe('project');
     expect((posted[1].msg as Record<string, unknown>).command).toBe('ui.theme');
+    expect((posted[1].msg as Record<string, unknown>).params).toEqual({ dark: true });
     expect((posted[2].msg as Record<string, unknown>).command).toBe('ui.pane.contents');
 
     // Inbound project update from RustGIS updates model & camera without echoing back

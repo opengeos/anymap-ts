@@ -134,3 +134,46 @@ def test_rustgis_capabilities_and_explore():
     m = explore(_sample_fc(), backend="rustgis", basemap="Paper")
     assert isinstance(m, RustGISMap)
     assert len(m.to_rustgis_project()["maps"][0]["layers"]) == 1
+
+
+def test_geojson_null_leading_geometry_and_mixed_field_types():
+    m = RustGISMap()
+    fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"score": 10, "val": 1},
+                "geometry": None,
+            },
+            {
+                "type": "Feature",
+                "properties": {"score": "N/A", "val": 2.5},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                },
+            },
+        ],
+    }
+    m.add_geojson(fc, name="mixed")
+    ds = m.to_rustgis_project()["maps"][0]["layers"][0]["dataset"]
+    assert ds["geometry_type"] == "Polygon"
+    assert len(ds["features"]) == 1
+    assert ds["features"][0]["id"] == 1
+    field_map = {f["name"]: f["ty"] for f in ds["fields"]}
+    assert field_map["score"] == "Text"
+    assert field_map["val"] == "Double"
+
+
+def test_malformed_inbound_project_is_ignored():
+    m = RustGISMap(center=(-83.9, 35.9), zoom=6)
+    original = m.to_rustgis_project()
+    # Non-dict JSON and dict with non-list maps must be ignored safely
+    m._project = "[]"
+    assert m.to_rustgis_project() == original
+    m._project = '{"format": 2, "maps": null}'
+    assert m.to_rustgis_project() == original
+    # Subsequent mutators must still work without AttributeError
+    m.set_zoom(8)
+    assert m.zoom == 8.0
