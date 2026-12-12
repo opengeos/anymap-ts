@@ -26,6 +26,7 @@ import { StateManager } from '../core/StateManager';
 import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { createGaussianSplatLayer } from './gaussianSplatLayer';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -7223,6 +7224,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         pointSize: Number(kwargs.pointSize ?? 12.0),
         opacity: Number(kwargs.opacity ?? 0.95),
         maxSplats: Number(kwargs.maxSplats ?? 500_000),
+        format: (kwargs.format as 'auto' | 'splat' | 'ply' | 'spz' | undefined) ?? 'auto',
       }).then((layer) => {
         if (!this.isAsyncLayerOpActive(id, token) || !this.map) return;
         if (this.map.getLayer(id)) {
@@ -7231,6 +7233,72 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         this.map.addLayer(layer);
       }),
     );
+  }
+
+  protected override onIndoorFloorChange(
+    floor: string | number,
+    targetLayers: string[],
+    floorProperty: string,
+  ): void {
+    if (!this.map) return;
+    for (const lid of targetLayers) {
+      if (this.map.getLayer(lid)) {
+        this.map.setFilter(lid, ['==', ['get', floorProperty], floor]);
+      }
+    }
+  }
+
+  protected override onSunPositionChange(azimuth: number, altitude: number): void {
+    if (!this.map) return;
+    const polar = Math.max(0, Math.min(90, 90 - altitude));
+    const intensity = altitude > 0 ? Math.min(1, 0.25 + (altitude / 90) * 0.75) : 0.15;
+    try {
+      this.map.setLight({
+        anchor: 'map',
+        position: [1.5, ((azimuth % 360) + 360) % 360, polar],
+        intensity,
+      });
+    } catch {
+      // Ignore if current style lacks 3D light support
+    }
+  }
+
+  protected override onSpatialSelection(
+    selection: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map) return;
+    const [minX, minY, maxX, maxY] = selection.bbox;
+    const opts = targetLayers && targetLayers.length > 0 ? { layers: targetLayers } : undefined;
+    let candidates: maplibregl.MapGeoJSONFeature[] = [];
+    try {
+      candidates = this.map.queryRenderedFeatures(
+        [
+          [minX, minY],
+          [maxX, maxY],
+        ],
+        opts,
+      );
+    } catch {
+      return;
+    }
+
+    const selected: Array<Record<string, unknown>> = [];
+    for (const feat of candidates) {
+      if (selection.mode === 'lasso' && feat.geometry?.type === 'Point') {
+        const coords = feat.geometry.coordinates as [number, number];
+        const pt = this.map.project(coords);
+        if (!pointInPolygon(pt.x, pt.y, selection.polygon)) {
+          continue;
+        }
+      }
+      selected.push({
+        id: feat.id,
+        layerId: feat.layer?.id,
+        properties: { ...(feat.properties || {}) },
+      });
+    }
+    this.setSelectedFeatures(selected);
   }
 
   destroy(): void {

@@ -74,6 +74,8 @@ export default defineConfig({
         'maplibre-geoagent': resolve(__dirname, 'examples/maplibre/geoagent_control.html'),
         'maplibre-geoagent-gee': resolve(__dirname, 'examples/maplibre/geoagent_gee.html'),
         'maplibre-pmtiles': resolve(__dirname, 'examples/maplibre/pmtiles_layer.html'),
+        'maplibre-gaussian-splat-3d': resolve(__dirname, 'examples/maplibre/gaussian_splat_3d.html'),
+        'maplibre-brushing-selection': resolve(__dirname, 'examples/maplibre/brushing_selection.html'),
         // Other map libraries
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),
         mapbox: resolve(__dirname, 'examples/mapbox/index.html'),

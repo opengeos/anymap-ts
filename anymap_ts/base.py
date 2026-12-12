@@ -787,6 +787,93 @@ class MapWidget(anywidget.AnyWidget):
         self.selected_features = list(features)
         self._call_js_method_ephemeral("setSelectedFeatures", features=list(features))
 
+    def add_indoor_control(
+        self,
+        floors: list[int | str],
+        target_layers: list[str] | None = None,
+        floor_property: str = "level",
+        active_floor: int | str | None = None,
+        title: str = "Floor",
+        position: str = "top-right",
+    ) -> None:
+        """Add an interactive indoor floor switcher filtering target layers by floor property."""
+        self.call_js_method(
+            "addIndoorControl",
+            floors=list(floors),
+            targetLayers=list(target_layers or []),
+            floorProperty=floor_property,
+            activeFloor=active_floor,
+            title=title,
+            position=position,
+        )
+
+    def remove_indoor_control(self) -> None:
+        """Remove the indoor floor switcher control."""
+        self.call_js_method("removeIndoorControl")
+
+    def set_sun_position(
+        self,
+        dt: Any = None,
+        azimuth: float | None = None,
+        altitude: float | None = None,
+        lat: float | None = None,
+        lng: float | None = None,
+    ) -> dict[str, float]:
+        """Set 3D map sun lighting from a UTC datetime or explicit azimuth/altitude angles."""
+        from .solar import solar_position
+
+        if azimuth is None or altitude is None:
+            use_lng = float(lng) if lng is not None else float(self.center[0])
+            use_lat = float(lat) if lat is not None else float(self.center[1])
+            pos = solar_position(use_lat, use_lng, dt=dt)
+            az = float(pos["azimuth"]) if azimuth is None else float(azimuth)
+            alt = float(pos["altitude"]) if altitude is None else float(altitude)
+        else:
+            az = float(azimuth)
+            alt = float(altitude)
+        self.call_js_method("setSunPosition", azimuth=az, altitude=alt)
+        return {"azimuth": az, "altitude": alt}
+
+    def add_sun_control(
+        self,
+        initial_hour: float = 14.0,
+        day_of_year: int = 172,
+        lat: float | None = None,
+        lng: float | None = None,
+        position: str = "top-left",
+    ) -> None:
+        """Add an interactive solar lighting slider control to the map."""
+        self.call_js_method(
+            "addSunControl",
+            initialHour=float(initial_hour),
+            dayOfYear=int(day_of_year),
+            lat=float(lat) if lat is not None else float(self.center[1]),
+            lng=float(lng) if lng is not None else float(self.center[0]),
+            position=position,
+        )
+
+    def remove_sun_control(self) -> None:
+        """Remove the interactive solar lighting slider control."""
+        self.call_js_method("removeSunControl")
+
+    def add_selection_control(
+        self,
+        mode: str = "none",
+        target_layers: list[str] | None = None,
+        position: str = "top-left",
+    ) -> None:
+        """Add an interactive Box/Lasso spatial selection toolbar for reactive brushing."""
+        self.call_js_method(
+            "addSelectionControl",
+            mode=mode,
+            targetLayers=list(target_layers) if target_layers else None,
+            position=position,
+        )
+
+    def remove_selection_control(self) -> None:
+        """Remove the Box/Lasso spatial selection toolbar."""
+        self.call_js_method("removeSelectionControl")
+
     def add_time_control(
         self,
         steps: list[Any],
