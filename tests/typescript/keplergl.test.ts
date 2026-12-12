@@ -1,0 +1,72 @@
+import { expect, it, vi } from 'vitest';
+import kepler from '../../src/keplergl/index';
+import { createMockModel } from './helpers/mockModel';
+
+it('publishes a pending edit with the newer Python camera and ignores a config echo', () => {
+  const model = createMockModel({ center: [1, 2], zoom: 3 });
+  const el = document.createElement('div');
+  document.body.append(el);
+  const unsubscribe = vi.fn();
+  vi.useFakeTimers();
+  const cleanup = kepler.render({ model: model as any, el });
+  try {
+    // Mount a synchronous store so the camera change lands during the
+    // editor debounce, independently of network and WebGL timing.
+    const frame = el.querySelector('iframe')!;
+    const win = frame.contentWindow!;
+    win.document.body.innerHTML = '<div id="app"></div>';
+    const config = {
+      mapState: { longitude: 1, latitude: 2, zoom: 3 },
+      visState: { layers: [{ config: { label: 'Before' } }] },
+    };
+    let notify = () => {};
+    const store = {
+      subscribe(fn: () => void) {
+        notify = fn;
+        return unsubscribe;
+      },
+      getState: () => ({ keplerGl: { map: { visState: { datasets: {} } } } }),
+      dispatch: vi.fn(),
+    };
+    const updateMap = vi.fn();
+    Object.assign(win, {
+      React: { createElement: vi.fn() },
+      ReactDOM: {
+        createRoot: () => ({ render: vi.fn(), unmount: vi.fn() }),
+        flushSync: (fn: () => void) => fn(),
+      },
+      ReactRedux: {},
+      Redux: { createStore: () => store, combineReducers: vi.fn(), applyMiddleware: vi.fn() },
+      KeplerGl: {
+        keplerGlReducer: { initialState: vi.fn() },
+        enhanceReduxMiddleware: () => [],
+        KeplerGlSchema: { getConfigToSave: () => ({ version: 'v1', config }) },
+        addDataToMap: vi.fn(),
+        updateMap,
+      },
+    });
+    frame.dispatchEvent(new Event('load'));
+    frame.onload = null;
+    win.dispatchEvent(new Event('pointerdown'));
+    config.visState.layers[0].config.label = 'After';
+    notify();
+    model.set('center', [12, 40]);
+    model.set('zoom', 5);
+    model.trigger('change:center');
+    model.trigger('change:zoom');
+    vi.advanceTimersByTime(250);
+
+    const camera = { longitude: 12, latitude: 40, zoom: 5 };
+    expect(model.get('config')).toMatchObject({ mapState: camera, visState: config.visState });
+    expect(updateMap).toHaveBeenCalledWith(camera);
+    model.trigger('change:config');
+    vi.advanceTimersByTime(250);
+    expect(updateMap).toHaveBeenCalledTimes(1);
+    expect(model.save_changes).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    el.remove();
+    vi.useRealTimers();
+  }
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+});

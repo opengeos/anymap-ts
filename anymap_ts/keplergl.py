@@ -277,7 +277,10 @@ class KeplerGLMap(MapWidget):
                 data.get("rows"), list
             ):
                 return data
-            raise ValueError("Expected GeoJSON or a dataset with fields and rows")
+            raise ValueError(
+                "Expected GeoJSON or a dataset with fields and rows. "
+                "For column-oriented dictionaries, use pd.DataFrame(columns)."
+            )
 
         # Handle file path
         if isinstance(data, (str, Path)):

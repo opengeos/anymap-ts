@@ -168,7 +168,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   function mount() {
     const win = frame.contentWindow as Runtime;
     const { React, ReactDOM, ReactRedux, Redux, KeplerGl: k } = win;
-    const app = win.document.getElementById('app')!;
+    const app = win.document.getElementById('app');
+    if (!app) return; // An initial about:blank load can precede srcdoc.
     if (!k || !React || !ReactDOM || !Redux || !ReactRedux) {
       app.textContent = 'Could not load Kepler.gl. Check your connection to cdn.jsdelivr.net.';
       return;
@@ -223,7 +224,11 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       config = local.config;
       syncing = true;
       try {
-        if (!cameraPending) {
+        if (cameraPending) {
+          // The editor snapshot predates the Python move. Preserve the new
+          // camera in config as well as in the standalone traits.
+          Object.assign(local.config.mapState, { longitude: center[0], latitude: center[1], zoom });
+        } else {
           const { longitude, latitude, zoom: level } = saved.config.mapState;
           center = [longitude, latitude];
           zoom = level;
@@ -335,8 +340,14 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
         // Python mirrors camera changes in mapState for subsequent exports.
         // Keep the current editor and datasets mounted during these moves.
         const view = next.mapState ?? {};
-        center = [view.longitude ?? center[0], view.latitude ?? center[1]];
-        zoom = view.zoom ?? zoom;
+        const lng = view.longitude ?? center[0];
+        const lat = view.latitude ?? center[1];
+        const level = view.zoom ?? zoom;
+        // A model echo must not interrupt a gesture that has continued
+        // since the last published snapshot.
+        if (lng === center[0] && lat === center[1] && level === zoom) return;
+        center = [lng, lat];
+        zoom = level;
         cameraPending = true;
       } else {
         configPending = true;
