@@ -113,7 +113,9 @@ def measure_3d_distance(
     vertical = z2 - z1
     distance_3d = math.hypot(horizontal, vertical)
     slope_deg = (
-        math.degrees(math.atan2(abs(vertical), horizontal)) if horizontal > 0 else 90.0
+        math.degrees(math.atan2(abs(vertical), horizontal))
+        if horizontal > 0
+        else (0.0 if vertical == 0 else 90.0)
     )
     return {
         "horizontal_m": round(horizontal, 3),

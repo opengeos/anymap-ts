@@ -62,6 +62,19 @@ class BrushLink:
                                 if peer is src or not hasattr(peer, tname):
                                     continue
                                 if isinstance(new_val, list):
+                                    old_peer = getattr(peer, tname, None)
+                                    is_near_equal_bbox = (
+                                        tname == "viewport_bounds"
+                                        and isinstance(old_peer, list)
+                                        and len(old_peer) == 4
+                                        and len(new_val) == 4
+                                        and all(
+                                            abs(float(a) - float(b)) < 1e-5
+                                            for a, b in zip(old_peer, new_val)
+                                        )
+                                    )
+                                    if is_near_equal_bbox:
+                                        continue
                                     setattr(peer, tname, list(new_val))
                                     if (
                                         tname == "viewport_bounds"
