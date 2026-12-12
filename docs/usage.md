@@ -14,6 +14,8 @@
 | `PotreeViewer` | Potree | High-density LiDAR point cloud visualization |
 | `GeoLibreMap` | GeoLibre | Full web GIS workbench embedded via `postMessage` bridge |
 | `GoogleMapsMap` | Google Maps JS API | Roadmap/satellite/hybrid/terrain, live traffic/transit/bicycling, Street View, GeoJSON, heatmaps |
+| `RustGISMap` | RustGIS WebAssembly | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles, `.rgis` project sync |
+| `ArcGISMap` | ArcGIS Maps SDK 4.x | 2D MapView & 3D SceneView, FeatureLayer, MapImageLayer, WebMap/WebScene, Legend, LayerList |
 | `D3GeoMap` | D3-Geo (`d3-geo`) | Offline pure-SVG cartography, 20+ projections, TopoJSON, choropleths, bubbles, native SVG export |
 
 ## MapLibre GL JS (Default)
@@ -143,6 +145,28 @@ from anymap_ts import GoogleMapsMap
 m = GoogleMapsMap(center=[-122.4194, 37.7749], zoom=12, map_type="hybrid", traffic=True)
 m.add_marker(-122.4194, 37.7749, popup="San Francisco")
 m.add_layer_control()
+m
+```
+
+## RustGIS (Embedded WebAssembly GIS)
+
+```python
+from anymap_ts import RustGISMap
+
+m = RustGISMap(center=[-122.4194, 37.7749], zoom=10, projection="globe", basemap="Atlas")
+m.add_basemap("OpenStreetMap")
+m
+```
+
+## ArcGIS Maps SDK
+
+```python
+from anymap_ts import ArcGISMap
+
+# Public basemaps work without a key; set ARCGIS_API_KEY for arcgis/* basemaps
+m = ArcGISMap(center=[-122.4194, 37.7749], zoom=11, basemap="topo-vector")
+m.add_layer_control()
+m.add_legend()
 m
 ```
 

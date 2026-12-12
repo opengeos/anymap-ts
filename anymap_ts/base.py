@@ -1383,6 +1383,7 @@ class MapWidget(anywidget.AnyWidget):
         if cls is MapWidget:
             backend = str(spec.get("backend", "maplibre")).lower()
             from . import (
+                ArcGISMap,
                 CesiumMap,
                 D3GeoMap,
                 DeckGLMap,
@@ -1394,6 +1395,7 @@ class MapWidget(anywidget.AnyWidget):
                 MapLibreMap,
                 OpenLayersMap,
                 PotreeViewer,
+                RustGISMap,
             )
 
             registry: dict[str, type[MapWidget]] = {
@@ -1407,6 +1409,8 @@ class MapWidget(anywidget.AnyWidget):
                 "potree": PotreeViewer,
                 "geolibre": GeoLibreMap,
                 "googlemaps": GoogleMapsMap,
+                "rustgis": RustGISMap,
+                "arcgis": ArcGISMap,
                 "d3geo": D3GeoMap,
             }
             if backend not in registry:

@@ -41,6 +41,9 @@ nav = [
       { "Zarr Layer" = "typescript/examples/zarr_layer.md" },
     ] },
   ] },
+  { "ArcGIS" = [
+    { "arcgis" = "arcgis/arcgis.md" },
+  ] },
   { "Cesium" = [
     { "cesium" = "cesium/cesium.md" },
   ] },
@@ -176,6 +179,9 @@ nav = [
     { "multiple_point_clouds" = "potree/multiple_point_clouds.md" },
     { "sample_datasets" = "potree/sample_datasets.md" },
   ] },
+  { "RustGIS" = [
+    { "rustgis" = "rustgis/rustgis.md" },
+  ] },
   { "API Reference" = [
     { "anymap_ts module" = "anymap_ts.md" },
     { "base module" = "base.md" },
@@ -190,6 +196,8 @@ nav = [
     { "potree module" = "potree.md" },
     { "geolibre module" = "geolibre.md" },
     { "googlemaps module" = "googlemaps.md" },
+    { "rustgis module" = "rustgis.md" },
+    { "arcgis module" = "arcgis.md" },
     { "d3geo module" = "d3geo.md" },
     { "adapters module" = "adapters.md" },
     { "ai_control module" = "ai_control.md" },

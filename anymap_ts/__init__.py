@@ -7,6 +7,7 @@ from anymap_ts.ai_control import (
     describe_state,
     validate_action,
 )
+from anymap_ts.arcgis import ArcGISMap
 from anymap_ts.base import MapWidget
 from anymap_ts.brushing import BrushLink, link_brushing
 from anymap_ts.cdn import (
@@ -50,6 +51,7 @@ from anymap_ts.raster_math import (
     compute_hillshade,
     compute_slope,
 )
+from anymap_ts.rustgis import RustGISMap
 from anymap_ts.solar import (
     compute_viewshed,
     estimate_cut_fill_volume,
@@ -127,5 +129,7 @@ __all__ = [
     "PotreeViewer",
     "GeoLibreMap",
     "GoogleMapsMap",
+    "RustGISMap",
+    "ArcGISMap",
     "D3GeoMap",
 ]
