@@ -958,6 +958,82 @@ class MapWidget(anywidget.AnyWidget):
             return None
         return html
 
+    def to_image(
+        self,
+        filepath: str | Path,
+        width: int = 1280,
+        height: int = 720,
+        dpi: int = 150,
+        title: str | None = None,
+        subtitle: str | None = None,
+        legend_items: list[dict[str, str]] | None = None,
+        legend_title: str | None = None,
+        north_arrow: bool = False,
+        scale_bar: bool = False,
+        attribution: str | None = None,
+        wait_ms: int = 2500,
+        use_cdn: bool | None = False,
+        cdn_url: str | None = None,
+    ) -> Path:
+        """Export this map to a static PNG/JPEG/WEBP image via headless Chromium."""
+        from .export import export_map_image
+
+        return export_map_image(
+            self,
+            filepath=filepath,
+            width=width,
+            height=height,
+            dpi=dpi,
+            title=title,
+            subtitle=subtitle,
+            legend_items=legend_items,
+            legend_title=legend_title,
+            north_arrow=north_arrow,
+            scale_bar=scale_bar,
+            attribution=attribution,
+            wait_ms=wait_ms,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+        )
+
+    def to_pdf(
+        self,
+        filepath: str | Path,
+        width: int = 1280,
+        height: int = 720,
+        dpi: int = 150,
+        title: str | None = None,
+        subtitle: str | None = None,
+        legend_items: list[dict[str, str]] | None = None,
+        legend_title: str | None = None,
+        north_arrow: bool = True,
+        scale_bar: bool = True,
+        attribution: str | None = None,
+        wait_ms: int = 2500,
+        use_cdn: bool | None = False,
+        cdn_url: str | None = None,
+    ) -> Path:
+        """Export this map to a publication-ready PDF layout."""
+        from .export import export_map_pdf
+
+        return export_map_pdf(
+            self,
+            filepath=filepath,
+            width=width,
+            height=height,
+            dpi=dpi,
+            title=title,
+            subtitle=subtitle,
+            legend_items=legend_items,
+            legend_title=legend_title,
+            north_arrow=north_arrow,
+            scale_bar=scale_bar,
+            attribution=attribution,
+            wait_ms=wait_ms,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+        )
+
     # -------------------------------------------------------------------------
     # Declarative Project Serialization (to_dict / from_dict / save / load)
     # -------------------------------------------------------------------------

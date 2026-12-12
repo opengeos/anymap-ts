@@ -11,6 +11,8 @@ nav = [
   { "Home" = "index.md" },
   { "Installation" = "installation.md" },
   { "Usage" = "usage.md" },
+  { "Choosing a Backend" = "backend_comparison.md" },
+  { "Web App Frameworks" = "webapps.md" },
   { "Contributing" = "contributing.md" },
   { "Changelog" = "https://github.com/opengeos/anymap-ts/releases" },
   { "Report Issues" = "https://github.com/opengeos/anymap-ts/issues" },
@@ -62,6 +64,9 @@ nav = [
     { "tile_layer" = "deckgl/tile_layer.md" },
     { "trips_layer" = "deckgl/trips_layer.md" },
     { "wms_layer" = "deckgl/wms_layer.md" },
+  ] },
+  { "GeoLibre" = [
+    { "geolibre" = "geolibre/geolibre.md" },
   ] },
   { "KeplerGL" = [
     { "keplergl" = "keplergl/keplergl.md" },
@@ -161,6 +166,7 @@ nav = [
     { "cesium module" = "cesium.md" },
     { "keplergl module" = "keplergl.md" },
     { "potree module" = "potree.md" },
+    { "geolibre module" = "geolibre.md" },
     { "utils module" = "utils.md" },
   ] },
 ]

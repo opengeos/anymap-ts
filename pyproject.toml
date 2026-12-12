@@ -47,6 +47,16 @@ raster = [
 webapps = [
     "solara>=1.57.2",
 ]
+analytics = [
+    "pyarrow>=15.0.0",
+    "duckdb>=1.0.0",
+    "xarray>=2024.1.0",
+    "mapclassify>=2.6.0",
+]
+export = [
+    "playwright>=1.45.0",
+    "pillow>=10.0.0",
+]
 all = [
     "anymap-ts[vector,raster,webapps]",
 ]
