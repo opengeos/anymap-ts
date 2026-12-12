@@ -193,4 +193,4 @@ private getDefaultStyle(geometryType: string): Record<string, unknown> {
 - **Renderer**: `src/leaflet/LeafletRenderer.ts`
 - **Types**: `src/types/leaflet.ts`
 
-See also: [Python notebook example](../../notebooks/leaflet.ipynb)
+See also: [Python notebook example](../../leaflet/leaflet.md)

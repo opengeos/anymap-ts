@@ -138,4 +138,4 @@ The `coordinate_system` parameter supports:
 - **DeckGL Handler**: `src/deckgl/DeckGLRenderer.ts`
 - **Layer Adapter**: `src/maplibre/adapters/DeckLayerAdapter.ts`
 
-See also: [Python notebook example](../../notebooks/pointcloud_layer.ipynb)
+See also: [Python notebook example](../../maplibre/pointcloud_layer.md)

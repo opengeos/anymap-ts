@@ -148,4 +148,4 @@ This shows the triangular mesh used for GPU reprojection, useful for debugging p
 - **Layer Adapter**: `src/maplibre/adapters/COGLayerAdapter.ts`
 - **Layer with Opacity**: `src/maplibre/layers/COGLayerWithOpacity.ts`
 
-See also: [Python notebook example](../../notebooks/cog_layer.ipynb)
+See also: [Python notebook example](../../maplibre/cog_layer.md)
