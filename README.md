@@ -43,6 +43,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 | **RustGIS** | `RustGISMap` | Embedded RustGIS WebAssembly GIS | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
 | **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Living Atlas, native Legend/LayerList |
 | **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography (`d3-geo`) | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG export |
+| **Azure Maps** | `AzureMapsMap` | Microsoft Azure Maps Web SDK v3 (CDN) | Road/night/satellite styles, live traffic, weather radar/infrared, heatmaps, 3D camera pitch, custom XYZ tiles |
 
 ## Installation
 

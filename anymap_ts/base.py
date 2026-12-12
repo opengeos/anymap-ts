@@ -1384,6 +1384,7 @@ class MapWidget(anywidget.AnyWidget):
             backend = str(spec.get("backend", "maplibre")).lower()
             from . import (
                 ArcGISMap,
+                AzureMapsMap,
                 CesiumMap,
                 D3GeoMap,
                 DeckGLMap,
@@ -1412,6 +1413,7 @@ class MapWidget(anywidget.AnyWidget):
                 "rustgis": RustGISMap,
                 "arcgis": ArcGISMap,
                 "d3geo": D3GeoMap,
+                "azuremaps": AzureMapsMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")

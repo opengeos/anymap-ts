@@ -44,6 +44,9 @@ nav = [
   { "ArcGIS" = [
     { "arcgis" = "arcgis/arcgis.md" },
   ] },
+  { "AzureMaps" = [
+    { "azuremaps" = "azuremaps/azuremaps.md" },
+  ] },
   { "Cesium" = [
     { "cesium" = "cesium/cesium.md" },
   ] },
@@ -199,6 +202,7 @@ nav = [
     { "rustgis module" = "rustgis.md" },
     { "arcgis module" = "arcgis.md" },
     { "d3geo module" = "d3geo.md" },
+    { "azuremaps module" = "azuremaps.md" },
     { "adapters module" = "adapters.md" },
     { "ai_control module" = "ai_control.md" },
     { "analysis module" = "analysis.md" },

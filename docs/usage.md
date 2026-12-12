@@ -17,6 +17,7 @@
 | `RustGISMap` | RustGIS WebAssembly | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles, `.rgis` project sync |
 | `ArcGISMap` | ArcGIS Maps SDK 4.x | 2D MapView & 3D SceneView, FeatureLayer, MapImageLayer, WebMap/WebScene, Legend, LayerList |
 | `D3GeoMap` | D3-Geo (`d3-geo`) | Offline pure-SVG cartography, 20+ projections, TopoJSON, choropleths, bubbles, native SVG export |
+| `AzureMapsMap` | Azure Maps Web SDK v3 | Road/night/satellite styles, live traffic, weather radar, heatmaps, custom XYZ tiles |
 
 ## MapLibre GL JS (Default)
 
@@ -178,6 +179,19 @@ from anymap_ts import D3GeoMap
 m = D3GeoMap(projection="equalEarth", graticule=True)
 m.add_choropleth(regions_geojson, column="value", cmap="viridis")
 m.add_layer_control()
+m
+```
+
+## Azure Maps
+
+```python
+from anymap_ts import AzureMapsMap
+
+# Requires AZURE_MAPS_KEY environment variable (or pass subscription_key="...")
+m = AzureMapsMap(center=[-122.33, 47.61], zoom=11, style="road")
+m.set_traffic(incidents=True, flow="relative")
+m.add_marker(-122.33, 47.61, title="Seattle", popup="Azure Maps Web SDK v3")
+m.add_control("zoom", position="top-left")
 m
 ```
 

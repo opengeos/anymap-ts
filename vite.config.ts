@@ -83,6 +83,7 @@ export default defineConfig({
         // Other map libraries
         arcgis: resolve(__dirname, 'examples/arcgis/index.html'),
         d3geo: resolve(__dirname, 'examples/d3geo/index.html'),
+        azuremaps: resolve(__dirname, 'examples/azuremaps/index.html'),
         googlemaps: resolve(__dirname, 'examples/googlemaps/index.html'),
         rustgis: resolve(__dirname, 'examples/rustgis/index.html'),
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),
