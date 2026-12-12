@@ -627,6 +627,34 @@ class MapWidget(anywidget.AnyWidget):
         self.selected_features = list(features)
         self.call_js_method("setSelectedFeatures", features=list(features))
 
+    def add_time_control(
+        self,
+        steps: list[Any],
+        labels: list[str] | None = None,
+        target_layer: str | None = None,
+        time_property: str | None = None,
+        mode: str = "filter",
+        interval_ms: int = 500,
+        loop: bool = True,
+        position: str = "bottom-left",
+        on_step: Callable[[int, Any], None] | None = None,
+    ) -> Any:
+        """Attach a unified spatiotemporal playback bar driving temporal map updates."""
+        from .timeline import add_time_control as _add_time_control
+
+        return _add_time_control(
+            self,
+            steps=steps,
+            labels=labels,
+            target_layer=target_layer,
+            time_property=time_property,
+            mode=mode,
+            interval_ms=interval_ms,
+            loop=loop,
+            position=position,
+            on_step=on_step,
+        )
+
     def on_map_event(self, event_type: str, handler: Callable) -> None:
         """Register an event handler.
 

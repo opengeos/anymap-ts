@@ -485,23 +485,83 @@ def compute_breaks(
         breaks = [min_val + i * interval for i in range(k + 1)]
         return breaks
 
-    elif classification == "natural_breaks":
-        # Jenks natural breaks - requires jenkspy
+    elif classification in ("natural_breaks", "fisher_jenks"):
+        # Try mapclassify first, then jenkspy, then quantile fallback for fisher_jenks
+        try:
+            import mapclassify
+
+            cls = mapclassify.FisherJenks(values, k=k)
+            return [min_val] + [float(b) for b in cls.bins]
+        except ImportError:
+            pass
         try:
             import jenkspy
 
             jenks_breaks: list[float] = list(jenkspy.jenks_breaks(values, n_classes=k))
             return jenks_breaks
         except ImportError:
+            if classification == "fisher_jenks":
+                # Pure-Python quantile fallback when neither mapclassify nor jenkspy is installed
+                breaks = [min_val]
+                for i in range(1, k):
+                    idx = int(len(sorted_values) * i / k)
+                    breaks.append(sorted_values[idx])
+                breaks.append(max_val)
+                return breaks
             raise ImportError(
-                "jenkspy is required for natural_breaks classification. "
+                "jenkspy or mapclassify is required for natural_breaks classification. "
                 "Install with: pip install jenkspy"
             )
+
+    elif classification == "headtail_breaks":
+        breaks = [min_val]
+        subset = sorted_values[:]
+        while len(breaks) < k and len(subset) > 1:
+            mean_val = sum(subset) / len(subset)
+            breaks.append(mean_val)
+            tail = [v for v in subset if v > mean_val]
+            if not tail or len(tail) == len(subset):
+                break
+            subset = tail
+        while len(breaks) < k:
+            breaks.append(max_val)
+        breaks.append(max_val)
+        return breaks[: k + 1]
+
+    elif classification == "std_mean":
+        mean_val = sum(sorted_values) / len(sorted_values)
+        var = sum((v - mean_val) ** 2 for v in sorted_values) / max(1, len(sorted_values))
+        std = var**0.5
+        if std == 0:
+            return [min_val + (max_val - min_val) * i / k for i in range(k + 1)]
+        half = k / 2.0
+        breaks = [min_val]
+        for i in range(1, k):
+            edge = mean_val + (i - half) * std
+            breaks.append(max(min_val, min(max_val, edge)))
+        breaks.append(max_val)
+        return sorted(breaks)
+
+    elif classification == "box_plot":
+        n = len(sorted_values)
+        q1 = sorted_values[int(n * 0.25)]
+        med = sorted_values[int(n * 0.5)]
+        q3 = sorted_values[int(n * 0.75)]
+        iqr = q3 - q1
+        low_hinge = max(min_val, q1 - 1.5 * iqr)
+        high_hinge = min(max_val, q3 + 1.5 * iqr)
+        candidates = [min_val, low_hinge, q1, med, q3, high_hinge, max_val]
+        if len(candidates) >= k + 1:
+            step = (len(candidates) - 1) / k
+            return [candidates[round(i * step)] for i in range(k + 1)]
+        interval = (max_val - min_val) / k
+        return [min_val + i * interval for i in range(k + 1)]
 
     else:
         raise ValueError(
             f"Unknown classification method '{classification}'. "
-            "Options: 'quantile', 'equal_interval', 'natural_breaks', 'manual'"
+            "Options: 'quantile', 'equal_interval', 'natural_breaks', "
+            "'fisher_jenks', 'headtail_breaks', 'std_mean', 'box_plot', 'manual'"
         )
 
 

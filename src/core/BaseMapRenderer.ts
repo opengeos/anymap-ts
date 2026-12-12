@@ -42,6 +42,8 @@ export abstract class BaseMapRenderer<TMap> {
   protected rpcHandlers: Map<string, RpcHandler> = new Map();
   protected pendingCallBuffers: Map<number, DataView[]> = new Map();
   protected modelListeners: Array<() => void> = [];
+  private timelineEl: HTMLDivElement | null = null;
+  private timelineTimer: ReturnType<typeof setInterval> | null = null;
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
   private callChain: Promise<void> | null = null;
@@ -65,6 +67,9 @@ export abstract class BaseMapRenderer<TMap> {
         return '';
       }
     });
+    this.registerMethod('addUnifiedTimeControl', this.handleAddUnifiedTimeControl.bind(this));
+    this.registerMethod('removeUnifiedTimeControl', this.handleRemoveUnifiedTimeControl.bind(this));
+    this.registerMethod('setTimeControlStep', this.handleSetTimeControlStep.bind(this));
   }
 
   /**
@@ -283,10 +288,132 @@ export abstract class BaseMapRenderer<TMap> {
   }
 
   /**
+   * Unified spatiotemporal playback control rendered as an accessible overlay.
+   */
+  protected handleAddUnifiedTimeControl(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveUnifiedTimeControl([], {});
+
+    const steps = (kwargs.steps as unknown[]) || [];
+    const labels = (kwargs.labels as string[]) || steps.map((s) => String(s));
+    const intervalMs = Math.max(50, Number(kwargs.intervalMs ?? 500));
+    const loop = kwargs.loop !== false;
+    const position = String(kwargs.position || 'bottom-left');
+    if (steps.length === 0) return;
+
+    const div = document.createElement('div');
+    div.className = 'anymap-unified-timeline';
+    div.style.cssText =
+      'position:absolute;z-index:1000;background:rgba(15,23,42,0.9);color:#f8fafc;' +
+      'padding:8px 12px;border-radius:8px;display:flex;align-items:center;gap:8px;' +
+      'font-size:12px;font-family:system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,0.35);';
+    if (position.includes('top')) div.style.top = '12px';
+    else div.style.bottom = '16px';
+    if (position.includes('right')) div.style.right = '12px';
+    else div.style.left = '12px';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.textContent = 'Play';
+    playBtn.style.cssText =
+      'background:#2563eb;color:#fff;border:0;border-radius:4px;padding:4px 8px;cursor:pointer;font-size:12px;';
+
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = String(Math.max(0, steps.length - 1));
+    slider.value = '0';
+    slider.style.cssText = 'width:180px;cursor:pointer;';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'anymap-timeline-label';
+    labelEl.textContent = labels[0] || '';
+    labelEl.style.cssText = 'min-width:64px;text-align:right;font-variant-numeric:tabular-nums;';
+
+    const emitStep = (idx: number) => {
+      slider.value = String(idx);
+      labelEl.textContent = labels[idx] || String(steps[idx] ?? '');
+      this.sendEvent('time_control_change', {
+        index: idx,
+        value: steps[idx],
+        label: labels[idx],
+      });
+    };
+
+    slider.addEventListener('input', () => {
+      emitStep(Number(slider.value));
+    });
+
+    playBtn.addEventListener('click', () => {
+      if (this.timelineTimer !== null) {
+        clearInterval(this.timelineTimer);
+        this.timelineTimer = null;
+        playBtn.textContent = 'Play';
+      } else {
+        playBtn.textContent = 'Pause';
+        this.timelineTimer = setInterval(() => {
+          const cur = Number(slider.value);
+          const next = cur + 1;
+          if (next >= steps.length) {
+            if (loop) {
+              emitStep(0);
+            } else if (this.timelineTimer !== null) {
+              clearInterval(this.timelineTimer);
+              this.timelineTimer = null;
+              playBtn.textContent = 'Play';
+            }
+          } else {
+            emitStep(next);
+          }
+        }, intervalMs);
+      }
+    });
+
+    div.appendChild(playBtn);
+    div.appendChild(slider);
+    div.appendChild(labelEl);
+    this.mapContainer.appendChild(div);
+    this.timelineEl = div;
+  }
+
+  protected handleSetTimeControlStep(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.timelineEl) return;
+    const slider = this.timelineEl.querySelector('input[type="range"]') as HTMLInputElement | null;
+    const labelEl = this.timelineEl.querySelector('.anymap-timeline-label') as HTMLSpanElement | null;
+    if (slider && typeof kwargs.index === 'number') {
+      slider.value = String(kwargs.index);
+    }
+    if (labelEl && kwargs.label !== undefined) {
+      labelEl.textContent = String(kwargs.label);
+    }
+  }
+
+  protected handleRemoveUnifiedTimeControl(
+    _args: unknown[],
+    _kwargs: Record<string, unknown>,
+  ): void {
+    if (this.timelineTimer !== null) {
+      clearInterval(this.timelineTimer);
+      this.timelineTimer = null;
+    }
+    if (this.timelineEl) {
+      this.timelineEl.remove();
+      this.timelineEl = null;
+    }
+  }
+
+  /**
    * Remove model trait listeners and close the async call queue so queued,
    * unstarted calls do not run after destruction.
    */
   protected removeModelListeners(): void {
+    this.handleRemoveUnifiedTimeControl([], {});
     this.callQueueClosed = true;
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];

@@ -21,6 +21,7 @@ from .mixins import (
     GLDeckOverlayMixin,
     LidarMixin,
 )
+from .ogc import OGCMixin
 from .utils import (
     fetch_geojson,
     get_bounds,
@@ -206,6 +207,7 @@ class MapLibreMap(
     GLDeckOverlayMixin,
     LidarMixin,
     AnimationMixin,
+    OGCMixin,
     MapWidget,
 ):
     """Interactive map widget using MapLibre GL JS.
@@ -5049,6 +5051,46 @@ class MapLibreMap(
     # -------------------------------------------------------------------------
     # HTML Export
     # -------------------------------------------------------------------------
+
+    def add_gaussian_splat(
+        self,
+        url: str,
+        lng: float,
+        lat: float,
+        altitude: float = 0.0,
+        scale: float = 1.0,
+        point_size: float = 12.0,
+        opacity: float = 0.95,
+        max_splats: int = 500_000,
+        name: str | None = None,
+    ) -> str:
+        """Add a 3D Gaussian Splatting (``.splat``) layer placed at ``(lng, lat, altitude)``."""
+        layer_id = name or self._next_id("splat")
+        self.call_js_method(
+            "addGaussianSplat",
+            id=layer_id,
+            url=url,
+            lng=lng,
+            lat=lat,
+            altitude=altitude,
+            scale=scale,
+            pointSize=point_size,
+            opacity=opacity,
+            maxSplats=max_splats,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "gaussian-splat", "url": url},
+        }
+        return layer_id
+
+    def remove_gaussian_splat(self, name: str) -> None:
+        """Remove a 3D Gaussian Splat layer by ID."""
+        self.call_js_method("removeGaussianSplat", name)
+        if name in self._layers:
+            layers = dict(self._layers)
+            del layers[name]
+            self._layers = layers
 
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built MapLibre bundle."""

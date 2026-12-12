@@ -18,6 +18,7 @@ from .mixins import (
     GLDeckOverlayMixin,
     LidarMixin,
 )
+from .ogc import OGCMixin
 from .utils import (
     fetch_geojson,
     get_bounds,
@@ -44,6 +45,7 @@ class MapboxMap(
     GLDeckOverlayMixin,
     LidarMixin,
     AnimationMixin,
+    OGCMixin,
     MapWidget,
 ):
     """Interactive map widget using Mapbox GL JS.

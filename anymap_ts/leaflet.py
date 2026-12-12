@@ -10,6 +10,7 @@ import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .ogc import OGCMixin
 from .utils import fetch_geojson, get_bounds, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -85,7 +86,7 @@ def _compute_thresholds(values: list[float], n_classes: int = 7) -> list[float]:
     return [mn + step * i for i in range(1, n_classes)]
 
 
-class LeafletMap(MapWidget):
+class LeafletMap(OGCMixin, MapWidget):
     """Interactive map widget using Leaflet.
 
     This class provides a Python interface to Leaflet maps with

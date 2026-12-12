@@ -25,6 +25,7 @@ import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
 import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { createGaussianSplatLayer } from './gaussianSplatLayer';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
@@ -460,6 +461,8 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('addGeoParquetLayer', this.handleAddGeoParquetLayer.bind(this));
     this.registerMethod('removeGeoParquetLayer', this.handleRemoveLayer.bind(this));
     this.registerMethod('querySql', this.handleQuerySql.bind(this));
+    this.registerMethod('addGaussianSplat', this.handleAddGaussianSplat.bind(this));
+    this.registerMethod('removeGaussianSplat', this.handleRemoveLayer.bind(this));
 
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
@@ -7171,6 +7174,37 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
           paint: kwargs.paint as Record<string, unknown> | undefined,
           fitBounds: Boolean(kwargs.fitBounds),
         });
+      }),
+    );
+  }
+
+  private handleAddGaussianSplat(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `splat-${++this.fallbackIdCounter}`;
+    const url = kwargs.url as string | undefined;
+    if (!url) return;
+
+    this.runDetached(
+      'addGaussianSplat',
+      createGaussianSplatLayer({
+        id,
+        url,
+        lng: Number(kwargs.lng ?? 0),
+        lat: Number(kwargs.lat ?? 0),
+        altitude: Number(kwargs.altitude ?? 0),
+        scale: Number(kwargs.scale ?? 1.0),
+        pointSize: Number(kwargs.pointSize ?? 12.0),
+        opacity: Number(kwargs.opacity ?? 0.95),
+        maxSplats: Number(kwargs.maxSplats ?? 500_000),
+      }).then((layer) => {
+        if (!this.map) return;
+        if (this.map.getLayer(id)) {
+          this.map.removeLayer(id);
+        }
+        this.map.addLayer(layer);
       }),
     );
   }
