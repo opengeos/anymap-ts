@@ -3,8 +3,9 @@
  *
  * 1. Strips invalid `content-type: multipart/byteranges` headers sent by potree-core on GET
  *    Range requests (CDNs such as jsDelivr/Cloudflare reject that header with HTTP 400).
- * 2. Transparently supports HTTP servers that ignore Range requests and return HTTP 200
- *    (e.g. `python -m http.server`) by caching and slicing the full buffer once.
+ * 2. Coordinates initial Range requests and transparently supports HTTP servers that ignore
+ *    Range requests and return HTTP 200 by caching and slicing the full buffer once
+ *    (capped at 256 MB).
  * 3. Preserves URL query parameters across relative octree node fetches.
  * 4. Circuit-breaks repeated permanent HTTP failures so potree-core's Potree 2.0 loader
  *    cannot enter an infinite per-frame retry loop.
@@ -22,6 +23,9 @@ export interface ParsedPointCloudUrl {
 }
 
 const MAX_RETRIES_PER_KEY = 2;
+const MAX_FULL_CACHE_BYTES = 256 * 1024 * 1024;
+const PERMANENT_URL_STATUSES = new Set([401, 403, 404, 410]);
+const PERMANENT_RANGE_STATUSES = new Set([400, 416]);
 
 /**
  * Split a point cloud URL into baseUrl, filename, and query string.
@@ -86,6 +90,8 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
   private readonly search: string;
   private readonly abortController = new AbortController();
   private readonly fullFileCache = new Map<string, Promise<ArrayBuffer>>();
+  private readonly rangeSupportKnown = new Set<string>();
+  private readonly rangeProbes = new Map<string, Promise<void>>();
   private readonly failureCounts = new Map<string, number>();
   private readonly permanentFailures = new Set<string>();
   private readonly onErrorCallback?: (message: string) => void;
@@ -114,16 +120,23 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
       throw new DOMException('Request aborted', 'AbortError');
     }
 
+    const isReq = typeof Request !== 'undefined' && input instanceof Request;
     const urlStr = typeof input === 'string'
       ? input
       : input instanceof URL
         ? input.toString()
         : input.url;
 
-    const headers = new Headers(init?.headers);
-    const method = (init?.method ?? 'GET').toUpperCase();
+    // Preserve Request headers and method when `input` is a Request instance.
+    const headers = new Headers(isReq ? input.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers.set(key, value);
+      });
+    }
+    const method = (init?.method ?? (isReq ? input.method : 'GET')).toUpperCase();
 
-    // Strip invalid `content-type: multipart/byteranges` on GET requests
+    // Strip invalid `content-type: multipart/byteranges` on GET/HEAD requests
     // (potree-core's OctreeLoader sets it, causing HTTP 400 on jsDelivr/Cloudflare).
     if (method === 'GET' || method === 'HEAD') {
       headers.delete('content-type');
@@ -137,51 +150,165 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
       throw new Error(`Aborted repeated fetch for failed resource: ${urlStr}`);
     }
 
-    // If a previous Range request revealed this server ignores Range headers,
-    // serve directly from the cached full ArrayBuffer.
-    if (byteRange && this.fullFileCache.has(urlStr)) {
-      const fullBuf = await this.fullFileCache.get(urlStr)!;
-      const [start, end] = byteRange;
-      return new Response(fullBuf.slice(start, end + 1), {
-        status: 206,
-        headers: { 'Content-Type': 'application/octet-stream' },
-      });
+    // Coordinate the very first Range request for each URL so concurrent node
+    // requests do not trigger duplicate full-file downloads on non-Range servers.
+    const probeRef: { resolve: (() => void) | null } = { resolve: null };
+    if (byteRange) {
+      while (this.rangeProbes.has(urlStr)) {
+        await this.rangeProbes.get(urlStr);
+        if (this.abortController.signal.aborted) {
+          throw new DOMException('Request aborted', 'AbortError');
+        }
+      }
+      if (this.fullFileCache.has(urlStr)) {
+        return this.serveFromFullCache(urlStr, byteRange, cacheKey);
+      }
+      if (!this.rangeSupportKnown.has(urlStr)) {
+        const probePromise = new Promise<void>((resolve) => {
+          probeRef.resolve = resolve;
+        });
+        this.rangeProbes.set(urlStr, probePromise);
+      }
     }
 
     const cleanInit: RequestInit = {
+      ...(isReq
+        ? {
+            mode: input.mode,
+            credentials: input.credentials,
+            cache: input.cache,
+            redirect: input.redirect,
+            referrer: input.referrer,
+            integrity: input.integrity,
+          }
+        : {}),
       ...init,
+      method,
       headers,
       signal: this.abortController.signal,
     };
 
     try {
-      const response = await globalThis.fetch(urlStr, cleanInit);
-
-      if (!response.ok) {
-        const isPermanent = response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404 || response.status === 410;
-        this.recordFailure(cacheKey, urlStr, isPermanent, `HTTP ${response.status} ${response.statusText} (${urlStr})`);
-        throw new Error(`HTTP ${response.status} ${response.statusText} fetching ${urlStr}`);
+      let response: Response;
+      try {
+        response = await globalThis.fetch(urlStr, cleanInit);
+      } catch (error) {
+        if ((error as Error)?.name === 'AbortError') {
+          throw error;
+        }
+        const msg = error instanceof Error ? error.message : String(error);
+        this.recordFailure(cacheKey, urlStr, false, false, msg);
+        throw error;
       }
 
-      // Server returned HTTP 200 to a Range request: cache the full file and slice.
+      if (!response.ok) {
+        const isUrlPermanent = PERMANENT_URL_STATUSES.has(response.status);
+        const isRangePermanent =
+          PERMANENT_RANGE_STATUSES.has(response.status) ||
+          (response.status === 400 && !rangeHeader);
+        const msg = `HTTP ${response.status} ${response.statusText} fetching ${urlStr}`;
+        this.recordFailure(
+          cacheKey,
+          urlStr,
+          isUrlPermanent || isRangePermanent,
+          isUrlPermanent || (!rangeHeader && response.status === 400),
+          msg
+        );
+        throw new Error(msg);
+      }
+
+      // Server honored Range (HTTP 206): allow concurrent range fetches without waiting.
+      if (byteRange && response.status === 206) {
+        this.rangeSupportKnown.add(urlStr);
+        return response;
+      }
+
+      // Server returned HTTP 200 to a Range request: cache the full file (up to size cap)
+      // and slice the requested byte range.
       if (byteRange && response.status === 200) {
-        const fullPromise = response.arrayBuffer();
-        this.fullFileCache.set(urlStr, fullPromise);
-        const fullBuf = await fullPromise;
-        const [start, end] = byteRange;
-        return new Response(fullBuf.slice(start, end + 1), {
-          status: 206,
-          headers: { 'Content-Type': 'application/octet-stream' },
-        });
+        const declaredLen = Number(response.headers.get('content-length') ?? '0');
+        if (Number.isFinite(declaredLen) && declaredLen > MAX_FULL_CACHE_BYTES) {
+          const msg = `Server ignored HTTP Range for ${urlStr} (${declaredLen} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`;
+          this.recordFailure(cacheKey, urlStr, true, true, msg);
+          throw new Error(msg);
+        }
+
+        if (!this.fullFileCache.has(urlStr)) {
+          const fullPromise = response.arrayBuffer().then((buf) => {
+            if (buf.byteLength > MAX_FULL_CACHE_BYTES) {
+              this.fullFileCache.delete(urlStr);
+              throw new Error(
+                `Server ignored HTTP Range for ${urlStr} (${buf.byteLength} bytes exceeds ${MAX_FULL_CACHE_BYTES}-byte fallback limit)`
+              );
+            }
+            return buf;
+          });
+          fullPromise.catch(() => {
+            if (this.fullFileCache.get(urlStr) === fullPromise) {
+              this.fullFileCache.delete(urlStr);
+            }
+          });
+          this.fullFileCache.set(urlStr, fullPromise);
+        } else {
+          void response.body?.cancel?.().catch(() => {});
+        }
+
+        // Release waiters now that fullFileCache is populated
+        if (probeRef.resolve) {
+          this.rangeProbes.delete(urlStr);
+          probeRef.resolve();
+          probeRef.resolve = null;
+        }
+
+        return this.serveFromFullCache(urlStr, byteRange, cacheKey);
       }
 
       return response;
+    } finally {
+      if (probeRef.resolve) {
+        this.rangeProbes.delete(urlStr);
+        probeRef.resolve();
+        probeRef.resolve = null;
+      }
+    }
+  }
+
+  private async serveFromFullCache(
+    urlStr: string,
+    byteRange: [number, number],
+    cacheKey: string
+  ): Promise<Response> {
+    const cachedPromise = this.fullFileCache.get(urlStr);
+    if (!cachedPromise) {
+      throw new Error(`Cache entry disappeared for ${urlStr}`);
+    }
+    try {
+      const fullBuf = await cachedPromise;
+      const [start, end] = byteRange;
+      if (start >= fullBuf.byteLength) {
+        const msg = `HTTP 416 Range Not Satisfiable for ${urlStr} (bytes=${start}-${end}, size=${fullBuf.byteLength})`;
+        this.recordFailure(cacheKey, urlStr, true, false, msg);
+        throw new Error(msg);
+      }
+      const clampedEnd = Math.min(end, fullBuf.byteLength - 1);
+      return new Response(fullBuf.slice(start, clampedEnd + 1), {
+        status: 206,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Range': `bytes ${start}-${clampedEnd}/${fullBuf.byteLength}`,
+        },
+      });
     } catch (error) {
+      if (this.fullFileCache.get(urlStr) === cachedPromise) {
+        this.fullFileCache.delete(urlStr);
+      }
       if ((error as Error)?.name === 'AbortError') {
         throw error;
       }
       const msg = error instanceof Error ? error.message : String(error);
-      this.recordFailure(cacheKey, urlStr, false, msg);
+      if (!msg.startsWith('HTTP 416 ')) {
+        this.recordFailure(cacheKey, urlStr, false, false, msg);
+      }
       throw error;
     }
   }
@@ -190,13 +317,14 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
     cacheKey: string,
     urlStr: string,
     isPermanent: boolean,
+    poisonWholeUrl: boolean,
     message: string
   ): void {
     const count = (this.failureCounts.get(cacheKey) ?? 0) + 1;
     this.failureCounts.set(cacheKey, count);
     if (isPermanent || count >= MAX_RETRIES_PER_KEY) {
       this.permanentFailures.add(cacheKey);
-      if (isPermanent) {
+      if (poisonWholeUrl) {
         this.permanentFailures.add(urlStr);
       }
       if (!this.reportedError && this.onErrorCallback) {
@@ -209,6 +337,8 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
   dispose(): void {
     this.abortController.abort();
     this.fullFileCache.clear();
+    this.rangeSupportKnown.clear();
+    this.rangeProbes.clear();
     this.failureCounts.clear();
     this.permanentFailures.clear();
   }

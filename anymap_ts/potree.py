@@ -8,8 +8,17 @@ clipping boxes, point picking, and an interactive overlay control panel.
 
 from __future__ import annotations
 
+import atexit
+import mimetypes
+import re
+import secrets
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
+from urllib.parse import quote, unquote, urlparse
+from urllib.request import url2pathname
 
 import traitlets
 
@@ -17,6 +26,321 @@ from .base import MapWidget
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
+
+_REMOTE_URL_RE = re.compile(r"^(?:https?://|blob:|data:|//)", re.IGNORECASE)
+_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
+_STREAM_CHUNK_SIZE = 64 * 1024
+
+
+class _LocalPotreeServer:
+    """Thread-safe localhost HTTP server with Range and CORS support for Potree files.
+
+    Binds strictly to ``127.0.0.1`` on an ephemeral OS-assigned port and only
+    serves files inside explicitly registered point cloud directories, guarded
+    by per-directory random mount tokens and strict path-traversal checks.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._mounts_by_token: Dict[str, Path] = {}
+        self._tokens_by_dir: Dict[Path, str] = {}
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def port(self) -> int:
+        self._ensure_started()
+        assert self._httpd is not None
+        return int(self._httpd.server_address[1])
+
+    def _ensure_started(self) -> None:
+        if self._httpd is not None:
+            return
+        with self._lock:
+            if self._httpd is not None:
+                return
+            server_ref = self
+
+            class _Handler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, format: str, *args: Any) -> None:
+                    # Suppress noisy stdout/stderr logging in Jupyter notebooks.
+                    return
+
+                def _send_cors_headers(self) -> None:
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.send_header(
+                        "Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"
+                    )
+                    self.send_header(
+                        "Access-Control-Allow-Headers", "Range, Content-Type"
+                    )
+                    self.send_header(
+                        "Access-Control-Expose-Headers",
+                        "Content-Length, Content-Range, Accept-Ranges",
+                    )
+
+                def _resolve_target(self) -> Optional[Path]:
+                    parsed = urlparse(self.path)
+                    raw_path = unquote(parsed.path)
+                    if "\x00" in raw_path:
+                        return None
+                    parts = [p for p in raw_path.split("/") if p]
+                    if len(parts) < 3 or parts[0] != "pc":
+                        return None
+                    token = parts[1]
+                    rel_parts = parts[2:]
+                    if any(p in (".", "..") for p in rel_parts):
+                        return None
+                    root = server_ref._get_mount(token)
+                    if root is None:
+                        return None
+                    try:
+                        candidate = root.joinpath(*rel_parts).resolve(strict=True)
+                    except OSError:
+                        return None
+                    if not candidate.is_file():
+                        return None
+                    try:
+                        candidate.relative_to(root)
+                    except ValueError:
+                        return None
+                    return candidate
+
+                def do_OPTIONS(self) -> None:  # noqa: N802
+                    self.send_response(HTTPStatus.NO_CONTENT)
+                    self._send_cors_headers()
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+                def do_HEAD(self) -> None:  # noqa: N802
+                    self._serve_file(send_body=False)
+
+                def do_GET(self) -> None:  # noqa: N802
+                    self._serve_file(send_body=True)
+
+                def _serve_file(self, send_body: bool) -> None:
+                    target = self._resolve_target()
+                    if target is None:
+                        self.send_response(HTTPStatus.NOT_FOUND)
+                        self._send_cors_headers()
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+
+                    file_size = target.stat().st_size
+                    content_type = _guess_potree_mime(target)
+                    range_header = self.headers.get("Range")
+
+                    start = 0
+                    end = file_size - 1
+                    status = HTTPStatus.OK
+
+                    if range_header:
+                        match = _BYTE_RANGE_RE.match(range_header.strip())
+                        if not match or (not match.group(1) and not match.group(2)):
+                            self.send_response(
+                                HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+                            )
+                            self._send_cors_headers()
+                            self.send_header("Content-Range", f"bytes */{file_size}")
+                            self.send_header("Content-Length", "0")
+                            self.end_headers()
+                            return
+
+                        start_str, end_str = match.group(1), match.group(2)
+                        if start_str == "":
+                            suffix_len = int(end_str)
+                            if suffix_len <= 0 or file_size == 0:
+                                self.send_response(
+                                    HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+                                )
+                                self._send_cors_headers()
+                                self.send_header(
+                                    "Content-Range", f"bytes */{file_size}"
+                                )
+                                self.send_header("Content-Length", "0")
+                                self.end_headers()
+                                return
+                            start = max(0, file_size - suffix_len)
+                            end = file_size - 1
+                        else:
+                            start = int(start_str)
+                            end = (
+                                int(end_str) if end_str != "" else max(file_size - 1, 0)
+                            )
+                            if start >= file_size or end < start:
+                                self.send_response(
+                                    HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+                                )
+                                self._send_cors_headers()
+                                self.send_header(
+                                    "Content-Range", f"bytes */{file_size}"
+                                )
+                                self.send_header("Content-Length", "0")
+                                self.end_headers()
+                                return
+                            end = min(end, file_size - 1)
+                        status = HTTPStatus.PARTIAL_CONTENT
+
+                    content_length = 0 if file_size == 0 else (end - start + 1)
+
+                    self.send_response(status)
+                    self._send_cors_headers()
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    if status == HTTPStatus.PARTIAL_CONTENT:
+                        self.send_header(
+                            "Content-Range", f"bytes {start}-{end}/{file_size}"
+                        )
+                    self.send_header("Content-Length", str(content_length))
+                    self.end_headers()
+
+                    if not send_body or content_length == 0:
+                        return
+
+                    try:
+                        with target.open("rb") as fh:
+                            fh.seek(start)
+                            remaining = content_length
+                            while remaining > 0:
+                                chunk = fh.read(min(_STREAM_CHUNK_SIZE, remaining))
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                                remaining -= len(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+            httpd.daemon_threads = True
+            thread = threading.Thread(
+                target=httpd.serve_forever,
+                name="anymap-potree-local-server",
+                daemon=True,
+            )
+            thread.start()
+            self._httpd = httpd
+            self._thread = thread
+
+    def _get_mount(self, token: str) -> Optional[Path]:
+        with self._lock:
+            return self._mounts_by_token.get(token)
+
+    def mount_file(self, file_path: Path) -> str:
+        """Mount ``file_path.parent`` and return a localhost URL for ``file_path``."""
+        resolved = file_path.expanduser().resolve(strict=True)
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Potree metadata file not found: {file_path}")
+        root_dir = resolved.parent
+        self._ensure_started()
+        with self._lock:
+            token = self._tokens_by_dir.get(root_dir)
+            if token is None:
+                token = secrets.token_urlsafe(12)
+                self._tokens_by_dir[root_dir] = token
+                self._mounts_by_token[token] = root_dir
+            port = int(self._httpd.server_address[1])  # type: ignore[union-attr]
+        encoded_name = quote(resolved.name)
+        return f"http://127.0.0.1:{port}/pc/{token}/{encoded_name}"
+
+    def stop(self) -> None:
+        """Shut down the local HTTP server and clear registered mounts."""
+        with self._lock:
+            httpd = self._httpd
+            thread = self._thread
+            self._httpd = None
+            self._thread = None
+            self._mounts_by_token.clear()
+            self._tokens_by_dir.clear()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+
+def _guess_potree_mime(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return "application/json"
+    if suffix == ".js":
+        return "application/javascript"
+    if suffix in (".bin", ".hrc", ".las", ".laz"):
+        return "application/octet-stream"
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+_local_potree_server = _LocalPotreeServer()
+atexit.register(_local_potree_server.stop)
+
+
+def stop_local_potree_server() -> None:
+    """Stop the background localhost server used for local Potree point clouds."""
+    _local_potree_server.stop()
+
+
+def _resolve_local_potree_entry(path: Path) -> Path:
+    """Resolve a local file or Potree folder to ``metadata.json`` or ``cloud.js``."""
+    expanded = path.expanduser()
+    if not expanded.exists():
+        raise FileNotFoundError(f"Local point cloud path does not exist: {path}")
+    if expanded.is_dir():
+        for candidate in ("metadata.json", "cloud.js"):
+            entry = expanded / candidate
+            if entry.is_file():
+                return entry
+        raise FileNotFoundError(
+            f"No Potree metadata.json or cloud.js found in directory: {expanded}"
+        )
+    if not expanded.is_file():
+        raise FileNotFoundError(f"Local point cloud path is not a file: {expanded}")
+    return expanded
+
+
+def _resolve_point_cloud_url(
+    url_or_path: Union[str, Path], *, require_local: bool = False
+) -> str:
+    """Return an HTTP(S) URL for a remote URL or a local Potree path.
+
+    Local paths (``Path`` objects, ``file://`` URLs, existing local files or
+    Potree directories, or absolute filesystem paths) are served via a
+    localhost Range/CORS-capable HTTP server.
+    """
+    if isinstance(url_or_path, Path):
+        entry = _resolve_local_potree_entry(url_or_path)
+        return _local_potree_server.mount_file(entry)
+
+    raw = url_or_path.strip()
+    if not require_local and _REMOTE_URL_RE.match(raw):
+        return raw
+
+    if raw.lower().startswith("file://"):
+        parsed = urlparse(raw)
+        local_path = Path(url2pathname(unquote(parsed.path)))
+        entry = _resolve_local_potree_entry(local_path)
+        return _local_potree_server.mount_file(entry)
+
+    expanded = Path(raw).expanduser()
+    if expanded.exists():
+        entry = _resolve_local_potree_entry(expanded)
+        return _local_potree_server.mount_file(entry)
+
+    # Explicit local paths that do not exist should fail fast with a clear error.
+    is_explicit_local = (
+        require_local
+        or raw.startswith(("~", "./", "../", ".\\", "..\\"))
+        or (
+            expanded.is_absolute()
+            and not raw.startswith(("/files/", "/static/", "/lab/", "/tree/"))
+        )
+    )
+    if is_explicit_local:
+        raise FileNotFoundError(f"Local point cloud path does not exist: {raw}")
+
+    return raw
 
 
 class PotreeViewer(MapWidget):
@@ -30,7 +354,8 @@ class PotreeViewer(MapWidget):
     Example:
         >>> from anymap_ts import PotreeViewer
         >>> viewer = PotreeViewer()
-        >>> viewer.load_point_cloud("https://potree.github.io/potree/pointclouds/lion_takanawa/cloud.js")
+        >>> url = "https://potree.github.io/potree/pointclouds/lion_takanawa/cloud.js"
+        >>> viewer.load_point_cloud(url)
         >>> viewer
     """
 
@@ -114,7 +439,7 @@ class PotreeViewer(MapWidget):
 
     def load_point_cloud(
         self,
-        url: str,
+        url: Union[str, Path],
         name: Optional[str] = None,
         visible: bool = True,
         point_size: Optional[float] = None,
@@ -128,10 +453,16 @@ class PotreeViewer(MapWidget):
         fit_to_screen: bool = True,
         **kwargs,
     ) -> str:
-        """Load a Potree 1.x (``cloud.js``) or Potree 2.0 (``metadata.json``) point cloud.
+        """Load a Potree 1.x or 2.0 point cloud from a URL or local path.
+
+        Supports both remote HTTP(S) URLs and local filesystem paths (either a
+        Potree directory or a ``cloud.js`` / ``metadata.json`` file). Local
+        paths are automatically served over a background localhost HTTP server
+        with CORS and HTTP Range support.
 
         Args:
-            url: URL to point cloud metadata (``cloud.js`` or ``metadata.json``).
+            url: HTTP(S) URL or local filesystem path to a Potree directory,
+                ``cloud.js``, or ``metadata.json`` file.
             name: Point cloud name (auto-generated if omitted).
             visible: Whether point cloud is visible.
             point_size: Point size (overrides viewer default).
@@ -154,7 +485,13 @@ class PotreeViewer(MapWidget):
         Returns:
             The point cloud identifier.
         """
-        cloud_id = name or self._next_id("pointcloud", sep="_")
+        resolved_url = _resolve_point_cloud_url(url)
+        if name is None:
+            cloud_id = self._next_id("pointcloud", sep="_")
+            while cloud_id in self.point_clouds:
+                cloud_id = self._next_id("pointcloud", sep="_")
+        else:
+            cloud_id = name
 
         material: Dict[str, Any] = {
             "size": point_size if point_size is not None else self.point_size,
@@ -175,7 +512,7 @@ class PotreeViewer(MapWidget):
         self.point_clouds = {
             **self.point_clouds,
             cloud_id: {
-                "url": url,
+                "url": resolved_url,
                 "name": cloud_id,
                 "visible": visible,
                 "fit_to_screen": fit_to_screen,
@@ -185,13 +522,77 @@ class PotreeViewer(MapWidget):
 
         self.call_js_method(
             "loadPointCloud",
-            url=url,
+            url=resolved_url,
             name=cloud_id,
             visible=visible,
             fitToScreen=fit_to_screen,
             material=material,
         )
         return cloud_id
+
+    def load_local_point_cloud(
+        self,
+        path: Union[str, Path],
+        name: Optional[str] = None,
+        visible: bool = True,
+        point_size: Optional[float] = None,
+        point_size_type: str = "adaptive",
+        shape: str = "circle",
+        color: Optional[str] = None,
+        point_color_type: Optional[str] = None,
+        gradient: Optional[str] = None,
+        elevation_range: Optional[Tuple[float, float]] = None,
+        opacity: Optional[float] = None,
+        fit_to_screen: bool = True,
+        **kwargs,
+    ) -> str:
+        """Load a local Potree 1.x or 2.0 point cloud directory or metadata file.
+
+        Starts a localhost HTTP server with CORS and HTTP byte-range support so
+        the browser can stream octree nodes directly from disk.
+
+        Args:
+            path: Local path to a Potree directory (containing ``metadata.json``
+                or ``cloud.js``) or directly to ``metadata.json`` / ``cloud.js``.
+            name: Point cloud name (defaults to the directory name when omitted).
+            visible: Whether point cloud is visible.
+            point_size: Point size (overrides viewer default).
+            point_size_type: ``'fixed'``, ``'attenuated'``, or ``'adaptive'``.
+            shape: Point shape (``'square'``, ``'circle'``, or ``'paraboloid'``).
+            color: Solid point color hex string.
+            point_color_type: Color attribute mode.
+            gradient: Color gradient name.
+            elevation_range: Optional ``(min_z, max_z)`` tuple.
+            opacity: Point opacity between 0.0 and 1.0.
+            fit_to_screen: Automatically frame the camera on the loaded point cloud.
+            **kwargs: Additional material options.
+
+        Returns:
+            The point cloud identifier.
+        """
+        resolved_url = _resolve_point_cloud_url(path, require_local=True)
+        if name is None:
+            raw = str(path).strip()
+            if raw.lower().startswith("file://"):
+                p = Path(url2pathname(unquote(urlparse(raw).path)))
+            else:
+                p = Path(path).expanduser()
+            name = p.name if p.is_dir() else p.parent.name
+        return self.load_point_cloud(
+            url=resolved_url,
+            name=name,
+            visible=visible,
+            point_size=point_size,
+            point_size_type=point_size_type,
+            shape=shape,
+            color=color,
+            point_color_type=point_color_type,
+            gradient=gradient,
+            elevation_range=elevation_range,
+            opacity=opacity,
+            fit_to_screen=fit_to_screen,
+            **kwargs,
+        )
 
     def remove_point_cloud(self, name: str) -> None:
         """Remove a point cloud.
@@ -507,7 +908,12 @@ class PotreeViewer(MapWidget):
         Returns:
             The annotation identifier.
         """
-        ann_id = annotation_id or self._next_id("annotation", sep="_")
+        if annotation_id is None:
+            ann_id = self._next_id("annotation", sep="_")
+            while ann_id in self.annotations:
+                ann_id = self._next_id("annotation", sep="_")
+        else:
+            ann_id = annotation_id
         entry: Dict[str, Any] = {
             "id": ann_id,
             "position": [float(position[0]), float(position[1]), float(position[2])],
@@ -571,7 +977,13 @@ class PotreeViewer(MapWidget):
         Returns:
             The clip box identifier.
         """
-        cid = box_id or self._next_id("clipbox", sep="_")
+        existing_ids = {b.get("id") for b in self.clip_boxes}
+        if box_id is None:
+            cid = self._next_id("clipbox", sep="_")
+            while cid in existing_ids:
+                cid = self._next_id("clipbox", sep="_")
+        else:
+            cid = box_id
         entry: Dict[str, Any] = {
             "id": cid,
             "center": [float(center[0]), float(center[1]), float(center[2])],

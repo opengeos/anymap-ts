@@ -325,6 +325,7 @@ const POTREE_UI_CSS = `
   cursor: pointer;
 }
 .anymap-potree-annotation-pin {
+  appearance: none;
   background: rgba(15, 20, 32, 0.88);
   color: #f8fafc;
   border: 1px solid rgba(56, 189, 248, 0.65);
@@ -332,13 +333,18 @@ const POTREE_UI_CSS = `
   padding: 4px 8px;
   font-size: 11px;
   font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
   white-space: nowrap;
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
   transition: background 0.15s, border-color 0.15s;
 }
-.anymap-potree-annotation-pin:hover {
+.anymap-potree-annotation-pin:hover,
+.anymap-potree-annotation-pin:focus-visible {
   background: rgba(30, 41, 59, 0.96);
   border-color: #7dd3fc;
+  outline: 2px solid rgba(125, 211, 252, 0.6);
+  outline-offset: 1px;
 }
 .anymap-potree-annotation-desc {
   display: none;
@@ -565,15 +571,18 @@ export class PotreeUI {
     const colorModes: Array<[PointColorTypeName, string]> = [
       ['rgb', 'RGB'],
       ['elevation', 'Elevation'],
+      ['rgb_height', 'RGB + Elevation'],
       ['intensity', 'Intensity'],
       ['intensity_gradient', 'Intensity Gradient'],
       ['classification', 'Classification'],
       ['normal', 'Normal'],
+      ['phong', 'Phong'],
       ['lod', 'Level of Detail'],
       ['depth', 'Depth'],
       ['color', 'Solid Color'],
       ['return_number', 'Return Number'],
       ['source', 'Source ID'],
+      ['composite', 'Composite'],
     ];
     for (const [val, text] of colorModes) {
       const opt = document.createElement('option');
@@ -734,17 +743,23 @@ export class PotreeUI {
     this.edlStrengthValEl = strengthControl.valEl;
     edlSec.appendChild(strengthControl.el);
 
-    const emitEDL = (): void => {
+    this.edlCheckbox.addEventListener('change', () => {
       const enabled = this.edlCheckbox!.checked;
+      this.lastState.edlEnabled = enabled;
+      this.callbacks.onEDLChange(enabled, this.lastState.edlRadius, this.lastState.edlStrength);
+    });
+    this.edlRadiusInput.addEventListener('input', () => {
       const radius = parseFloat(this.edlRadiusInput!.value);
-      const strength = parseFloat(this.edlStrengthInput!.value);
+      this.lastState.edlRadius = radius;
       this.edlRadiusValEl!.textContent = radius.toFixed(1);
+      this.callbacks.onEDLChange(this.lastState.edlEnabled, radius, this.lastState.edlStrength);
+    });
+    this.edlStrengthInput.addEventListener('input', () => {
+      const strength = parseFloat(this.edlStrengthInput!.value);
+      this.lastState.edlStrength = strength;
       this.edlStrengthValEl!.textContent = strength.toFixed(1);
-      this.callbacks.onEDLChange(enabled, radius, strength);
-    };
-    this.edlCheckbox.addEventListener('change', emitEDL);
-    this.edlRadiusInput.addEventListener('input', emitEDL);
-    this.edlStrengthInput.addEventListener('input', emitEDL);
+      this.callbacks.onEDLChange(this.lastState.edlEnabled, this.lastState.edlRadius, strength);
+    });
 
     // Background color
     const bgRow = document.createElement('div');
@@ -893,6 +908,12 @@ export class PotreeUI {
 
   private renderCloudList(clouds: Array<{ name: string; visible: boolean; loaded: boolean }>): void {
     if (!this.cloudListEl) return;
+
+    // Remember keyboard focus inside the cloud list before updating rows
+    const active = document.activeElement as HTMLElement | null;
+    const focusedCloud = active?.dataset.cloudName;
+    const focusedRole = active?.dataset.cloudRole;
+
     this.cloudListEl.innerHTML = '';
 
     if (clouds.length === 0) {
@@ -904,6 +925,7 @@ export class PotreeUI {
       return;
     }
 
+    let restoreTarget: HTMLElement | null = null;
     for (const cloud of clouds) {
       const item = document.createElement('div');
       item.className = 'anymap-potree-cloud-item';
@@ -911,11 +933,17 @@ export class PotreeUI {
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = cloud.visible;
+      cb.dataset.cloudName = cloud.name;
+      cb.dataset.cloudRole = 'visibility';
+      cb.setAttribute('aria-label', `Toggle visibility for ${cloud.name}`);
       cb.style.accentColor = '#38bdf8';
       cb.style.cursor = 'pointer';
       cb.addEventListener('change', () => {
         this.callbacks.onCloudVisibilityChange(cloud.name, cb.checked);
       });
+      if (focusedCloud === cloud.name && focusedRole === 'visibility') {
+        restoreTarget = cb;
+      }
 
       const nameEl = document.createElement('span');
       nameEl.className = 'anymap-potree-cloud-name';
@@ -926,16 +954,23 @@ export class PotreeUI {
       flyBtn.type = 'button';
       flyBtn.className = 'anymap-potree-btn';
       flyBtn.textContent = 'Fly';
+      flyBtn.dataset.cloudName = cloud.name;
+      flyBtn.dataset.cloudRole = 'fly';
       flyBtn.style.padding = '2px 6px';
       flyBtn.addEventListener('click', () => {
         this.callbacks.onCloudFlyTo(cloud.name);
       });
+      if (focusedCloud === cloud.name && focusedRole === 'fly') {
+        restoreTarget = flyBtn;
+      }
 
       item.appendChild(cb);
       item.appendChild(nameEl);
       item.appendChild(flyBtn);
       this.cloudListEl.appendChild(item);
     }
+
+    restoreTarget?.focus();
   }
 
   updateStats(stats: PotreeStats): void {
@@ -997,17 +1032,20 @@ export class PotreeUI {
       const descHtml = ann.description
         ? `<div class="anymap-potree-annotation-desc">${escapeHtml(ann.description)}</div>`
         : '';
-      el.innerHTML = `<div class="anymap-potree-annotation-pin">${escapeHtml(ann.title)}</div>${descHtml}`;
+      el.innerHTML = `<button type="button" class="anymap-potree-annotation-pin">${escapeHtml(ann.title)}</button>${descHtml}`;
 
       const nodeRef = el;
       const annCopy = ann;
-      el.onclick = (e: MouseEvent) => {
-        e.stopPropagation();
-        if (annCopy.description) {
-          nodeRef.classList.toggle('expanded');
-        }
-        this.callbacks.onAnnotationClick(annCopy);
-      };
+      const pinBtn = el.querySelector('.anymap-potree-annotation-pin') as HTMLButtonElement | null;
+      if (pinBtn) {
+        pinBtn.onclick = (e: MouseEvent) => {
+          e.stopPropagation();
+          if (annCopy.description) {
+            nodeRef.classList.toggle('expanded');
+          }
+          this.callbacks.onAnnotationClick(annCopy);
+        };
+      }
     }
   }
 

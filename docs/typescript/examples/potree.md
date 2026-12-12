@@ -18,13 +18,16 @@ viewer = PotreeViewer(
     show_controls=True,
 )
 
-# Load a Potree 1.x (cloud.js) or Potree 2.0 (metadata.json) point cloud
+# Load a remote or local Potree 1.x (cloud.js) or 2.0 (metadata.json) point cloud
 viewer.load_point_cloud(
     "https://potree.github.io/potree/pointclouds/lion_takanawa/cloud.js",
     name="lion",
     point_size_type="adaptive",
     shape="circle",
 )
+
+# Local Potree directories or metadata files are served automatically over localhost:
+# viewer.load_local_point_cloud("/path/to/pointcloud_dir")
 
 # Adjust visualization settings
 viewer.set_point_budget(2_000_000)
@@ -73,4 +76,4 @@ The Potree frontend is organized into three focused modules under `src/potree/`:
 - **Python Widget**: `anymap_ts/potree.py`
 - **Live Example**: `examples/potree/`
 
-See also: [Python notebook example](../potree/potree.md)
+See also: [Python notebook example](../../potree/potree.md)

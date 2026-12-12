@@ -315,6 +315,29 @@ describe('PotreeRequestManager', () => {
     rm.dispose();
   });
 
+  it('preserves Request headers and rejects out-of-EOF ranges on 200 fallback', async () => {
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([10, 20, 30, 40]), { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const rm = new PotreeRequestManager('http://localhost:8000/pc/');
+    const req = new Request('http://localhost:8000/pc/octree.bin', {
+      headers: { Range: 'bytes=1-2', 'content-type': 'multipart/byteranges' },
+    });
+    const res = await rm.fetch(req);
+    expect(res.status).toBe(206);
+    expect(Array.from(new Uint8Array(await res.arrayBuffer()))).toEqual([20, 30]);
+
+    const sentHeaders = fetchMock.mock.calls[0][1]?.headers as Headers;
+    expect(sentHeaders.get('content-type')).toBeNull();
+    expect(sentHeaders.get('range')).toBe('bytes=1-2');
+
+    // Out-of-EOF range should throw HTTP 416 rather than returning empty HTTP 206
+    await expect(
+      rm.fetch('http://localhost:8000/pc/octree.bin', { headers: { Range: 'bytes=4-7' } })
+    ).rejects.toThrow(/416/);
+    rm.dispose();
+  });
+
   it('circuit-breaks permanent 404 failures without hammering the server', async () => {
     const fetchMock = vi.fn(async () => new Response('Not Found', { status: 404, statusText: 'Not Found' }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
@@ -326,6 +349,55 @@ describe('PotreeRequestManager', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
+    rm.dispose();
+  });
+
+  it('retries transient HTTP 503 once instead of double-counting failure', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Busy', { status: 503, statusText: 'Service Unavailable' }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([9, 8, 7]), { status: 206 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const rm = new PotreeRequestManager('https://cdn.example.com/pc/');
+    await expect(
+      rm.fetch('https://cdn.example.com/pc/octree.bin', { headers: { Range: 'bytes=0-2' } })
+    ).rejects.toThrow(/503/);
+
+    const retry = await rm.fetch('https://cdn.example.com/pc/octree.bin', {
+      headers: { Range: 'bytes=0-2' },
+    });
+    expect(retry.status).toBe(206);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    rm.dispose();
+  });
+
+  it('evicts rejected 200-fallback cache entries and records failure', async () => {
+    const brokenResponse = {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers(),
+      arrayBuffer: () => Promise.reject(new Error('stream interrupted')),
+    } as unknown as Response;
+    const goodResponse = new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(brokenResponse)
+      .mockResolvedValueOnce(goodResponse);
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const rm = new PotreeRequestManager('http://localhost:8000/pc/');
+    await expect(
+      rm.fetch('http://localhost:8000/pc/octree.bin', { headers: { Range: 'bytes=0-1' } })
+    ).rejects.toThrow(/stream interrupted/);
+
+    // Evicted rejected promise so a subsequent request can succeed cleanly
+    const res = await rm.fetch('http://localhost:8000/pc/octree.bin', {
+      headers: { Range: 'bytes=0-1' },
+    });
+    expect(res.status).toBe(206);
+    expect(Array.from(new Uint8Array(await res.arrayBuffer()))).toEqual([1, 2]);
     rm.dispose();
   });
 });
@@ -438,7 +510,8 @@ describe('PotreeViewerWidget', () => {
   });
 
   function createPotreeModel(overrides: Record<string, unknown> = {}): PotreeModel {
-    return createMockModel({
+    const base = createMockModel();
+    const defaults: Record<string, unknown> = {
       width: '100%',
       height: '600px',
       point_budget: 1_000_000,
@@ -457,7 +530,11 @@ describe('PotreeViewerWidget', () => {
       camera_target: [0, 0, 0],
       _js_calls: [],
       ...overrides,
-    }) as unknown as PotreeModel;
+    };
+    for (const [k, v] of Object.entries(defaults)) {
+      base.set(k, v);
+    }
+    return base as unknown as PotreeModel;
   }
 
   it('initializes with native Z-up camera and loads point cloud without X-rotation', async () => {
@@ -564,12 +641,28 @@ describe('PotreeViewerWidget', () => {
     await widget.initialize();
     const pco = await widget.loadPointCloud('https://example.com/metadata.json', 'pump');
 
-    widget.setPointColorType('elevation');
-    widget.setGradient('viridis');
-    widget.setElevationRange(10, 90);
-    widget.setOpacity(0.6);
-    widget.addClipBox({ id: 'cb1', center: [105, 204, 52], size: [5, 5, 5], mode: 'include' });
-    widget.addAnnotation({ id: 'ann1', position: [105, 204, 52], title: 'Center' });
+    const trigger = (model as unknown as { trigger: (ev: string, payload: unknown) => void }).trigger;
+    trigger('msg:custom', {
+      type: 'js_calls_replay',
+      calls: [
+        { id: 1, method: 'setPointColorType', args: [], kwargs: { colorType: 'elevation' } },
+        { id: 2, method: 'setGradient', args: [], kwargs: { gradient: 'viridis' } },
+        { id: 3, method: 'setElevationRange', args: [], kwargs: { min: 10, max: 90 } },
+        { id: 4, method: 'setOpacity', args: [], kwargs: { opacity: 0.6 } },
+        {
+          id: 5,
+          method: 'addClipBox',
+          args: [],
+          kwargs: { id: 'cb1', center: [105, 204, 52], size: [5, 5, 5], mode: 'include' },
+        },
+        {
+          id: 6,
+          method: 'addAnnotation',
+          args: [],
+          kwargs: { id: 'ann1', position: [105, 204, 52], title: 'Center' },
+        },
+      ],
+    });
 
     expect(pco!.material.pointColorType).toBe(3);
     expect(pco!.material.gradient).toBe('VIRIDIS');
@@ -580,13 +673,46 @@ describe('PotreeViewerWidget', () => {
     expect(pco!.material.setClipBoxes).toHaveBeenCalled();
     expect(el.querySelector('[data-annotation-id="ann1"]')).not.toBeNull();
 
-    widget.clearClipBoxes();
+    trigger('msg:custom', {
+      type: 'js_call',
+      call: { id: 7, method: 'clearClipBoxes', args: [], kwargs: {} },
+    });
     expect(pco!.material.clipMode).toBe(0);
 
-    widget.clearAnnotations();
+    trigger('msg:custom', {
+      type: 'js_call',
+      call: { id: 8, method: 'clearAnnotations', args: [], kwargs: {} },
+    });
     expect(el.querySelector('[data-annotation-id="ann1"]')).toBeNull();
 
     widget.destroy();
+    el.remove();
+  });
+
+  it('does not attach model listeners if destroyed while initial clouds are loading', async () => {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    mockState.deferNextLoad = true;
+    const model = createPotreeModel({
+      point_clouds: {
+        initial: {
+          url: 'https://example.com/cloud.js',
+          name: 'initial',
+          visible: true,
+          material: {},
+        },
+      },
+    });
+    const onSpy = vi.spyOn(model, 'on');
+    const widget = new PotreeViewerWidget(model, el);
+
+    const initPromise = widget.initialize();
+    await Promise.resolve();
+    widget.destroy();
+    mockState.nextLoadResolver!(mockState.loadedClouds[0].pco);
+    await initPromise;
+
+    expect(onSpy).not.toHaveBeenCalled();
     el.remove();
   });
 });

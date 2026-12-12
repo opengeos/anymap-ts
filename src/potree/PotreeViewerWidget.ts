@@ -216,12 +216,12 @@ export class PotreeViewerWidget {
   private currentBackground = '#000000';
 
   private hasUserCameraOverride = false;
+  private cameraCommandVersion = 0;
   private cameraAnimation: CameraAnimation | null = null;
   private lastSceneRadius = 10;
 
   private lastProcessedCallId = 0;
   private readonly processedCallIds = new Set<number>();
-  private readonly eventQueue: Array<{ type: string; data: unknown; timestamp: number }> = [];
   private animationId = 0;
   private lastStatsUpdate = 0;
   private disposed = false;
@@ -427,14 +427,14 @@ export class PotreeViewerWidget {
     this.canvas.style.display = 'block';
     this.container.appendChild(this.canvas);
 
-    // Read initial traits
-    const fov = this.model.get('fov') || 60;
+    // Read initial traits (use nullish coalescing so explicit 0 values like edl_strength=0.0 are preserved)
+    const fov = this.model.get('fov') ?? 60;
     this.currentBackground = this.model.get('background') || '#000000';
-    this.currentPointBudget = this.model.get('point_budget') || 1_000_000;
-    this.currentPointSize = this.model.get('point_size') || 1.0;
+    this.currentPointBudget = this.model.get('point_budget') ?? 1_000_000;
+    this.currentPointSize = this.model.get('point_size') ?? 1.0;
     this.currentEdlEnabled = this.model.get('edl_enabled') !== false;
-    this.currentEdlRadius = this.model.get('edl_radius') || 1.4;
-    this.currentEdlStrength = this.model.get('edl_strength') || 0.4;
+    this.currentEdlRadius = this.model.get('edl_radius') ?? 1.4;
+    this.currentEdlStrength = this.model.get('edl_strength') ?? 0.4;
     const showControls = this.model.get('show_controls') !== false;
 
     const camPos = this.model.get('camera_position') || DEFAULT_CAMERA_POSITION;
@@ -595,6 +595,8 @@ export class PotreeViewerWidget {
       await Promise.allSettled(loadTasks);
     }
 
+    if (this.disposed) return;
+
     // Listen for model changes and custom comm messages
     this.model.on('change:_js_calls', this.onJsCallsChange);
     this.model.on('msg:custom', this.onCustomMessage);
@@ -700,12 +702,8 @@ export class PotreeViewerWidget {
     if (this.disposed) return;
     try {
       const event = { type, data, timestamp: Date.now() };
-      this.eventQueue.push(event);
-      if (this.eventQueue.length > 50) {
-        this.eventQueue.shift();
-      }
       if (typeof this.model.set === 'function') {
-        this.model.set('_js_events', [...this.eventQueue]);
+        this.model.set('_js_events', [event]);
         this.model.save_changes?.();
       }
     } catch {
@@ -778,8 +776,9 @@ export class PotreeViewerWidget {
     // Deduplicate replay of an already loaded (or loading) cloud at the same URL
     const current = this.pointCloudSources.get(name);
     if (current && current.url === url) {
-      current.material = { ...current.material, ...material };
+      current.material = { ...material };
       current.visible = visible;
+      current.fitToScreen = fitToScreen;
       const existing = this.pointClouds.get(name);
       if (existing) {
         this.applyPointCloudConfig(existing, current.material, current.visible);
@@ -889,28 +888,32 @@ export class PotreeViewerWidget {
 
         return pco;
       } catch (error) {
-        if (this.pointCloudSources.get(name) === source) {
+        const isCurrentSource = this.pointCloudSources.get(name) === source;
+        if (isCurrentSource) {
           this.pointCloudSources.delete(name);
           this.requestManagers.get(name)?.dispose();
           this.requestManagers.delete(name);
         }
         const msg = error instanceof Error ? error.message : String(error);
-        console.error(`Error loading point cloud "${name}" from ${url}:`, error);
-        if (!this.disposed) {
+        if (isCurrentSource && !this.disposed) {
+          console.error(`Error loading point cloud "${name}" from ${url}:`, error);
           this.ui?.showError(`Failed to load "${name}": ${msg}`);
           this.syncCloudListUI();
           this.sendEvent('point_cloud_error', { name, url, error: msg });
         }
         return null;
-      } finally {
-        this.loadingPromises.delete(name);
-        if (this.loadingPromises.size === 0) {
-          this.ui?.setLoading(false);
-        }
       }
     })();
 
     this.loadingPromises.set(name, loadPromise);
+    void loadPromise.finally(() => {
+      if (this.loadingPromises.get(name) === loadPromise) {
+        this.loadingPromises.delete(name);
+      }
+      if (this.loadingPromises.size === 0) {
+        this.ui?.setLoading(false);
+      }
+    });
     return loadPromise;
   }
 
@@ -918,10 +921,21 @@ export class PotreeViewerWidget {
     for (const candidate of ['metadata.json', 'cloud.js']) {
       try {
         const target = await requestManager.getUrl(candidate);
-        const res = await fetch(target, { method: 'HEAD' });
+        const res = await requestManager.fetch(target, { method: 'HEAD' });
         if (res.ok) return candidate;
-      } catch {
-        // Try next candidate
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
+        // Retry with GET in case host rejects HEAD (HTTP 405 / 501)
+        try {
+          const target = await requestManager.getUrl(candidate);
+          const getRes = await requestManager.fetch(target, { method: 'GET' });
+          if (getRes.ok) {
+            void getRes.body?.cancel?.().catch(() => {});
+            return candidate;
+          }
+        } catch (getErr) {
+          if ((getErr as Error)?.name === 'AbortError') throw getErr;
+        }
       }
     }
     return 'cloud.js';
@@ -988,16 +1002,25 @@ export class PotreeViewerWidget {
       if (typeof material.maxSize === 'number') {
         pco.material.maxSize = material.maxSize;
       }
-      if (material.pointSizeType && material.pointSizeType in POINT_SIZE_TYPE_MAP) {
+      if (
+        material.pointSizeType &&
+        Object.prototype.hasOwnProperty.call(POINT_SIZE_TYPE_MAP, material.pointSizeType)
+      ) {
         pco.material.pointSizeType = POINT_SIZE_TYPE_MAP[material.pointSizeType];
       }
-      if (material.shape && material.shape in POINT_SHAPE_MAP) {
+      if (
+        material.shape &&
+        Object.prototype.hasOwnProperty.call(POINT_SHAPE_MAP, material.shape)
+      ) {
         pco.material.shape = POINT_SHAPE_MAP[material.shape];
       }
       if (typeof material.opacity === 'number') {
         pco.material.opacity = material.opacity;
       }
-      if (material.gradient && material.gradient in GRADIENT_MAP) {
+      if (
+        material.gradient &&
+        Object.prototype.hasOwnProperty.call(GRADIENT_MAP, material.gradient)
+      ) {
         pco.material.gradient = GRADIENT_MAP[material.gradient];
       }
       if (
@@ -1031,7 +1054,10 @@ export class PotreeViewerWidget {
         material.pointColorType ?? material.activeAttributeName
       )?.toLowerCase();
 
-      if (requestedColorMode && requestedColorMode in POINT_COLOR_TYPE_MAP) {
+      if (
+        requestedColorMode &&
+        Object.prototype.hasOwnProperty.call(POINT_COLOR_TYPE_MAP, requestedColorMode)
+      ) {
         pco.material.pointColorType = POINT_COLOR_TYPE_MAP[requestedColorMode];
       } else if (material.color) {
         pco.material.pointColorType = PointColorType.COLOR;
@@ -1143,7 +1169,7 @@ export class PotreeViewerWidget {
     this.lastSceneRadius = radius;
 
     const vFovRad = (this.camera.fov * Math.PI) / 180;
-    const aspect = Math.max(this.camera.aspect || 1, 0.4);
+    const aspect = Math.max(this.camera.aspect || 1, 0.01);
     const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * aspect);
     const minFov = Math.min(vFovRad, hFovRad);
     const distance = (radius / Math.sin(minFov / 2)) * 1.15;
@@ -1194,6 +1220,7 @@ export class PotreeViewerWidget {
 
   setCameraPosition(x: number, y: number, z: number): void {
     if (!this.camera) return;
+    this.cameraCommandVersion++;
     this.hasUserCameraOverride = true;
     this.cameraAnimation = null;
     this.camera.position.set(x, y, z);
@@ -1203,6 +1230,7 @@ export class PotreeViewerWidget {
 
   setCameraTarget(x: number, y: number, z: number): void {
     if (!this.controls) return;
+    this.cameraCommandVersion++;
     this.hasUserCameraOverride = true;
     this.cameraAnimation = null;
     this.controls.target.set(x, y, z);
@@ -1211,6 +1239,7 @@ export class PotreeViewerWidget {
   }
 
   setCameraView(preset: CameraViewPreset, durationMs = 350): void {
+    this.cameraCommandVersion++;
     const dir = CAMERA_PRESET_DIRECTIONS[preset] ?? CAMERA_PRESET_DIRECTIONS.isometric;
     const box = this.getTargetFocusBox();
     if (box) {
@@ -1249,12 +1278,14 @@ export class PotreeViewerWidget {
   }
 
   async flyToPointCloud(name?: string, durationMs = 350): Promise<void> {
+    const commandVersion = ++this.cameraCommandVersion;
     if (name) {
       // Wait if this cloud is currently loading
       const pending = this.loadingPromises.get(name);
       if (pending) {
         await pending;
       }
+      if (this.disposed || this.cameraCommandVersion !== commandVersion) return;
       const pco = this.pointClouds.get(name);
       if (pco) {
         const box = this.getCloudWorldBounds(pco);
@@ -1266,6 +1297,7 @@ export class PotreeViewerWidget {
       if (this.loadingPromises.size > 0) {
         await Promise.allSettled(this.loadingPromises.values());
       }
+      if (this.disposed || this.cameraCommandVersion !== commandVersion) return;
       const box = this.getTargetFocusBox();
       if (box) {
         this.frameBox(box, CAMERA_PRESET_DIRECTIONS.isometric, durationMs);
@@ -1274,6 +1306,7 @@ export class PotreeViewerWidget {
   }
 
   resetCamera(): void {
+    this.cameraCommandVersion++;
     this.hasUserCameraOverride = false;
     const box = this.getTargetFocusBox();
     if (box) {
@@ -1283,6 +1316,7 @@ export class PotreeViewerWidget {
 
   private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.camera || !this.controls) return;
+    this.cameraCommandVersion++;
     this.hasUserCameraOverride = true;
     const x = (args[0] as number | undefined) ?? (kwargs.x as number | undefined) ?? 0;
     const y = (args[1] as number | undefined) ?? (kwargs.y as number | undefined) ?? 0;
@@ -1319,6 +1353,7 @@ export class PotreeViewerWidget {
       bounds.length >= 6
         ? new Vector3(bounds[3], bounds[4], bounds[5])
         : new Vector3(bounds[2], bounds[3], 0);
+    this.cameraCommandVersion++;
     this.hasUserCameraOverride = true;
     this.frameBox(new Box3(min, max), CAMERA_PRESET_DIRECTIONS.isometric, 0);
   }
@@ -1329,19 +1364,16 @@ export class PotreeViewerWidget {
 
   private forEachTargetCloud(
     name: string | undefined,
-    fn: (pco: PointCloudOctree, source?: PointCloudSource) => void
+    fn: (pco: PointCloudOctree) => void
   ): void {
     if (name) {
-      const source = this.pointCloudSources.get(name);
       const pco = this.pointClouds.get(name);
       if (pco) {
-        fn(pco, source);
-      } else if (source) {
-        // Cloud is still loading: invoke with source-only updates via dedicated helpers
+        fn(pco);
       }
     } else {
-      for (const [cloudName, pco] of this.pointClouds.entries()) {
-        fn(pco, this.pointCloudSources.get(cloudName));
+      for (const pco of this.pointClouds.values()) {
+        fn(pco);
       }
     }
   }
@@ -1380,8 +1412,8 @@ export class PotreeViewerWidget {
   }
 
   setPointSizeType(sizeType: PointSizeTypeName, name?: string): void {
+    if (!Object.prototype.hasOwnProperty.call(POINT_SIZE_TYPE_MAP, sizeType)) return;
     const mapped = POINT_SIZE_TYPE_MAP[sizeType];
-    if (mapped === undefined) return;
     if (!name) this.currentPointSizeType = sizeType;
     this.updatePendingSources(name, { pointSizeType: sizeType });
     this.forEachTargetCloud(name, (pco) => {
@@ -1391,8 +1423,8 @@ export class PotreeViewerWidget {
   }
 
   setPointShape(shape: PointShapeName, name?: string): void {
+    if (!Object.prototype.hasOwnProperty.call(POINT_SHAPE_MAP, shape)) return;
     const mapped = POINT_SHAPE_MAP[shape];
-    if (mapped === undefined) return;
     if (!name) this.currentShape = shape;
     this.updatePendingSources(name, { shape });
     this.forEachTargetCloud(name, (pco) => {
@@ -1403,14 +1435,19 @@ export class PotreeViewerWidget {
 
   setPointColorType(colorType: PointColorTypeName, name?: string): void {
     const key = colorType.toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(POINT_COLOR_TYPE_MAP, key)) return;
     const mapped = POINT_COLOR_TYPE_MAP[key];
-    if (mapped === undefined) return;
     if (!name) this.currentColorType = colorType;
     this.updatePendingSources(name, { pointColorType: colorType });
     this.forEachTargetCloud(name, (pco) => {
       pco.material.pointColorType = mapped;
       if (mapped === PointColorType.COLOR) {
-        pco.material.color = new Color(this.currentSolidColor);
+        const cloudColor = this.pointCloudSources.get(pco.name)?.material.color;
+        if (!cloudColor && !pco.material.color) {
+          pco.material.color = new Color(this.currentSolidColor);
+        } else if (cloudColor) {
+          pco.material.color = new Color(cloudColor);
+        }
       }
     });
     this.ui?.syncState({ pointColorType: colorType });
@@ -1430,8 +1467,8 @@ export class PotreeViewerWidget {
   }
 
   setGradient(gradient: GradientName, name?: string): void {
+    if (!Object.prototype.hasOwnProperty.call(GRADIENT_MAP, gradient)) return;
     const mapped = GRADIENT_MAP[gradient];
-    if (!mapped) return;
     if (!name) this.currentGradient = gradient;
     this.updatePendingSources(name, { gradient });
     this.forEachTargetCloud(name, (pco) => {
@@ -1514,32 +1551,30 @@ export class PotreeViewerWidget {
 
   private handleAnnotationClick(ann: AnnotationConfig): void {
     if (!this.camera || !this.controls) return;
-    if (ann.cameraPosition && ann.cameraTarget) {
-      this.cameraAnimation = {
-        startPos: this.camera.position.clone(),
-        endPos: new Vector3(...ann.cameraPosition),
-        startTarget: this.controls.target.clone(),
-        endTarget: new Vector3(...ann.cameraTarget),
-        startTime: performance.now(),
-        duration: 450,
-      };
+    this.cameraCommandVersion++;
+    const target = ann.cameraTarget
+      ? new Vector3(...ann.cameraTarget)
+      : new Vector3(...ann.position);
+    let endPos: Vector3;
+    if (ann.cameraPosition) {
+      endPos = new Vector3(...ann.cameraPosition);
     } else {
-      const target = new Vector3(...ann.position);
       const offset = this.camera.position.clone().sub(this.controls.target);
       const desiredDist = Math.min(offset.length(), Math.max(this.lastSceneRadius * 0.6, 2));
       if (offset.lengthSq() === 0) {
         offset.copy(CAMERA_PRESET_DIRECTIONS.isometric);
       }
       offset.setLength(desiredDist);
-      this.cameraAnimation = {
-        startPos: this.camera.position.clone(),
-        endPos: target.clone().add(offset),
-        startTarget: this.controls.target.clone(),
-        endTarget: target,
-        startTime: performance.now(),
-        duration: 450,
-      };
+      endPos = target.clone().add(offset);
     }
+    this.cameraAnimation = {
+      startPos: this.camera.position.clone(),
+      endPos,
+      startTarget: this.controls.target.clone(),
+      endTarget: target,
+      startTime: performance.now(),
+      duration: 450,
+    };
     this.sendEvent('annotation_click', ann);
   }
 
@@ -1562,7 +1597,7 @@ export class PotreeViewerWidget {
   }
 
   setClipMode(mode: ClipModeName): void {
-    if (!(mode in CLIP_MODE_MAP)) return;
+    if (!Object.prototype.hasOwnProperty.call(CLIP_MODE_MAP, mode)) return;
     this.clipMode = mode;
     this.applyClipBoxesToAll();
     this.rebuildClipBoxHelpers();
