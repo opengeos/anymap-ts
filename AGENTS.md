@@ -20,6 +20,7 @@ This document provides essential information for AI coding agents working on the
 | Potree | `PotreeViewer` | LiDAR point cloud visualization |
 | GeoLibre | `GeoLibreMap` | Full GIS web app embedded via iframe postMessage bridge |
 | Google Maps | `GoogleMapsMap` | Google Maps JS API (CDN), traffic/transit/bicycling, Street View |
+| D3-Geo | `D3GeoMap` | Offline pure-SVG multi-projection thematic cartography (`d3-geo`) |
 
 ### Architecture
 
@@ -144,6 +145,7 @@ npm run build:keplergl
 npm run build:potree
 npm run build:geolibre
 npm run build:googlemaps
+npm run build:d3geo
 
 # Build all including examples
 npm run build:all

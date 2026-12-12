@@ -1,0 +1,508 @@
+"""D3-Geo pure-SVG multi-projection thematic cartography widget implementation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import traitlets
+
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .utils import fetch_geojson, to_geojson
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+D3GEO_PROJECTIONS: tuple[str, ...] = (
+    "naturalEarth1",
+    "equalEarth",
+    "mercator",
+    "equirectangular",
+    "orthographic",
+    "globe",
+    "stereographic",
+    "azimuthalEqualArea",
+    "azimuthalEquidistant",
+    "gnomonic",
+    "conicEqualArea",
+    "conicConformal",
+    "conicEquidistant",
+    "albers",
+    "albersUsa",
+    "transverseMercator",
+    "robinson",
+    "winkel3",
+    "mollweide",
+    "eckert4",
+    "sinusoidal",
+    "kavrayskiy7",
+    "hammer",
+    "homolosine",
+)
+
+
+class D3GeoMap(MapWidget):
+    """Pure-SVG multi-projection cartographic widget powered by ``d3-geo``.
+
+    100% offline self-contained bundle with zero WebGL requirement. Supports
+    20+ projections (Natural Earth, Equal Earth, Robinson, Winkel III,
+    Mollweide, Albers USA with Alaska/Hawaii insets, rotatable Orthographic
+    globe, Interrupted Goode Homolosine, etc.), GeoJSON & TopoJSON layers,
+    choropleths, proportional bubbles, graticules, XSS-safe hover tooltips,
+    and native vector SVG export.
+
+    Example:
+        >>> from anymap_ts import D3GeoMap
+        >>> m = D3GeoMap(projection="equalEarth", graticule=True)
+        >>> m.add_geojson(world_geojson, name="countries", fit_bounds=True)
+        >>> m
+    """
+
+    _esm = STATIC_DIR / "d3geo.js"
+    _css = STATIC_DIR / "d3geo.css"
+
+    projection = traitlets.Unicode("naturalEarth1").tag(sync=True)
+    rotate = traitlets.List(traitlets.Float(), default_value=[0.0, 0.0, 0.0]).tag(
+        sync=True
+    )
+    graticule = traitlets.Bool(True).tag(sync=True)
+    sphere = traitlets.Bool(True).tag(sync=True)
+    background = traitlets.Unicode("#f8fafc").tag(sync=True)
+    ocean_color = traitlets.Unicode("#dbeafe").tag(sync=True)
+    _last_svg = traitlets.Unicode("").tag(sync=True)
+
+    def __init__(
+        self,
+        center: tuple[float, float] | list[float] = (0.0, 0.0),
+        zoom: float = 1.0,
+        width: str = "100%",
+        height: str = "520px",
+        *,
+        projection: str = "naturalEarth1",
+        rotate: tuple[float, float, float] | list[float] | None = None,
+        graticule: bool = True,
+        sphere: bool = True,
+        background: str = "#f8fafc",
+        ocean_color: str = "#dbeafe",
+        **kwargs: Any,
+    ) -> None:
+        rot = (
+            [
+                float(rotate[0]),
+                float(rotate[1]),
+                float(rotate[2]) if len(rotate) >= 3 else 0.0,
+            ]
+            if rotate is not None
+            else [-float(center[0]), -float(center[1]), 0.0]
+        )
+        super().__init__(
+            center=[float(center[0]), float(center[1])],
+            zoom=float(zoom),
+            width=width,
+            height=height,
+            style=str(projection),
+            projection=str(projection),
+            rotate=rot,
+            graticule=bool(graticule),
+            sphere=bool(sphere),
+            background=str(background),
+            ocean_color=str(ocean_color),
+            **kwargs,
+        )
+
+    # -------------------------------------------------------------------------
+    # Projection & Cartographic Frame
+    # -------------------------------------------------------------------------
+
+    def set_projection(
+        self,
+        projection: str,
+        rotate: tuple[float, float, float] | list[float] | None = None,
+    ) -> None:
+        """Switch projection (e.g. ``"equalEarth"``, ``"robinson"``, ``"albersUsa"``, ``"orthographic"``)."""
+        self.projection = str(projection)
+        self.style = str(projection)
+        kwargs: dict[str, Any] = {}
+        if rotate is not None:
+            rot = [
+                float(rotate[0]),
+                float(rotate[1]),
+                float(rotate[2]) if len(rotate) >= 3 else 0.0,
+            ]
+            self.rotate = rot
+            kwargs["rotate"] = rot
+        self.call_js_method("setProjection", str(projection), **kwargs)
+
+    def set_rotate(self, lon: float, lat: float = 0.0, roll: float = 0.0) -> None:
+        """Set projection 3-axis Euler rotation ``[lambda, phi, gamma]`` in degrees."""
+        self.rotate = [float(lon), float(lat), float(roll)]
+        self.call_js_method("setRotate", float(lon), float(lat), float(roll))
+
+    def set_graticule(
+        self,
+        visible: bool = True,
+        step: tuple[float, float] | list[float] | None = None,
+    ) -> None:
+        """Toggle degree graticule lines with optional ``(lon_step, lat_step)`` spacing."""
+        self.graticule = bool(visible)
+        kwargs: dict[str, Any] = {"visible": bool(visible)}
+        if step is not None:
+            kwargs["step"] = [float(step[0]), float(step[1])]
+        self.call_js_method("setGraticule", bool(visible), **kwargs)
+
+    def set_sphere(
+        self,
+        visible: bool = True,
+        fill: str | None = None,
+        stroke: str | None = None,
+    ) -> None:
+        """Toggle or restyle the projected Earth sphere outline and ocean fill."""
+        self.sphere = bool(visible)
+        kwargs: dict[str, Any] = {"visible": bool(visible)}
+        if fill is not None:
+            self.ocean_color = str(fill)
+            kwargs["fill"] = str(fill)
+        if stroke is not None:
+            kwargs["stroke"] = str(stroke)
+        self.call_js_method("setSphere", bool(visible), **kwargs)
+
+    # -------------------------------------------------------------------------
+    # Vector, TopoJSON, Choropleth, Bubbles & Markers
+    # -------------------------------------------------------------------------
+
+    def _load_fc(self, data: dict[str, Any] | str | Path) -> dict[str, Any]:
+        if isinstance(data, str) and (
+            data.startswith("http://") or data.startswith("https://")
+        ):
+            return fetch_geojson(data)
+        return to_geojson(data)
+
+    def add_geojson(
+        self,
+        data: dict[str, Any] | str | Path,
+        name: str | None = None,
+        *,
+        color: str = "#60a5fa",
+        stroke_color: str = "#1e3a8a",
+        stroke_width: float = 0.8,
+        opacity: float = 0.9,
+        point_radius: float = 4.0,
+        visible: bool = True,
+        fit_bounds: bool = False,
+        tooltip_properties: list[str] | bool = True,
+    ) -> str:
+        """Add GeoJSON data rendered as crisp native SVG paths."""
+        fc = self._load_fc(data)
+        layer_id = name or self._next_id("geojson")
+        self.call_js_method(
+            "addGeoJSON",
+            data=fc,
+            name=layer_id,
+            color=color,
+            strokeColor=stroke_color,
+            strokeWidth=float(stroke_width),
+            opacity=float(opacity),
+            pointRadius=float(point_radius),
+            visible=bool(visible),
+            fitBounds=bool(fit_bounds),
+            tooltipProperties=tooltip_properties,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
+        }
+        return layer_id
+
+    def add_vector(self, data: Any, name: str | None = None, **kwargs: Any) -> str:
+        """Add vector data (GeoDataFrame, GeoJSON, Shapefile, GeoPackage, etc.)."""
+        return self.add_geojson(data, name=name, **kwargs)
+
+    def add_topojson(
+        self,
+        topology: dict[str, Any] | str | Path,
+        object_name: str | None = None,
+        name: str | None = None,
+        *,
+        color: str = "#60a5fa",
+        stroke_color: str = "#1e3a8a",
+        stroke_width: float = 0.8,
+        opacity: float = 0.9,
+        fit_bounds: bool = False,
+    ) -> str:
+        """Add a TopoJSON topology (dict or local JSON file) decoded client-side via ``topojson-client``."""
+        if isinstance(topology, (str, Path)):
+            topo_dict = json.loads(Path(topology).read_text(encoding="utf-8"))
+        else:
+            topo_dict = dict(topology)
+        layer_id = name or object_name or self._next_id("topojson")
+        self.call_js_method(
+            "addTopoJSON",
+            topology=topo_dict,
+            objectName=object_name or "",
+            name=layer_id,
+            color=color,
+            strokeColor=stroke_color,
+            strokeWidth=float(stroke_width),
+            opacity=float(opacity),
+            fitBounds=bool(fit_bounds),
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "topojson", "visible": True},
+        }
+        return layer_id
+
+    def add_choropleth(
+        self,
+        data: dict[str, Any] | str | Path,
+        column: str,
+        name: str | None = None,
+        *,
+        cmap: str = "viridis",
+        colors: list[str] | None = None,
+        stroke_color: str = "#ffffff",
+        stroke_width: float = 0.7,
+        opacity: float = 0.92,
+        legend: bool = True,
+        legend_title: str | None = None,
+        legend_position: str = "bottom-right",
+        fit_bounds: bool = False,
+        tooltip_properties: list[str] | bool = True,
+    ) -> str:
+        """Add a thematic SVG choropleth map colored by a numeric property column."""
+        fc = self._load_fc(data)
+        layer_id = name or self._next_id("choropleth")
+        self.call_js_method(
+            "addChoropleth",
+            data=fc,
+            name=layer_id,
+            column=str(column),
+            cmap=str(cmap),
+            colors=colors,
+            strokeColor=stroke_color,
+            strokeWidth=float(stroke_width),
+            opacity=float(opacity),
+            legend=bool(legend),
+            legendTitle=legend_title or str(column),
+            legendPosition=legend_position,
+            fitBounds=bool(fit_bounds),
+            tooltipProperties=tooltip_properties,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "choropleth", "visible": True},
+        }
+        return layer_id
+
+    def add_bubbles(
+        self,
+        data: dict[str, Any] | str | Path,
+        column: str,
+        name: str | None = None,
+        *,
+        color: str = "#ef4444",
+        stroke_color: str = "#ffffff",
+        stroke_width: float = 1.0,
+        opacity: float = 0.78,
+        min_radius: float = 4.0,
+        max_radius: float = 28.0,
+        tooltip_properties: list[str] | bool = True,
+    ) -> str:
+        """Add proportional SVG bubble symbols sized by a numeric property column."""
+        fc = self._load_fc(data)
+        layer_id = name or self._next_id("bubbles")
+        self.call_js_method(
+            "addBubbles",
+            data=fc,
+            name=layer_id,
+            column=str(column),
+            color=color,
+            strokeColor=stroke_color,
+            strokeWidth=float(stroke_width),
+            opacity=float(opacity),
+            minRadius=float(min_radius),
+            maxRadius=float(max_radius),
+            tooltipProperties=tooltip_properties,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "bubbles", "visible": True},
+        }
+        return layer_id
+
+    def add_marker(
+        self,
+        lng: float,
+        lat: float,
+        *,
+        popup: str | None = None,
+        title: str = "",
+        color: str = "#ef4444",
+        radius: float = 5.0,
+        marker_id: str | None = None,
+    ) -> str:
+        """Add an SVG point marker at ``(lng, lat)``."""
+        mid = marker_id or self._next_id("marker")
+        self.call_js_method(
+            "addMarker",
+            id=mid,
+            lng=float(lng),
+            lat=float(lat),
+            popup=popup,
+            title=title,
+            color=color,
+            radius=float(radius),
+        )
+        return mid
+
+    def remove_marker(self, marker_id: str) -> None:
+        """Remove a marker by ID."""
+        self.call_js_method("removeMarker", marker_id)
+
+    # -------------------------------------------------------------------------
+    # Layer Management & Controls
+    # -------------------------------------------------------------------------
+
+    def set_visibility(self, layer_id: str, visible: bool) -> None:
+        """Toggle visibility of a layer."""
+        self.call_js_method("setVisibility", layer_id, bool(visible))
+        if layer_id in self._layers:
+            updated = dict(self._layers)
+            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
+            self._layers = updated
+
+    def set_opacity(self, layer_id: str, opacity: float) -> None:
+        """Set layer opacity in ``[0.0, 1.0]``."""
+        self.call_js_method("setOpacity", layer_id, max(0.0, min(1.0, float(opacity))))
+
+    def remove_layer(self, layer_id: str) -> None:
+        """Remove a layer by ID."""
+        self.call_js_method("removeLayer", layer_id)
+        if layer_id in self._layers:
+            updated = dict(self._layers)
+            del updated[layer_id]
+            self._layers = updated
+
+    def add_layer_control(self, position: str = "top-right") -> None:
+        """Add a floating layer visibility toggle control."""
+        self.call_js_method("addLayerControl", position=position)
+        self._controls = {
+            **self._controls,
+            "layer-control": {"type": "layer-control", "position": position},
+        }
+
+    def add_legend(
+        self,
+        title: str = "Legend",
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        *,
+        legend_dict: dict[str, str] | None = None,
+        position: str = "bottom-right",
+        name: str = "legend",
+    ) -> None:
+        """Add a floating swatch legend overlay."""
+        if legend_dict is not None:
+            items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+        else:
+            lbls = list(labels or [])
+            cols = list(colors or [])
+            items = [
+                {"label": lbl, "color": cols[i] if i < len(cols) else "#60a5fa"}
+                for i, lbl in enumerate(lbls)
+            ]
+        self.call_js_method(
+            "addLegend", id=name, title=title, items=items, position=position
+        )
+        self._controls = {
+            **self._controls,
+            f"legend-{name}": {"type": "legend", "position": position},
+        }
+
+    def remove_legend(self, name: str = "legend") -> None:
+        """Remove a legend overlay by name."""
+        self.call_js_method("removeLegend", id=name)
+        key = f"legend-{name}"
+        if key in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls[key]
+            self._controls = ctrls
+
+    # -------------------------------------------------------------------------
+    # Native SVG Export, Serialization & Offline HTML Export
+    # -------------------------------------------------------------------------
+
+    def to_svg(self, filepath: str | Path | None = None) -> str | Path:
+        """Return or save the last rendered vector SVG markup from the widget."""
+        svg_text = str(self._last_svg or "")
+        if filepath is not None:
+            out = Path(filepath)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(svg_text, encoding="utf-8")
+            return out
+        return svg_text
+
+    def to_dict(self, include_calls: bool = True) -> dict[str, Any]:
+        """Serialize this D3-Geo widget to a declarative project spec."""
+        spec = super().to_dict(include_calls=include_calls)
+        spec["d3geo_options"] = {
+            "projection": str(self.projection),
+            "rotate": [float(v) for v in self.rotate],
+            "graticule": bool(self.graticule),
+            "sphere": bool(self.sphere),
+            "background": str(self.background),
+            "ocean_color": str(self.ocean_color),
+        }
+        return spec
+
+    @classmethod
+    def from_dict(
+        cls,
+        spec: dict[str, Any],
+        *,
+        allow_plugins: bool = False,
+    ) -> D3GeoMap:
+        """Restore a :class:`D3GeoMap` including its projection and cartographic frame."""
+        widget = super().from_dict(spec, allow_plugins=allow_plugins)
+        assert isinstance(widget, D3GeoMap)
+        opts = spec.get("d3geo_options")
+        if isinstance(opts, dict):
+            if opts.get("projection"):
+                widget.projection = str(opts["projection"])
+                widget.style = str(opts["projection"])
+            if isinstance(opts.get("rotate"), list) and len(opts["rotate"]) >= 2:
+                widget.rotate = [
+                    float(opts["rotate"][0]),
+                    float(opts["rotate"][1]),
+                    float(opts["rotate"][2]) if len(opts["rotate"]) >= 3 else 0.0,
+                ]
+            if "graticule" in opts:
+                widget.graticule = bool(opts["graticule"])
+            if "sphere" in opts:
+                widget.sphere = bool(opts["sphere"])
+            if opts.get("background"):
+                widget.background = str(opts["background"])
+            if opts.get("ocean_color"):
+                widget.ocean_color = str(opts["ocean_color"])
+        return widget
+
+    def _generate_html_template(self) -> str:
+        state = {
+            "center": self.center,
+            "zoom": self.zoom,
+            "width": self.width,
+            "height": self.height,
+            "projection": self.projection,
+            "rotate": list(self.rotate),
+            "graticule": self.graticule,
+            "sphere": self.sphere,
+            "background": self.background,
+            "ocean_color": self.ocean_color,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
+            "js_calls": _redact_calls(self._get_export_js_calls()),
+        }
+        return self._generate_bundle_html(state)
+
+
+__all__ = ["D3GEO_PROJECTIONS", "D3GeoMap"]

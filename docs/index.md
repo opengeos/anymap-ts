@@ -42,6 +42,7 @@
 | **Potree** | `PotreeViewer` | Point clouds | High-density LiDAR visualization (Potree 1.x/2.0) |
 | **GeoLibre** | `GeoLibreMap` | Embedded GIS workbench | Full desktop-style web GIS via `postMessage` bridge |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Satellite/hybrid/terrain imagery, live traffic/transit/bicycling, Street View, heatmaps |
+| **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG |
 
 See [Choosing a Backend](backend_comparison.md) for the full capability matrix and programmatic discovery (`recommend_backend`).
 

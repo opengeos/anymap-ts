@@ -40,6 +40,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 | **Potree** | `PotreeViewer` | Point cloud renderer | High-density LiDAR visualization (Potree 1.x / 2.0) |
 | **GeoLibre** | `GeoLibreMap` | Embedded web GIS workbench | Full desktop-style web GIS via `postMessage` bridge & `.geolibre.json` export |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Roadmap/Satellite/Hybrid/Terrain, live traffic/transit/bicycling, Street View, heatmaps |
+| **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography (`d3-geo`) | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG export |
 
 ## Installation
 
@@ -238,4 +239,5 @@ MIT License. See [LICENSE](LICENSE) for details.
 - [Potree](https://potree.github.io/)
 - [GeoLibre](https://geolibre.app/)
 - [Google Maps Platform](https://developers.google.com/maps)
+- [D3-Geo](https://d3js.org/d3-geo)
 - [anywidget](https://anywidget.dev/)

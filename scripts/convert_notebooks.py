@@ -26,6 +26,7 @@ from nbconvert.writers import FilesWriter
 DOCS_DIR = pathlib.Path(__file__).resolve().parents[1] / "docs"
 NOTEBOOK_DIRS = [
     "cesium",
+    "d3geo",
     "deckgl",
     "googlemaps",
     "keplergl",

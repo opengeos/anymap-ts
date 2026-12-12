@@ -14,6 +14,7 @@
 | `PotreeViewer` | Potree | High-density LiDAR point cloud visualization |
 | `GeoLibreMap` | GeoLibre | Full web GIS workbench embedded via `postMessage` bridge |
 | `GoogleMapsMap` | Google Maps JS API | Roadmap/satellite/hybrid/terrain, live traffic/transit/bicycling, Street View, GeoJSON, heatmaps |
+| `D3GeoMap` | D3-Geo (`d3-geo`) | Offline pure-SVG cartography, 20+ projections, TopoJSON, choropleths, bubbles, native SVG export |
 
 ## MapLibre GL JS (Default)
 
@@ -141,6 +142,17 @@ from anymap_ts import GoogleMapsMap
 # Reads GOOGLE_MAPS_API_KEY from the environment when api_key is omitted
 m = GoogleMapsMap(center=[-122.4194, 37.7749], zoom=12, map_type="hybrid", traffic=True)
 m.add_marker(-122.4194, 37.7749, popup="San Francisco")
+m.add_layer_control()
+m
+```
+
+## D3-Geo (Pure-SVG Cartography)
+
+```python
+from anymap_ts import D3GeoMap
+
+m = D3GeoMap(projection="equalEarth", graticule=True)
+m.add_choropleth(regions_geojson, column="value", cmap="viridis")
 m.add_layer_control()
 m
 ```

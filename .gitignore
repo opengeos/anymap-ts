@@ -250,3 +250,5 @@ docs/openlayers/*.md
 docs/openlayers/*_files/
 docs/potree/*.md
 docs/potree/*_files/
+docs/d3geo/*.md
+docs/d3geo/*_files/

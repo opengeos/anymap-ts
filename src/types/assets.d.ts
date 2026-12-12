@@ -11,3 +11,5 @@ declare module 'maplibre-gl/dist/maplibre-gl-worker.mjs' {
   const source: string;
   export default source;
 }
+
+declare module 'd3-geo-projection';

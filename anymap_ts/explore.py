@@ -154,6 +154,7 @@ class Layer:
 def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
     from . import (
         CesiumMap,
+        D3GeoMap,
         DeckGLMap,
         GoogleMapsMap,
         LeafletMap,
@@ -173,6 +174,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "mapbox": MapboxMap,
         "cesium": CesiumMap,
         "googlemaps": GoogleMapsMap,
+        "d3geo": D3GeoMap,
     }
     if name not in mapping:
         raise ValueError(
