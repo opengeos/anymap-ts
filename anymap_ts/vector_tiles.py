@@ -374,6 +374,12 @@ def start_vector_tile_server(host: str = "127.0.0.1", port: int = 0) -> str:
         return base_url
 
 
+def unregister_local_vector_layer(layer_id: str) -> None:
+    """Remove a previously registered local vector layer from the in-memory index."""
+    with _registry_lock:
+        _layers_registry.pop(layer_id, None)
+
+
 def stop_vector_tile_server() -> None:
     """Stop the local vector tile server and clear registered layers."""
     global _tile_server, _tile_server_url, _tile_server_token
@@ -416,4 +422,5 @@ __all__ = [
     "register_local_vector_layer",
     "start_vector_tile_server",
     "stop_vector_tile_server",
+    "unregister_local_vector_layer",
 ]

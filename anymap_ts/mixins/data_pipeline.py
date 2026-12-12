@@ -9,7 +9,10 @@ from typing import Any
 
 from ..adapters import geoparquet_to_geojson, xarray_to_image_overlay
 from ..geoarrow import pack_geoarrow
-from ..vector_tiles import register_local_vector_layer
+from ..vector_tiles import (
+    register_local_vector_layer,
+    unregister_local_vector_layer,
+)
 
 
 class DataPipelineMixin:
@@ -149,15 +152,15 @@ class DataPipelineMixin:
 
         Registers ``data`` with an in-memory spatial grid index served on localhost
         (``/{token}/tiles/{id}/{z}/{x}/{y}.geojson`` and ``/{token}/bbox/{id}``) so
-        oversized local datasets avoid serializing giant GeoJSON payloads into
-        notebook state.
+        the full dataset remains in the Python process rather than being serialized in
+        full into notebook state.
 
         Note:
-            The initial map layer loads a capped preview from ``bbox_url`` (up to
+            The initial map layer fetches a capped preview from ``bbox_url`` (up to
             ``max_features_per_tile`` features, emitting a ``UserWarning`` when
-            truncated) rather than streaming live per-tile requests on pan/zoom.
-            The indexed ``tile_url`` template and ``bbox_url`` endpoint are stored on
-            ``self._layers[layer_id]`` for viewport-driven bbox or tile queries.
+            truncated) via ``add_geojson`` rather than streaming live per-tile requests
+            on pan/zoom. The indexed ``tile_url`` template and ``bbox_url`` endpoint are
+            stored on ``self._layers[layer_id]`` for viewport-driven bbox or tile queries.
 
         Args:
             data: GeoDataFrame, GeoJSON FeatureCollection, or feature list.
@@ -174,6 +177,10 @@ class DataPipelineMixin:
             Layer identifier string.
         """
         layer_id: str = name or self._next_id("local-vt")  # type: ignore[attr-defined]
+        existing_layers = getattr(self, "_layers", {})
+        prev_meta = existing_layers.get(layer_id)
+        if isinstance(prev_meta, dict) and prev_meta.get("server_key"):
+            unregister_local_vector_layer(str(prev_meta["server_key"]))
         server_key = f"{uuid.uuid4().hex[:8]}-{layer_id}"
         info = register_local_vector_layer(
             layer_id=server_key,
@@ -212,6 +219,7 @@ class DataPipelineMixin:
             layer_id: {
                 "id": layer_id,
                 "type": "local_vector_tiles",
+                "server_key": server_key,
                 "feature_count": info["feature_count"],
                 "bounds": info["bounds"],
                 "tile_url": info["tile_url"],

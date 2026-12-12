@@ -139,6 +139,17 @@ def _sample_ramp(
     )
 
 
+def _finite_float(val: Any, default: float) -> float:
+    """Convert ``val`` to a finite float, returning ``default`` for None/NaN/Inf/invalid."""
+    if val is None or isinstance(val, bool):
+        return float(default)
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else float(default)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def _resolve_feature_colors(
     values: list[Any] | None,
     count: int,
@@ -361,6 +372,8 @@ def pack_geoarrow_points(
             if isinstance(tooltip_properties, list):
                 requested = set(tooltip_properties)
                 non_geom_cols = [c for c in non_geom_cols if c in requested]
+            else:
+                non_geom_cols = non_geom_cols[:12]
             prop_records = (
                 gdf[non_geom_cols].to_dict(orient="records")
                 if non_geom_cols
@@ -375,7 +388,7 @@ def pack_geoarrow_points(
                 lngs.append(fx)
                 lats.append(fy)
                 rv = rad_col_list[idx] if rad_col_list is not None else None
-                radii.append(float(rv) if rv is not None else float(radius))
+                radii.append(_finite_float(rv, radius))
                 if col_val_list is not None:
                     color_vals.append(col_val_list[idx])
                 if prop_records is not None:
@@ -429,13 +442,17 @@ def pack_geoarrow_points(
             if collect_props:
                 if isinstance(tooltip_properties, list):
                     keep_cols = [c for c in tooltip_properties if c in cols]
-                    all_rows = (
-                        data.select(keep_cols).to_pylist()
-                        if keep_cols
-                        else [{} for _ in range(len(raw_lngs))]
-                    )
                 else:
-                    all_rows = data.to_pylist()
+                    keep_cols = [
+                        c
+                        for c in cols
+                        if c.lower() not in ("geometry", "geom", "wkb_geometry", "wkt")
+                    ][:12]
+                all_rows = (
+                    data.select(keep_cols).to_pylist()
+                    if keep_cols
+                    else [{} for _ in range(len(raw_lngs))]
+                )
             for idx, (x, y) in enumerate(zip(raw_lngs, raw_lats)):
                 if x is not None and y is not None:
                     fx, fy = float(x), float(y)
@@ -443,9 +460,9 @@ def pack_geoarrow_points(
                         lngs.append(fx)
                         lats.append(fy)
                         radii.append(
-                            float(raw_rad[idx])
-                            if raw_rad is not None and raw_rad[idx] is not None
-                            else float(radius)
+                            _finite_float(
+                                raw_rad[idx] if raw_rad is not None else None, radius
+                            )
                         )
                         if raw_col is not None:
                             color_vals.append(raw_col[idx])
@@ -631,7 +648,7 @@ def pack_geoarrow_lines(
             continue
 
         wv = props.get(width_column) if width_column else None
-        resolved_w = float(wv) if wv is not None else float(width)
+        resolved_w = _finite_float(wv, width)
 
         for line in raw_lines:
             pts: list[tuple[float, float]] = []
@@ -757,7 +774,7 @@ def pack_geoarrow_polygons(
             continue
 
         ev = props.get(elevation_column) if elevation_column else None
-        resolved_e = float(ev) if ev is not None else float(elevation)
+        resolved_e = _finite_float(ev, elevation)
 
         for poly in raw_polys:
             if not poly:
@@ -922,38 +939,41 @@ def _infer_geometry_family(data: Any) -> str:
                 found.append(fam)
         if found:
             return _pick_family_with_warning(found)
-    # Inspect ONLY a 1-row sample for Arrow / DuckDB tables (avoids full GeoJSON conversion)
+    # Inspect a bounded sample (up to 64 rows) for Arrow / DuckDB tables so leading null
+    # geometries do not misclassify LineString/Polygon tables as Points.
     if is_arrow_object(data):
         try:
-            sample = data.slice(0, 1) if hasattr(data, "slice") else None
+            sample = data.slice(0, 64) if hasattr(data, "slice") else None
             if sample is not None:
                 cols = [c.lower() for c in getattr(sample, "column_names", [])]
                 if any(c in ("geometry", "geom", "wkb_geometry", "wkt") for c in cols):
                     feats = _normalize_to_features(sample)
+                    found = []
                     for feat in feats:
-                        gtype = str((feat.get("geometry") or {}).get("type") or "")
-                        if "Polygon" in gtype:
-                            return "Polygon"
-                        if "LineString" in gtype:
-                            return "LineString"
-                        if gtype:
-                            return "Point"
+                        fam = _classify_geom_type(
+                            str((feat.get("geometry") or {}).get("type") or "")
+                        )
+                        if fam is not None:
+                            found.append(fam)
+                    if found:
+                        return _pick_family_with_warning(found)
         except Exception:
             pass
     elif is_duckdb_relation(data):
         try:
             cols = [c.lower() for c in getattr(data, "columns", [])]
             if any(c in ("geometry", "geom", "wkb_geometry", "wkt") for c in cols):
-                sample_df = data.limit(1).df()
+                sample_df = data.limit(64).df()
                 feats = _normalize_to_features(sample_df)
+                found = []
                 for feat in feats:
-                    gtype = str((feat.get("geometry") or {}).get("type") or "")
-                    if "Polygon" in gtype:
-                        return "Polygon"
-                    if "LineString" in gtype:
-                        return "LineString"
-                    if gtype:
-                        return "Point"
+                    fam = _classify_geom_type(
+                        str((feat.get("geometry") or {}).get("type") or "")
+                    )
+                    if fam is not None:
+                        found.append(fam)
+                if found:
+                    return _pick_family_with_warning(found)
         except Exception:
             pass
     return "Point"
