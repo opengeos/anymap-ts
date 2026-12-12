@@ -1,0 +1,273 @@
+"""Typed, schema-validated AI and automation control surface for anymap-ts widgets."""
+
+from __future__ import annotations
+
+from typing import Any
+
+ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
+    "fly_to": {
+        "description": "Animate map camera to target longitude, latitude, and optional zoom/pitch/bearing.",
+        "required": ["lng", "lat"],
+        "properties": {
+            "lng": {"type": "number", "minimum": -180, "maximum": 180},
+            "lat": {"type": "number", "minimum": -90, "maximum": 90},
+            "zoom": {"type": "number", "minimum": 0, "maximum": 24},
+            "pitch": {"type": "number", "minimum": 0, "maximum": 85},
+            "bearing": {"type": "number", "minimum": -360, "maximum": 360},
+        },
+    },
+    "fit_bounds": {
+        "description": "Fit viewport to [west, south, east, north] WGS84 bounding box.",
+        "required": ["bounds"],
+        "properties": {
+            "bounds": {"type": "array", "minItems": 4, "maxItems": 4},
+            "padding": {"type": "number", "minimum": 0},
+        },
+    },
+    "add_basemap": {
+        "description": "Add a named xyzservices/Carto/OSM basemap layer.",
+        "required": ["basemap"],
+        "properties": {
+            "basemap": {"type": "string"},
+        },
+    },
+    "add_geojson": {
+        "description": "Add a GeoJSON FeatureCollection or Feature layer.",
+        "required": ["data"],
+        "properties": {
+            "data": {"type": "object"},
+            "name": {"type": "string"},
+            "layer_type": {"type": "string"},
+            "paint": {"type": "object"},
+            "fit_bounds": {"type": "boolean"},
+        },
+    },
+    "set_visibility": {
+        "description": "Toggle layer visibility by layer ID.",
+        "required": ["layer_id", "visible"],
+        "properties": {
+            "layer_id": {"type": "string"},
+            "visible": {"type": "boolean"},
+        },
+    },
+    "set_opacity": {
+        "description": "Set scalar layer opacity in [0.0, 1.0].",
+        "required": ["layer_id", "opacity"],
+        "properties": {
+            "layer_id": {"type": "string"},
+            "opacity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        },
+    },
+    "set_paint_property": {
+        "description": "Update a GL paint property on an existing layer.",
+        "required": ["layer_id", "property_name", "value"],
+        "properties": {
+            "layer_id": {"type": "string"},
+            "property_name": {"type": "string"},
+            "value": {},
+        },
+    },
+    "remove_layer": {
+        "description": "Remove an existing layer by ID.",
+        "required": ["layer_id"],
+        "properties": {
+            "layer_id": {"type": "string"},
+        },
+    },
+    "add_marker": {
+        "description": "Drop a marker at longitude and latitude with optional popup text.",
+        "required": ["lng", "lat"],
+        "properties": {
+            "lng": {"type": "number", "minimum": -180, "maximum": 180},
+            "lat": {"type": "number", "minimum": -90, "maximum": 90},
+            "popup": {"type": "string"},
+            "color": {"type": "string"},
+        },
+    },
+    "add_legend": {
+        "description": "Display a cartographic legend with labels and colors.",
+        "required": ["title", "labels", "colors"],
+        "properties": {
+            "title": {"type": "string"},
+            "labels": {"type": "array"},
+            "colors": {"type": "array"},
+        },
+    },
+    "set_selected_features": {
+        "description": "Update the reactive selected_features brushing state.",
+        "required": ["features"],
+        "properties": {
+            "features": {"type": "array"},
+        },
+    },
+}
+
+
+def describe_state(widget: Any) -> dict[str, Any]:
+    """Return a clean, sanitized, JSON-serializable state snapshot for AI agents.
+
+    Redacts secret/token fields and summarizes backend, camera, layers, controls,
+    selection counts, and supported action names.
+    """
+    layers_raw = getattr(widget, "_layers", {}) or {}
+    layer_summaries: list[dict[str, Any]] = []
+    for lid, cfg in layers_raw.items():
+        if isinstance(cfg, dict):
+            layer_summaries.append(
+                {
+                    "id": lid,
+                    "type": cfg.get("type", "unknown"),
+                    "visible": cfg.get("visible", True),
+                }
+            )
+        else:
+            layer_summaries.append({"id": str(lid), "type": "unknown", "visible": True})
+
+    controls_raw = getattr(widget, "_controls", {}) or {}
+    center = list(
+        getattr(widget, "current_center", None) or getattr(widget, "center", [0.0, 0.0])
+    )
+    cur_zoom = getattr(widget, "current_zoom", None)
+    zoom = (
+        float(cur_zoom)
+        if (getattr(widget, "current_center", None) and cur_zoom is not None)
+        else float(getattr(widget, "zoom", 2.0))
+    )
+    bounds = list(getattr(widget, "current_bounds", None) or [])
+    selected = list(getattr(widget, "selected_features", None) or [])
+
+    return {
+        "backend": type(widget).__name__,
+        "center": (
+            [float(center[0]), float(center[1])] if len(center) >= 2 else [0.0, 0.0]
+        ),
+        "zoom": zoom,
+        "bounds": bounds if len(bounds) == 4 else None,
+        "layer_count": len(layer_summaries),
+        "layers": layer_summaries,
+        "controls": sorted(str(k) for k in controls_raw.keys()),
+        "selected_count": len(selected),
+        "available_actions": sorted(ACTION_SCHEMAS.keys()),
+    }
+
+
+def validate_action(action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Validate an AI action dictionary against ``ACTION_SCHEMAS``.
+
+    Raises:
+        ValueError: If action type is unknown, required fields are missing,
+            unknown fields are present, or numeric bounds are violated.
+    """
+    if not isinstance(action, dict):
+        raise ValueError(
+            "Action must be a dictionary with 'type' and 'params' (or top-level args)"
+        )
+
+    action_type = action.get("type")
+    if not isinstance(action_type, str) or action_type not in ACTION_SCHEMAS:
+        raise ValueError(
+            f"Unsupported action type {action_type!r}. Supported: {sorted(ACTION_SCHEMAS.keys())}"
+        )
+
+    schema = ACTION_SCHEMAS[action_type]
+    if "params" in action and isinstance(action["params"], dict):
+        params = dict(action["params"])
+    else:
+        params = {k: v for k, v in action.items() if k != "type"}
+
+    allowed = set(schema["properties"].keys())
+    unknown = set(params.keys()) - allowed
+    if unknown:
+        raise ValueError(f"Unknown parameter(s) for {action_type!r}: {sorted(unknown)}")
+
+    for req in schema["required"]:
+        if req not in params or params[req] is None:
+            raise ValueError(
+                f"Missing required parameter {req!r} for action {action_type!r}"
+            )
+
+    # Enforce type & range checks
+    for key, val in params.items():
+        prop = schema["properties"][key]
+        ptype = prop.get("type")
+        if ptype == "number":
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"Parameter {key!r} must be a number")
+            if "minimum" in prop and val < prop["minimum"]:
+                raise ValueError(f"Parameter {key!r} must be >= {prop['minimum']}")
+            if "maximum" in prop and val > prop["maximum"]:
+                raise ValueError(f"Parameter {key!r} must be <= {prop['maximum']}")
+        elif ptype == "string" and not isinstance(val, str):
+            raise ValueError(f"Parameter {key!r} must be a string")
+        elif ptype == "boolean" and not isinstance(val, bool):
+            raise ValueError(f"Parameter {key!r} must be a boolean")
+        elif ptype == "array":
+            if not isinstance(val, (list, tuple)):
+                raise ValueError(f"Parameter {key!r} must be a list")
+            if "minItems" in prop and len(val) < prop["minItems"]:
+                raise ValueError(
+                    f"Parameter {key!r} requires at least {prop['minItems']} items"
+                )
+            if "maxItems" in prop and len(val) > prop["maxItems"]:
+                raise ValueError(
+                    f"Parameter {key!r} allows at most {prop['maxItems']} items"
+                )
+        elif ptype == "object" and not isinstance(val, dict):
+            raise ValueError(f"Parameter {key!r} must be a dict")
+
+    return action_type, params
+
+
+def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
+    """Validate and safely apply a typed action to a map widget, returning updated state."""
+    action_type, params = validate_action(action)
+
+    if action_type == "fly_to":
+        widget.fly_to(
+            params["lng"],
+            params["lat"],
+            **{k: v for k, v in params.items() if k not in ("lng", "lat")},
+        )
+    elif action_type == "fit_bounds":
+        widget.fit_bounds(params["bounds"], padding=params.get("padding", 50))
+    elif action_type == "add_basemap":
+        widget.add_basemap(params["basemap"])
+    elif action_type == "add_geojson":
+        widget.add_geojson(
+            params["data"],
+            **{k: v for k, v in params.items() if k != "data"},
+        )
+    elif action_type == "set_visibility":
+        widget.set_visibility(params["layer_id"], params["visible"])
+    elif action_type == "set_opacity":
+        widget.set_opacity(params["layer_id"], params["opacity"])
+    elif action_type == "set_paint_property":
+        widget.set_paint_property(
+            params["layer_id"], params["property_name"], params["value"]
+        )
+    elif action_type == "remove_layer":
+        widget.remove_layer(params["layer_id"])
+    elif action_type == "add_marker":
+        widget.add_marker(
+            params["lng"],
+            params["lat"],
+            **{k: v for k, v in params.items() if k not in ("lng", "lat")},
+        )
+    elif action_type == "add_legend":
+        widget.add_legend(
+            title=params["title"],
+            labels=params["labels"],
+            colors=params["colors"],
+        )
+    elif action_type == "set_selected_features":
+        widget.set_selected_features(params["features"])
+
+    return {"ok": True, "action": action_type, "state": describe_state(widget)}
+
+
+__all__ = [
+    "ACTION_SCHEMAS",
+    "apply_action",
+    "describe_state",
+    "validate_action",
+]

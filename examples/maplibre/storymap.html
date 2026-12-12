@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scrollytelling StoryMap - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f1f5f9; }
+    #map { position: fixed; inset: 0; z-index: 1; }
+    .story-overlay { position: relative; z-index: 2; pointer-events: none; padding: 20px; }
+    .story-header { max-width: 440px; padding: 18px 20px; background: rgba(15,23,42,0.9); border: 1px solid rgba(148,163,184,0.3); border-radius: 12px; pointer-events: auto; margin-bottom: 24px; }
+    .story-header a { color: #38bdf8; font-size: 12px; text-decoration: none; }
+    .chapter { min-height: 75vh; display: flex; align-items: center; }
+    .card { max-width: 380px; padding: 18px 20px; background: rgba(15,23,42,0.88); border: 1px solid rgba(148,163,184,0.28); border-radius: 12px; opacity: 0.6; transition: opacity 0.25s ease, border-color 0.25s ease; pointer-events: auto; }
+    .chapter.active .card { opacity: 1; border-color: #38bdf8; }
+    .card h2 { font-size: 18px; margin-bottom: 8px; }
+    .card p { font-size: 14px; line-height: 1.5; color: #cbd5e1; }
+    .nav { position: fixed; right: 16px; bottom: 16px; z-index: 5; display: flex; gap: 6px; background: rgba(15,23,42,0.9); padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(148,163,184,0.3); }
+    .nav button { background: #334155; color: #f8fafc; border: 0; border-radius: 999px; padding: 5px 10px; cursor: pointer; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <main class="story-overlay">
+    <header class="story-header">
+      <a href="../">← Back to Examples</a>
+      <h1 style="font-size:22px;margin:6px 0;">San Francisco Urban StoryMap</h1>
+      <p style="font-size:13px;color:#94a3b8;">Scroll through chapters or click Prev / Next to fly the map across San Francisco landmarks.</p>
+    </header>
+    <section class="chapter" data-id="golden-gate"><div class="card"><h2>1. Golden Gate Bridge</h2><p>Iconic suspension span framing the entrance to San Francisco Bay.</p></div></section>
+    <section class="chapter" data-id="downtown"><div class="card"><h2>2. Financial District</h2><p>Dense waterfront skyline anchored by the Ferry Building and Salesforce Tower.</p></div></section>
+    <section class="chapter" data-id="twin-peaks"><div class="card"><h2>3. Twin Peaks</h2><p>280-meter twin hills offering a 360-degree view of the peninsula and Pacific coast.</p></div></section>
+  </main>
+  <div class="nav">
+    <button id="prev-btn" type="button">Prev</button>
+    <button id="next-btn" type="button">Next</button>
+  </div>
+  <script type="module" src="./storymap-main.ts"></script>
+</body>
+</html>
