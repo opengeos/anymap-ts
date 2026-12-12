@@ -171,4 +171,4 @@ private handleAdd3DBuildings(args: unknown[], kwargs: Record<string, unknown>): 
 - **Renderer**: `src/mapbox/MapboxRenderer.ts`
 - **Types**: `src/types/mapbox.ts`
 
-See also: [Python notebook example](../../notebooks/mapbox.ipynb)
+See also: [Python notebook example](../../mapbox/mapbox.md)

@@ -119,4 +119,4 @@ Each arc object should have source and target coordinates:
 - **DeckGL Handler**: `src/deckgl/DeckGLRenderer.ts`
 - **Layer Adapter**: `src/maplibre/adapters/DeckLayerAdapter.ts`
 
-See also: [Python notebook example](../../notebooks/arc_layer.ipynb)
+See also: [Python notebook example](../../maplibre/arc_layer.md)

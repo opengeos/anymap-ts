@@ -194,4 +194,4 @@ private setupMapEvents(): void {
 - **Plugins**: `src/maplibre/plugins/GeoEditorPlugin.ts`, `LayerControlPlugin.ts`
 - **Types**: `src/types/maplibre.ts`
 
-See also: [Python notebook example](../../notebooks/maplibre.ipynb)
+See also: [Python notebook example](../../maplibre/maplibre.md)

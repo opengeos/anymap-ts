@@ -187,4 +187,4 @@ const lngLat = toLonLat(olCoord);
 - **Renderer**: `src/openlayers/OpenLayersRenderer.ts`
 - **Types**: `src/types/openlayers.ts`
 
-See also: [Python notebook example](../../notebooks/openlayers.ipynb)
+See also: [Python notebook example](../../openlayers/openlayers.md)

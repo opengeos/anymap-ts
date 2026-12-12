@@ -19,28 +19,33 @@ import concurrent.futures
 import pathlib
 import sys
 
-import nbformat
-from nbconvert import MarkdownExporter
-from nbconvert.writers import FilesWriter
-
 DOCS_DIR = pathlib.Path(__file__).resolve().parents[1] / "docs"
-NOTEBOOK_DIRS = [
-    "arcgis",
-    "cesium",
-    "d3geo",
-    "azuremaps",
-    "echarts",
-    "deckgl",
-    "globegl",
-    "googlemaps",
-    "keplergl",
-    "leaflet",
-    "mapbox",
-    "maplibre",
-    "openlayers",
-    "potree",
-    "rustgis",
-]
+IGNORED_DIRS = {"examples", "stylesheets", "typescript"}
+
+
+def discover_notebooks(docs_dir: pathlib.Path = DOCS_DIR) -> list[pathlib.Path]:
+    """Discover all documentation notebooks under ``docs/``.
+
+    Every non-hidden immediate subdirectory (excluding non-notebook folders
+    such as ``examples``) is scanned for ``*.ipynb`` files so newly added
+    backend folders are converted automatically.
+
+    Args:
+        docs_dir: Root documentation directory.
+
+    Returns:
+        Sorted list of notebook paths to convert.
+    """
+    notebooks: list[pathlib.Path] = []
+    for folder in sorted(docs_dir.iterdir()):
+        if (
+            not folder.is_dir()
+            or folder.name.startswith(".")
+            or folder.name in IGNORED_DIRS
+        ):
+            continue
+        notebooks.extend(sorted(folder.glob("*.ipynb")))
+    return notebooks
 
 
 def convert_notebook(path: pathlib.Path) -> str:
@@ -52,6 +57,10 @@ def convert_notebook(path: pathlib.Path) -> str:
     Returns:
         str: The path of the notebook that was converted, for logging.
     """
+    import nbformat
+    from nbconvert import MarkdownExporter
+    from nbconvert.writers import FilesWriter
+
     notebook = nbformat.read(str(path), as_version=4)
     # Many notebooks are saved without language_info metadata, which nbconvert
     # needs to emit language-tagged code fences for syntax highlighting.
@@ -66,9 +75,7 @@ def convert_notebook(path: pathlib.Path) -> str:
 
 def main() -> None:
     """Convert all notebooks in the documentation folders to Markdown."""
-    notebooks = sorted(
-        nb for folder in NOTEBOOK_DIRS for nb in (DOCS_DIR / folder).glob("*.ipynb")
-    )
+    notebooks = discover_notebooks(DOCS_DIR)
     if not notebooks:
         sys.exit("No notebooks found to convert.")
 

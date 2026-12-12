@@ -210,4 +210,4 @@ handle_add3DTileset(args: unknown[], kwargs: Record<string, unknown>): void {
 - **Widget**: `src/cesium/index.ts`
 - **Types**: `src/types/cesium.ts`
 
-See also: [Python notebook example](../../notebooks/cesium.ipynb)
+See also: [Python notebook example](../../cesium/cesium.md)

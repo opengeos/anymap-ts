@@ -155,4 +155,4 @@ const colormaps = {
 - **MapLibre Implementation**: `src/maplibre/MapLibreRenderer.ts`
 - **Layer Adapter**: `src/maplibre/adapters/ZarrLayerAdapter.ts`
 
-See also: [Python notebook example](../../notebooks/zarr_layer.ipynb)
+See also: [Python notebook example](../../maplibre/zarr_layer.md)

@@ -264,3 +264,5 @@ docs/azuremaps/*.md
 docs/azuremaps/*_files/
 docs/echarts/*.md
 docs/echarts/*_files/
+docs/geolibre/*.md
+docs/geolibre/*_files/
