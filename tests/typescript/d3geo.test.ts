@@ -1,8 +1,11 @@
+import { geoArea } from 'd3-geo';
+import type { FeatureCollection } from 'geojson';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   D3GeoRenderer,
   SUPPORTED_D3GEO_PROJECTIONS,
   createD3Projection,
+  rewindFeatureCollectionForD3,
 } from '../../src/d3geo/D3GeoRenderer';
 import type { MapWidgetModel } from '../../src/types/anywidget';
 
@@ -111,5 +114,34 @@ describe('D3GeoRenderer', () => {
 
     renderer.destroy();
     expect(el.querySelector('svg')).toBeNull();
+  });
+
+  it('rewinds RFC 7946 counterclockwise exterior rings so d3-geo renders interiors instead of complements', () => {
+    const rfc7946: FeatureCollection = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { name: 'CCW Box' },
+          geometry: {
+            type: 'Polygon',
+            // Counterclockwise (standard RFC 7946 exterior ring): d3-geo sees > 2*pi before rewinding
+            coordinates: [
+              [
+                [-10, 10],
+                [10, 10],
+                [10, 30],
+                [-10, 30],
+                [-10, 10],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+
+    expect(geoArea(rfc7946.features[0])).toBeGreaterThan(2 * Math.PI);
+    const rewound = rewindFeatureCollectionForD3(rfc7946);
+    expect(geoArea(rewound.features[0])).toBeLessThan(1.0);
   });
 });

@@ -11,6 +11,7 @@
 import {
   geoAlbers,
   geoAlbersUsa,
+  geoArea,
   geoAzimuthalEqualArea,
   geoAzimuthalEquidistant,
   geoConicConformal,
@@ -32,7 +33,7 @@ import {
 import * as d3GeoProj from 'd3-geo-projection';
 import { feature as topojsonFeature } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
-import type { Feature, FeatureCollection } from 'geojson';
+import type { Feature, FeatureCollection, Geometry, Position } from 'geojson';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -89,6 +90,55 @@ const POSITION_STYLES: Record<string, string> = {
   'bottom-left': 'bottom:12px;left:12px;',
   'bottom-right': 'bottom:12px;right:12px;',
 };
+
+const TWO_PI = 2 * Math.PI;
+
+/**
+ * Normalize RFC 7946 GeoJSON polygon winding order for d3-geo spherical paths.
+ *
+ * RFC 7946 specifies counterclockwise exterior rings, whereas d3-geo treats
+ * clockwise rings as interior and counterclockwise rings as spherical
+ * complements (area > 2*pi). Rewinding exterior rings with spherical area
+ * greater than 2*pi (and interior holes with area less than 2*pi) ensures
+ * standard GeoJSON datasets render cleanly across all projections.
+ */
+function rewindRingsForD3(rings: Position[][]): Position[][] {
+  return rings.map((ring, idx) => {
+    const area = geoArea({ type: 'Polygon', coordinates: [ring] } as GeoPermissibleObjects);
+    const shouldReverse = idx === 0 ? area > TWO_PI : area < TWO_PI;
+    return shouldReverse ? [...ring].reverse() : ring;
+  });
+}
+
+function rewindGeometryForD3(geometry: Geometry | null | undefined): Geometry | null | undefined {
+  if (!geometry) return geometry;
+  if (geometry.type === 'Polygon') {
+    return { ...geometry, coordinates: rewindRingsForD3(geometry.coordinates) };
+  }
+  if (geometry.type === 'MultiPolygon') {
+    return {
+      ...geometry,
+      coordinates: geometry.coordinates.map((poly) => rewindRingsForD3(poly)),
+    };
+  }
+  if (geometry.type === 'GeometryCollection') {
+    return {
+      ...geometry,
+      geometries: geometry.geometries.map((g) => rewindGeometryForD3(g) as Geometry),
+    };
+  }
+  return geometry;
+}
+
+export function rewindFeatureCollectionForD3(fc: FeatureCollection): FeatureCollection {
+  return {
+    ...fc,
+    features: fc.features.map((f) => ({
+      ...f,
+      geometry: rewindGeometryForD3(f.geometry) as Feature['geometry'],
+    })),
+  };
+}
 
 export function createD3Projection(name: string): GeoProjection {
   const key = String(name || 'naturalEarth1')
@@ -631,9 +681,9 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
             coordinates: [
               [
                 [w, s],
-                [e, s],
-                [e, n],
                 [w, n],
+                [e, n],
+                [e, s],
                 [w, s],
               ],
             ],
@@ -650,16 +700,19 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     if (data && typeof data === 'object') {
       const obj = data as Record<string, unknown>;
       if (obj.type === 'FeatureCollection' && Array.isArray(obj.features)) {
-        return obj as unknown as FeatureCollection;
+        return rewindFeatureCollectionForD3(obj as unknown as FeatureCollection);
       }
       if (obj.type === 'Feature') {
-        return { type: 'FeatureCollection', features: [obj as unknown as Feature] };
+        return rewindFeatureCollectionForD3({
+          type: 'FeatureCollection',
+          features: [obj as unknown as Feature],
+        });
       }
       if (typeof obj.type === 'string' && 'coordinates' in obj) {
-        return {
+        return rewindFeatureCollectionForD3({
           type: 'FeatureCollection',
           features: [{ type: 'Feature', properties: {}, geometry: obj as unknown as Feature['geometry'] }],
-        };
+        });
       }
     }
     return { type: 'FeatureCollection', features: [] };
