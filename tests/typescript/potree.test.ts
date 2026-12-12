@@ -689,7 +689,7 @@ describe('PotreeViewerWidget', () => {
     el.remove();
   });
 
-  it('does not attach model listeners if destroyed while initial clouds are loading', async () => {
+  it('subscribes immediately without blocking initialize() on slow initial clouds and cleans up on destroy', async () => {
     const el = document.createElement('div');
     document.body.appendChild(el);
     mockState.deferNextLoad = true;
@@ -703,16 +703,19 @@ describe('PotreeViewerWidget', () => {
         },
       },
     });
-    const onSpy = vi.spyOn(model, 'on');
+    const offSpy = vi.spyOn(model, 'off');
     const widget = new PotreeViewerWidget(model, el);
 
-    const initPromise = widget.initialize();
-    await Promise.resolve();
+    // initialize() resolves immediately even while the initial cloud is still pending
+    await widget.initialize();
     widget.destroy();
-    mockState.nextLoadResolver!(mockState.loadedClouds[0].pco);
-    await initPromise;
+    expect(offSpy).toHaveBeenCalledWith('change:_js_calls', expect.any(Function));
 
-    expect(onSpy).not.toHaveBeenCalled();
+    // Resolving the pending load after destroy() disposes the cloud cleanly
+    const pendingPco = mockState.loadedClouds[0].pco;
+    mockState.nextLoadResolver!(pendingPco);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pendingPco.dispose).toHaveBeenCalledTimes(1);
     el.remove();
   });
 });

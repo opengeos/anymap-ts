@@ -600,8 +600,12 @@ class PotreeViewer(MapWidget):
     ) -> str:
         """Load a local Potree 1.x or 2.0 point cloud directory or metadata file.
 
-        Starts a localhost HTTP server with CORS and HTTP byte-range support so
-        the browser can stream octree nodes directly from disk.
+        Starts a localhost (``127.0.0.1``) HTTP server with CORS and HTTP
+        byte-range support so the browser can stream octree nodes directly from
+        disk. Note that the metadata file's parent directory is mounted under an
+        ephemeral random token (restricted to Potree extensions
+        ``.js/.json/.bin/.hrc/.las/.laz``); keep each point cloud in its own
+        dedicated folder rather than a shared directory.
 
         Args:
             path: Local path to a Potree directory (containing ``metadata.json``

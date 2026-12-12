@@ -152,6 +152,11 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
     }
 
     const isReq = typeof Request !== 'undefined' && input instanceof Request;
+    const callerSignal = init?.signal ?? (isReq ? input.signal : undefined);
+    if (callerSignal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
+
     const urlStr = typeof input === 'string'
       ? input
       : input instanceof URL
@@ -202,15 +207,10 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
       }
     }
 
-    const callerSignal = init?.signal ?? (isReq ? input.signal : undefined);
-    let combinedSignal: AbortSignal = this.abortController.signal;
-    if (callerSignal) {
-      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
-        combinedSignal = AbortSignal.any([this.abortController.signal, callerSignal]);
-      } else if (callerSignal.aborted) {
-        throw new DOMException('Request aborted', 'AbortError');
-      }
-    }
+    const combinedSignal: AbortSignal =
+      callerSignal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([this.abortController.signal, callerSignal])
+        : this.abortController.signal;
 
     const cleanInit: RequestInit = {
       ...(isReq
@@ -330,22 +330,9 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
     if (!cachedPromise) {
       throw new Error(`Cache entry disappeared for ${urlStr}`);
     }
+    let fullBuf: ArrayBuffer;
     try {
-      const fullBuf = await cachedPromise;
-      const [start, end] = byteRange;
-      if (start >= fullBuf.byteLength) {
-        const msg = `HTTP 416 Range Not Satisfiable for ${urlStr} (bytes=${start}-${end}, size=${fullBuf.byteLength})`;
-        this.recordFailure(cacheKey, urlStr, true, false, msg);
-        throw new Error(msg);
-      }
-      const clampedEnd = Math.min(end, fullBuf.byteLength - 1);
-      return new Response(fullBuf.slice(start, clampedEnd + 1), {
-        status: 206,
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Range': `bytes ${start}-${clampedEnd}/${fullBuf.byteLength}`,
-        },
-      });
+      fullBuf = await cachedPromise;
     } catch (error) {
       if (this.fullFileCache.get(urlStr) === cachedPromise) {
         this.fullFileCache.delete(urlStr);
@@ -354,11 +341,24 @@ export class PotreeRequestManager implements PotreeRequestManagerLike {
         throw error;
       }
       const msg = error instanceof Error ? error.message : String(error);
-      if (!msg.startsWith('HTTP 416 ')) {
-        this.recordFailure(cacheKey, urlStr, false, false, msg);
-      }
+      this.recordFailure(cacheKey, urlStr, false, false, msg);
       throw error;
     }
+
+    const [start, end] = byteRange;
+    if (start >= fullBuf.byteLength) {
+      const msg = `HTTP 416 Range Not Satisfiable for ${urlStr} (bytes=${start}-${end}, size=${fullBuf.byteLength})`;
+      this.recordFailure(cacheKey, urlStr, true, false, msg);
+      throw new Error(msg);
+    }
+    const clampedEnd = Math.min(end, fullBuf.byteLength - 1);
+    return new Response(fullBuf.slice(start, clampedEnd + 1), {
+      status: 206,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Range': `bytes ${start}-${clampedEnd}/${fullBuf.byteLength}`,
+      },
+    });
   }
 
   private recordFailure(

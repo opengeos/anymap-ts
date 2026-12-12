@@ -575,27 +575,20 @@ export class PotreeViewerWidget {
       this.rebuildClipBoxHelpers();
     }
 
-    // Load point clouds from initial state
+    // Kick off initial-state clouds without blocking listener subscription so a
+    // slow remote fetch cannot stall Python->JS commands or render() cleanup.
+    // Pending loads respect user camera overrides, material updates, and flyTo.
     const pointCloudsState = this.model.get('point_clouds') || {};
-    const loadTasks: Promise<PointCloudOctree | null>[] = [];
     for (const [name, config] of Object.entries(pointCloudsState)) {
       if (config && config.url) {
-        loadTasks.push(
-          this.loadPointCloud(
-            config.url,
-            name,
-            config.material ?? {},
-            config.visible,
-            config.fit_to_screen
-          )
+        void this.loadPointCloud(
+          config.url,
+          name,
+          config.material ?? {},
+          config.visible,
+          config.fit_to_screen
         );
       }
-    }
-
-    // Wait for initial state clouds to finish before replaying JS calls
-    // so subsequent camera/flyTo calls see the loaded point clouds.
-    if (loadTasks.length > 0) {
-      await Promise.allSettled(loadTasks);
     }
 
     if (this.disposed) return;
@@ -855,7 +848,12 @@ export class PotreeViewerWidget {
         // Auto-detect intensity range from Potree 2.0 metadata if present
         this.applyAutoIntensityRange(pco);
 
-        // Apply latest material & visibility config (may have been updated while loading)
+        // Apply latest material & visibility config (may have been updated while loading).
+        // Strip null/undefined entries from source.material so defaults like Python's
+        // `color: None` do not clobber explicit global overrides.
+        const definedSourceMaterial = Object.fromEntries(
+          Object.entries(source.material).filter(([, v]) => v != null)
+        ) as PointCloudMaterialConfig;
         const effectiveMaterial: PointCloudMaterialConfig = {
           size: this.currentPointSize,
           pointSizeType: this.currentPointSizeType,
@@ -863,7 +861,7 @@ export class PotreeViewerWidget {
           ...(this.hasGlobalColorTypeOverride ? { pointColorType: this.currentColorType } : {}),
           ...(this.hasGlobalSolidColorOverride ? { color: this.currentSolidColor } : {}),
           ...(this.hasGlobalGradientOverride ? { gradient: this.currentGradient } : {}),
-          ...source.material,
+          ...definedSourceMaterial,
         };
         this.applyPointCloudConfig(pco, effectiveMaterial, source.visible);
 
