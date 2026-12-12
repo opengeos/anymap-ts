@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
 import json
 import re
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from .cdn import (
     extract_static_filename,
     resolve_cdn_settings,
 )
+from .handles import LayerHandle
 
 # Characters that must not appear literally inside an inline <script> block.
 # "<" stops "</script>" and "<!--" from ending or altering the script element,
@@ -85,6 +88,9 @@ class MapWidget(anywidget.AnyWidget):
 
     # Interaction state
     clicked = traitlets.Dict({}).tag(sync=True)
+    hovered_feature = traitlets.Dict({}).tag(sync=True)
+    selected_features: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
+    viewport_bounds: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
     current_bounds: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
     current_center: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
     current_zoom = traitlets.Float(0.0).tag(sync=True)
@@ -102,6 +108,7 @@ class MapWidget(anywidget.AnyWidget):
         self,
         use_cdn: bool | None = None,
         cdn_url: str | None = None,
+        auto_compact: bool = False,
         **kwargs,
     ):
         """Initialize the MapWidget.
@@ -139,8 +146,11 @@ class MapWidget(anywidget.AnyWidget):
                 )
 
         super().__init__(**kwargs)
+        self._auto_compact: bool = auto_compact
         self._event_handlers: dict[str, list[Callable]] = {}
         self._id_counter: int = 0
+        self._pending_rpcs: dict[str, asyncio.Future[Any]] = {}
+        self._binary_replay_buffers: dict[int, list[bytes]] = {}
         self.observe(self._handle_js_events, names=["_js_events"])
         self.on_msg(self._on_custom_msg)
 
@@ -217,11 +227,38 @@ class MapWidget(anywidget.AnyWidget):
             after_id = content.get("after_id", 0)
             if not isinstance(after_id, (int, float)):
                 after_id = 0
-            pending = [call for call in self._js_calls if call.get("id", 0) > after_id]
+            source_calls = (
+                self._get_compacted_js_calls() if after_id == 0 else self._js_calls
+            )
+            pending = [call for call in source_calls if call.get("id", 0) > after_id]
             # Views buffering live commands need an end-of-replay signal
             # even when the Python log is empty.
             if pending or content.get("reply_if_empty"):
-                self.send({"type": "js_calls_replay", "calls": pending})
+                # Split binary calls so each carries its own binary buffers
+                plain_batch: list[dict[str, Any]] = []
+                for call in pending:
+                    cid = call.get("id")
+                    if isinstance(cid, int) and cid in self._binary_replay_buffers:
+                        if plain_batch:
+                            self.send({"type": "js_calls_replay", "calls": plain_batch})
+                            plain_batch = []
+                        self.send(
+                            {"type": "js_call", "call": call},
+                            buffers=self._binary_replay_buffers[cid],
+                        )
+                    else:
+                        plain_batch.append(call)
+                if plain_batch or (not pending and content.get("reply_if_empty")):
+                    self.send({"type": "js_calls_replay", "calls": plain_batch})
+        elif msg_type == "js_rpc_response":
+            request_id = content.get("request_id")
+            if isinstance(request_id, str) and request_id in self._pending_rpcs:
+                fut = self._pending_rpcs.pop(request_id)
+                if not fut.done():
+                    if content.get("error"):
+                        fut.set_exception(RuntimeError(str(content["error"])))
+                    else:
+                        fut.set_result(content.get("result"))
 
     def _handle_js_events(self, change: dict[str, Any]) -> None:
         """Process events received from JavaScript.
@@ -258,6 +295,173 @@ class MapWidget(anywidget.AnyWidget):
         self._js_method_counter = next_id
         return call
 
+    @staticmethod
+    def _extract_call_target(call: dict[str, Any]) -> str | None:
+        """Extract the primary layer/source/control ID targeted by a JS call."""
+        args = call.get("args") or []
+        kwargs = call.get("kwargs") or {}
+        for key in ("id", "layerId", "sourceId", "name", "legendId", "controlId"):
+            val = kwargs.get(key)
+            if isinstance(val, str) and val:
+                return val
+        if args and isinstance(args[0], str) and args[0]:
+            return args[0]
+        return None
+
+    _REMOVE_METHODS: frozenset[str] = frozenset(
+        {
+            "removeLayer",
+            "removeSource",
+            "removeMarker",
+            "removeDeckLayer",
+            "removeCOGLayer",
+            "removeCogWasmLayer",
+            "removeZarrLayer",
+            "removePMTilesLayer",
+            "removeFlatGeobuf",
+            "removeLidarLayer",
+            "removeLegend",
+            "removeColorbar",
+            "removeGeoArrowLayer",
+            "removeGeoParquetLayer",
+        }
+    )
+
+    _COALESCE_SINGLE_KEY_METHODS: frozenset[str] = frozenset(
+        {
+            "setVisibility",
+            "setOpacity",
+            "setFilter",
+            "updateGeoJSONSource",
+            "setDeckLayerVisibility",
+            "setDeckLayerOpacity",
+        }
+    )
+
+    _COALESCE_PROP_METHODS: frozenset[str] = frozenset(
+        {
+            "setPaintProperty",
+            "setLayoutProperty",
+        }
+    )
+
+    def _compact_for_incoming_call(self, call: dict[str, Any]) -> None:
+        """Prune superseded replay calls to keep memory and HTML exports lean."""
+        method = call.get("method", "")
+        target = self._extract_call_target(call)
+        if not target:
+            return
+
+        if method in self._REMOVE_METHODS:
+            kept: list[dict[str, Any]] = []
+            for prev in self._js_calls:
+                prev_target = self._extract_call_target(prev)
+                prev_method = prev.get("method", "")
+                if prev_target == target and prev_method != method:
+                    prev_id = prev.get("id")
+                    if isinstance(prev_id, int):
+                        self._binary_replay_buffers.pop(prev_id, None)
+                    continue
+                kept.append(prev)
+            self._js_calls = kept
+        elif method in self._COALESCE_SINGLE_KEY_METHODS:
+            self._js_calls = [
+                prev
+                for prev in self._js_calls
+                if not (
+                    prev.get("method") == method
+                    and self._extract_call_target(prev) == target
+                )
+            ]
+        elif method in self._COALESCE_PROP_METHODS:
+            args = call.get("args") or []
+            prop_name = args[1] if len(args) > 1 else call.get("kwargs", {}).get("name")
+            if isinstance(prop_name, str):
+                self._js_calls = [
+                    prev
+                    for prev in self._js_calls
+                    if not (
+                        prev.get("method") == method
+                        and self._extract_call_target(prev) == target
+                        and (
+                            (
+                                len(prev.get("args") or []) > 1
+                                and (prev.get("args") or [])[1] == prop_name
+                            )
+                            or (prev.get("kwargs") or {}).get("name") == prop_name
+                        )
+                    )
+                ]
+
+    def _get_compacted_js_calls(self) -> list[dict[str, Any]]:
+        """Return a compacted copy of ``_js_calls`` without mutating it."""
+        compacted: list[dict[str, Any]] = []
+        for call in self._js_calls:
+            method = call.get("method", "")
+            target = self._extract_call_target(call)
+            if target:
+                if method in self._REMOVE_METHODS:
+                    compacted = [
+                        prev
+                        for prev in compacted
+                        if not (
+                            self._extract_call_target(prev) == target
+                            and prev.get("method", "") != method
+                        )
+                    ]
+                elif method in self._COALESCE_SINGLE_KEY_METHODS:
+                    compacted = [
+                        prev
+                        for prev in compacted
+                        if not (
+                            prev.get("method") == method
+                            and self._extract_call_target(prev) == target
+                        )
+                    ]
+                elif method in self._COALESCE_PROP_METHODS:
+                    args = call.get("args") or []
+                    prop_name = (
+                        args[1]
+                        if len(args) > 1
+                        else call.get("kwargs", {}).get("name")
+                    )
+                    if isinstance(prop_name, str):
+                        compacted = [
+                            prev
+                            for prev in compacted
+                            if not (
+                                prev.get("method") == method
+                                and self._extract_call_target(prev) == target
+                                and (
+                                    (
+                                        len(prev.get("args") or []) > 1
+                                        and (prev.get("args") or [])[1] == prop_name
+                                    )
+                                    or (prev.get("kwargs") or {}).get("name")
+                                    == prop_name
+                                )
+                            )
+                        ]
+            compacted.append(call)
+        return compacted
+
+    def compact_js_calls(self) -> int:
+        """Compact the ``_js_calls`` replay log in place.
+
+        Removes creation/update calls for layers that were subsequently removed
+        and coalesces repeated idempotent setter calls.
+
+        Returns:
+            Number of redundant calls pruned from the replay log.
+        """
+        before = len(self._js_calls)
+        snapshot = list(self._js_calls)
+        self._js_calls = []
+        for call in snapshot:
+            self._compact_for_incoming_call(call)
+            self._js_calls.append(call)
+        return before - len(self._js_calls)
+
     def call_js_method(self, method: str, *args, **kwargs) -> None:
         """Queue and send a JavaScript method call.
 
@@ -267,8 +471,34 @@ class MapWidget(anywidget.AnyWidget):
             **kwargs: Keyword arguments for the method
         """
         call = self._build_js_call(method, args, kwargs)
+        if self._auto_compact:
+            self._compact_for_incoming_call(call)
         self._js_calls.append(call)
         self.send({"type": "js_call", "call": call})
+
+    def call_js_method_binary(
+        self,
+        method: str,
+        buffers: list[bytes | bytearray | memoryview],
+        *args,
+        **kwargs,
+    ) -> None:
+        """Queue and send a JS method call with zero-copy binary comm buffers.
+
+        Args:
+            method: Name of the JavaScript method to call.
+            buffers: List of binary buffers (for example Arrow IPC bytes) sent
+                alongside the JSON call envelope via Jupyter comm binary frames.
+            *args: Positional JSON-serializable arguments.
+            **kwargs: Keyword JSON-serializable arguments.
+        """
+        raw_buffers = [bytes(b) for b in buffers]
+        call = self._build_js_call(method, args, kwargs)
+        if self._auto_compact:
+            self._compact_for_incoming_call(call)
+        self._binary_replay_buffers[call["id"]] = raw_buffers
+        self._js_calls.append(call)
+        self.send({"type": "js_call", "call": call}, buffers=raw_buffers)
 
     def _call_js_method_ephemeral(self, method: str, *args, **kwargs) -> None:
         """Send a one-shot JavaScript call without adding it to the replay log.
@@ -278,6 +508,124 @@ class MapWidget(anywidget.AnyWidget):
         """
         call = self._build_js_call(method, args, kwargs)
         self.send({"type": "js_call", "call": call})
+
+    async def _call_js_rpc_async(
+        self,
+        method: str,
+        *args: Any,
+        timeout: float = 15.0,
+        **kwargs: Any,
+    ) -> Any:
+        """Invoke a frontend RPC method and await its correlated response.
+
+        Args:
+            method: Name of the JS RPC method.
+            *args: Positional JSON-serializable arguments.
+            timeout: Timeout in seconds before raising ``TimeoutError``.
+            **kwargs: Keyword JSON-serializable arguments.
+
+        Returns:
+            JSON-deserialized result returned by the frontend.
+        """
+        loop = asyncio.get_running_loop()
+        request_id = f"rpc-{uuid.uuid4().hex}"
+        fut: asyncio.Future[Any] = loop.create_future()
+        self._pending_rpcs[request_id] = fut
+        payload = {
+            "type": "js_rpc",
+            "request_id": request_id,
+            "method": method,
+            "args": list(args),
+            "kwargs": kwargs,
+        }
+        json.dumps(payload)
+        self.send(payload)
+        try:
+            return await asyncio.wait_for(fut, timeout=timeout)
+        finally:
+            self._pending_rpcs.pop(request_id, None)
+
+    async def query_rendered_features_async(
+        self,
+        geometry: Any = None,
+        layers: list[str] | None = None,
+        filter_expr: list[Any] | None = None,
+        timeout: float = 15.0,
+    ) -> list[dict[str, Any]]:
+        """Asynchronously query rendered features from the frontend."""
+        result = await self._call_js_rpc_async(
+            "rpcQueryRenderedFeatures",
+            geometry=geometry,
+            layers=layers,
+            filter=filter_expr,
+            timeout=timeout,
+        )
+        return list(result) if isinstance(result, list) else []
+
+    async def query_source_features_async(
+        self,
+        source_id: str,
+        source_layer: str | None = None,
+        filter_expr: list[Any] | None = None,
+        timeout: float = 15.0,
+    ) -> list[dict[str, Any]]:
+        """Asynchronously query source features from the frontend."""
+        result = await self._call_js_rpc_async(
+            "rpcQuerySourceFeatures",
+            sourceId=source_id,
+            sourceLayer=source_layer,
+            filter=filter_expr,
+            timeout=timeout,
+        )
+        return list(result) if isinstance(result, list) else []
+
+    async def get_draw_data_async(self, timeout: float = 15.0) -> dict[str, Any]:
+        """Asynchronously retrieve current drawn GeoJSON features."""
+        result = await self._call_js_rpc_async("rpcGetDrawData", timeout=timeout)
+        if isinstance(result, dict):
+            return result
+        return {"type": "FeatureCollection", "features": []}
+
+    async def get_canvas_data_url_async(
+        self, mime_type: str = "image/png", timeout: float = 15.0
+    ) -> str:
+        """Asynchronously capture the live map canvas as a data URL."""
+        result = await self._call_js_rpc_async(
+            "rpcGetCanvasDataUrl", mimeType=mime_type, timeout=timeout
+        )
+        return str(result or "")
+
+    # -------------------------------------------------------------------------
+    # LayerHandle & Reactive Brushing Helpers
+    # -------------------------------------------------------------------------
+
+    def layer(self, layer_id: str) -> LayerHandle:
+        """Return a fluent :class:`LayerHandle` for ``layer_id``."""
+        return LayerHandle(self, layer_id)
+
+    @property
+    def layers(self) -> dict[str, LayerHandle]:
+        """Mapping of known layer IDs to :class:`LayerHandle` instances."""
+        ids: list[str] = list(self._layers.keys())
+        deck_layers = getattr(self, "_deck_layers", None)
+        if isinstance(deck_layers, dict):
+            for lid in deck_layers:
+                if lid not in ids:
+                    ids.append(lid)
+        return {lid: LayerHandle(self, lid) for lid in ids}
+
+    def on_hover(self, handler: Callable[[dict[str, Any]], None]) -> None:
+        """Register a callback fired whenever ``hovered_feature`` changes."""
+        self.observe(lambda change: handler(change["new"]), names=["hovered_feature"])
+
+    def on_select(self, handler: Callable[[list[dict[str, Any]]], None]) -> None:
+        """Register a callback fired whenever ``selected_features`` changes."""
+        self.observe(lambda change: handler(change["new"]), names=["selected_features"])
+
+    def set_selected_features(self, features: list[dict[str, Any]]) -> None:
+        """Programmatically set selected features for cross-filtering."""
+        self.selected_features = list(features)
+        self.call_js_method("setSelectedFeatures", features=list(features))
 
     def on_map_event(self, event_type: str, handler: Callable) -> None:
         """Register an event handler.
@@ -581,3 +929,202 @@ class MapWidget(anywidget.AnyWidget):
             Path(filepath).write_text(html, encoding="utf-8")
             return None
         return html
+
+    # -------------------------------------------------------------------------
+    # Declarative Project Serialization (to_dict / from_dict / save / load)
+    # -------------------------------------------------------------------------
+
+    @classmethod
+    def _backend_name(cls) -> str:
+        """Canonical lowercase backend name for project serialization."""
+        name = cls.__name__.lower()
+        for suffix in ("map", "viewer", "widget"):
+            if name.endswith(suffix) and len(name) > len(suffix):
+                name = name[: -len(suffix)]
+                break
+        return name
+
+    def to_dict(self, include_calls: bool = True) -> dict[str, Any]:
+        """Serialize the map widget to a versioned declarative specification.
+
+        Args:
+            include_calls: Include compacted replay calls so backend-specific
+                overlays and plugins round-trip faithfully.
+
+        Returns:
+            Dictionary conforming to ``schema_version == "1.0"``.
+        """
+        spec: dict[str, Any] = {
+            "schema_version": "1.0",
+            "backend": self._backend_name(),
+            "center": list(self.current_center or self.center),
+            "zoom": float(self.current_zoom or self.zoom),
+            "width": str(self.width),
+            "height": str(self.height),
+            "layers": dict(self._layers),
+            "sources": dict(self._sources),
+            "controls": dict(self._controls),
+        }
+        if self.style:
+            spec["style"] = self.style
+        if hasattr(self, "bearing"):
+            spec["bearing"] = float(getattr(self, "bearing", 0.0))
+        if hasattr(self, "pitch"):
+            spec["pitch"] = float(getattr(self, "pitch", 0.0))
+        if include_calls:
+            spec["js_calls"] = [dict(c) for c in self._get_compacted_js_calls()]
+        return spec
+
+    @classmethod
+    def from_dict(cls, spec: dict[str, Any]) -> MapWidget:
+        """Reconstruct a map widget from a specification produced by :meth:`to_dict`.
+
+        When invoked directly on :class:`MapWidget`, resolves the target
+        backend class from ``spec["backend"]``.
+        """
+        if not isinstance(spec, dict):
+            raise ValueError("Map spec must be a dictionary")
+
+        target_cls: type[MapWidget] = cls
+        if cls is MapWidget:
+            backend = str(spec.get("backend", "maplibre")).lower()
+            from . import (
+                CesiumMap,
+                DeckGLMap,
+                GeoLibreMap,
+                KeplerGLMap,
+                LeafletMap,
+                MapboxMap,
+                MapLibreMap,
+                OpenLayersMap,
+                PotreeViewer,
+            )
+
+            registry: dict[str, type[MapWidget]] = {
+                "maplibre": MapLibreMap,
+                "mapbox": MapboxMap,
+                "leaflet": LeafletMap,
+                "openlayers": OpenLayersMap,
+                "deckgl": DeckGLMap,
+                "cesium": CesiumMap,
+                "keplergl": KeplerGLMap,
+                "potree": PotreeViewer,
+                "geolibre": GeoLibreMap,
+            }
+            if backend not in registry:
+                raise ValueError(f"Unknown backend in spec: {backend!r}")
+            target_cls = registry[backend]
+
+        init_kwargs: dict[str, Any] = {}
+        if "width" in spec:
+            init_kwargs["width"] = spec["width"]
+        if "height" in spec:
+            init_kwargs["height"] = spec["height"]
+        if target_cls.__name__ != "PotreeViewer":
+            if "center" in spec and spec["center"]:
+                init_kwargs["center"] = tuple(spec["center"][:2])
+            if "zoom" in spec and spec["zoom"] is not None:
+                init_kwargs["zoom"] = float(spec["zoom"])
+            if "style" in spec and target_cls.__name__ in ("MapLibreMap", "MapboxMap"):
+                init_kwargs["style"] = spec["style"]
+            if "bearing" in spec and hasattr(target_cls, "bearing"):
+                init_kwargs["bearing"] = float(spec["bearing"])
+            if "pitch" in spec and hasattr(target_cls, "pitch"):
+                init_kwargs["pitch"] = float(spec["pitch"])
+        if target_cls.__name__ in ("MapLibreMap", "MapboxMap"):
+            init_kwargs["controls"] = {}
+
+        widget = target_cls(**init_kwargs)
+        if spec.get("sources"):
+            widget._sources = dict(spec["sources"])
+        if spec.get("layers"):
+            widget._layers = dict(spec["layers"])
+        if spec.get("controls"):
+            widget._controls = dict(spec["controls"])
+        for call in spec.get("js_calls") or []:
+            if isinstance(call, dict) and "method" in call:
+                widget.call_js_method(
+                    call["method"],
+                    *(call.get("args") or []),
+                    **(call.get("kwargs") or {}),
+                )
+        return widget
+
+    def save(self, filepath: str | Path, include_calls: bool = True) -> Path:
+        """Save this map's declarative specification to JSON or YAML.
+
+        Args:
+            filepath: Output file path (``.json``, ``.yaml``, or ``.yml``).
+            include_calls: Whether to include compacted JS replay calls.
+
+        Returns:
+            Resolved output :class:`pathlib.Path`.
+        """
+        path = Path(filepath)
+        spec = self.to_dict(include_calls=include_calls)
+        suffix = path.suffix.lower()
+        if suffix in (".yaml", ".yml"):
+            try:
+                import yaml
+            except ImportError as exc:
+                raise ImportError(
+                    "PyYAML is required to save YAML specs: pip install pyyaml"
+                ) from exc
+            path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+        else:
+            path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        return path
+
+    @classmethod
+    def load(cls, filepath: str | Path) -> MapWidget:
+        """Load a map widget from a JSON or YAML project file."""
+        path = Path(filepath)
+        text = path.read_text(encoding="utf-8")
+        suffix = path.suffix.lower()
+        if suffix in (".yaml", ".yml"):
+            try:
+                import yaml
+            except ImportError as exc:
+                raise ImportError(
+                    "PyYAML is required to load YAML specs: pip install pyyaml"
+                ) from exc
+            spec = yaml.safe_load(text)
+        else:
+            spec = json.loads(text)
+        return cls.from_dict(spec)
+
+    def to_geolibre_project(self, name: str = "anymap-ts project") -> dict[str, Any]:
+        """Export map view and layers as a ``.geolibre.json`` project dictionary."""
+        center = list(self.current_center or self.center)
+        zoom = float(self.current_zoom or self.zoom)
+        geolibre_layers: list[dict[str, Any]] = []
+        for layer_id, cfg in self._layers.items():
+            if not isinstance(cfg, dict):
+                continue
+            entry: dict[str, Any] = {
+                "id": layer_id,
+                "name": str(cfg.get("name") or layer_id),
+                "type": str(cfg.get("type") or "geojson"),
+                "visible": bool(cfg.get("visible", True)),
+                "opacity": float(cfg.get("opacity", 1.0)),
+            }
+            src_name = cfg.get("source")
+            if isinstance(src_name, str) and src_name in self._sources:
+                src = self._sources[src_name]
+                if isinstance(src, dict):
+                    if "data" in src:
+                        entry["data"] = src["data"]
+                    if "tiles" in src:
+                        entry["tiles"] = src["tiles"]
+            geolibre_layers.append(entry)
+        return {
+            "version": "1.0",
+            "name": name,
+            "view": {
+                "center": center,
+                "zoom": zoom,
+                "bearing": float(getattr(self, "bearing", 0.0)),
+                "pitch": float(getattr(self, "pitch", 0.0)),
+            },
+            "layers": geolibre_layers,
+        }

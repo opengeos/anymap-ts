@@ -356,25 +356,22 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       const zoom = this.map.getZoom();
 
       if (bounds) {
-        this.model.set('current_center', [center.lng, center.lat]);
-        this.model.set('current_zoom', zoom);
-        this.model.set('current_bounds', [
+        const bbox = [
           bounds.getWest(),
           bounds.getSouth(),
           bounds.getEast(),
           bounds.getNorth(),
-        ]);
+        ];
+        this.model.set('current_center', [center.lng, center.lat]);
+        this.model.set('current_zoom', zoom);
+        this.model.set('current_bounds', bbox);
+        this.model.set('viewport_bounds', bbox);
         this.model.save_changes();
 
         this.sendEvent('moveend', {
           center: [center.lng, center.lat],
           zoom,
-          bounds: [
-            bounds.getWest(),
-            bounds.getSouth(),
-            bounds.getEast(),
-            bounds.getNorth(),
-          ],
+          bounds: bbox,
         });
       }
     });
@@ -383,6 +380,49 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.map.on('zoomend', () => {
       if (!this.map) return;
       this.sendEvent('zoomend', { zoom: this.map.getZoom() });
+    });
+
+    // RPC handlers for async Python queries
+    this.registerRpc('rpcQueryRenderedFeatures', (_args, kwargs) => {
+      if (!this.map) return [];
+      const geometry = kwargs.geometry as [number, number] | [[number, number], [number, number]] | undefined;
+      const options: Record<string, unknown> = {};
+      if (kwargs.layers) options.layers = kwargs.layers;
+      if (kwargs.filter) options.filter = kwargs.filter;
+      const features = geometry
+        ? this.map.queryRenderedFeatures(geometry as never, options as never)
+        : this.map.queryRenderedFeatures(options as never);
+      return features.map((f) => ({
+        type: 'Feature',
+        id: f.id,
+        geometry: f.geometry,
+        properties: f.properties || {},
+        layer: f.layer?.id,
+        source: f.source,
+      }));
+    });
+
+    this.registerRpc('rpcQuerySourceFeatures', (_args, kwargs) => {
+      if (!this.map) return [];
+      const sourceId = kwargs.sourceId as string;
+      if (!sourceId || !this.map.getSource(sourceId)) return [];
+      const options: Record<string, unknown> = {};
+      if (kwargs.sourceLayer) options.sourceLayer = kwargs.sourceLayer;
+      if (kwargs.filter) options.filter = kwargs.filter;
+      const features = this.map.querySourceFeatures(sourceId, options as never);
+      return features.map((f) => ({
+        type: 'Feature',
+        id: f.id,
+        geometry: f.geometry,
+        properties: f.properties || {},
+      }));
+    });
+
+    this.registerRpc('rpcGetDrawData', () => {
+      if (this.geoEditorPlugin) {
+        return this.geoEditorPlugin.getFeatures();
+      }
+      return this.model.get('_draw_data') || { type: 'FeatureCollection', features: [] };
     });
   }
 

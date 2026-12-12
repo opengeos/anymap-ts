@@ -7,11 +7,21 @@ import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
 
 /**
  * Method handler function type.
+ * Optionally receives binary buffers transferred alongside the comm message.
  */
 export type MethodHandler = (
   args: unknown[],
   kwargs: Record<string, unknown>,
+  buffers?: DataView[],
 ) => void | Promise<void>;
+
+/**
+ * RPC handler function type returning a JSON-serializable result to Python.
+ */
+export type RpcHandler = (
+  args: unknown[],
+  kwargs: Record<string, unknown>,
+) => unknown | Promise<unknown>;
 
 /**
  * Abstract base class for map renderers.
@@ -29,6 +39,8 @@ export abstract class BaseMapRenderer<TMap> {
   protected eventSeq: number = 0;
   protected isMapReady: boolean = false;
   protected methodHandlers: Map<string, MethodHandler> = new Map();
+  protected rpcHandlers: Map<string, RpcHandler> = new Map();
+  protected pendingCallBuffers: Map<number, DataView[]> = new Map();
   protected modelListeners: Array<() => void> = [];
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
@@ -41,6 +53,18 @@ export abstract class BaseMapRenderer<TMap> {
   constructor(model: MapWidgetModel, el: HTMLElement) {
     this.model = model;
     this.el = el;
+    this.registerRpc('rpcGetCanvasDataUrl', (_args, kwargs) => {
+      const mimeType = (kwargs.mimeType as string) || 'image/png';
+      const canvas = this.el.querySelector('canvas');
+      if (!canvas) {
+        return '';
+      }
+      try {
+        return canvas.toDataURL(mimeType);
+      } catch {
+        return '';
+      }
+    });
   }
 
   /**
@@ -104,7 +128,8 @@ export abstract class BaseMapRenderer<TMap> {
    */
   protected setupModelListeners(): void {
     const onJsCallsChange = () => this.processJsCalls();
-    const onCustomMessage = (msg: unknown) => this.handleCustomMessage(msg);
+    const onCustomMessage = (msg: unknown, buffers?: DataView[]) =>
+      this.handleCustomMessage(msg, buffers);
     const onCenterChange = () => this.onCenterChange();
     const onZoomChange = () => this.onZoomChange();
     const onStyleChange = () => this.onStyleChange();
@@ -148,22 +173,99 @@ export abstract class BaseMapRenderer<TMap> {
   /**
    * Handle custom messages sent from Python via ``self.send(...)``.
    */
-  protected handleCustomMessage(msg: unknown): void {
+  protected handleCustomMessage(msg: unknown, buffers?: DataView[]): void {
     if (!msg || typeof msg !== 'object') return;
-    const payload = msg as { type?: string; call?: JsCall; calls?: JsCall[] };
+    const payload = msg as {
+      type?: string;
+      call?: JsCall;
+      calls?: JsCall[];
+      request_id?: string;
+      method?: string;
+      args?: unknown[];
+      kwargs?: Record<string, unknown>;
+    };
     if (payload.type === 'js_call' && payload.call) {
-      this.enqueueOrExecuteCall(payload.call);
+      this.enqueueOrExecuteCall(payload.call, buffers);
     } else if (payload.type === 'js_calls_replay' && Array.isArray(payload.calls)) {
       for (const call of payload.calls) {
         this.enqueueOrExecuteCall(call);
       }
+    } else if (payload.type === 'js_rpc' && payload.request_id && payload.method) {
+      this.handleRpcRequest(
+        payload.request_id,
+        payload.method,
+        payload.args || [],
+        payload.kwargs || {},
+      );
     }
+  }
+
+  /**
+   * Register a request/response RPC handler callable via ``_call_js_rpc_async``.
+   */
+  protected registerRpc(name: string, handler: RpcHandler): void {
+    this.rpcHandlers.set(name, handler);
+  }
+
+  /**
+   * Execute an RPC call and send the correlated response back to Python.
+   */
+  protected handleRpcRequest(
+    requestId: string,
+    method: string,
+    args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    const respond = (result: unknown, error?: string) => {
+      if (typeof this.model.send === 'function') {
+        try {
+          this.model.send({
+            type: 'js_rpc_response',
+            request_id: requestId,
+            result: error ? null : result,
+            error: error || null,
+          });
+        } catch {
+          // Offline / mock models may not support send()
+        }
+      }
+    };
+
+    const handler = this.rpcHandlers.get(method);
+    if (!handler) {
+      respond(null, `Unknown RPC method: ${method}`);
+      return;
+    }
+
+    Promise.resolve()
+      .then(() => handler(args, kwargs))
+      .then((res) => respond(res))
+      .catch((err) => respond(null, err instanceof Error ? err.message : String(err)));
+  }
+
+  /**
+   * Update reactive brushing/cross-filtering traits on the widget model.
+   */
+  protected setHoveredFeature(feature: Record<string, unknown> | null): void {
+    this.model.set('hovered_feature', feature || {});
+    this.model.save_changes();
+  }
+
+  protected setSelectedFeatures(features: Array<Record<string, unknown>>): void {
+    this.model.set('selected_features', features);
+    this.model.save_changes();
+  }
+
+  protected updateViewportBounds(bounds: number[]): void {
+    this.model.set('viewport_bounds', bounds);
+    this.model.set('current_bounds', bounds);
+    this.model.save_changes();
   }
 
   /**
    * Execute or queue a single JS call in O(1), deduplicating by call id.
    */
-  protected enqueueOrExecuteCall(call: JsCall): void {
+  protected enqueueOrExecuteCall(call: JsCall, buffers?: DataView[]): void {
     if (!call || typeof call.id !== 'number') return;
     if (this.processedCallIds.has(call.id)) return;
     this.processedCallIds.add(call.id);
@@ -171,8 +273,11 @@ export abstract class BaseMapRenderer<TMap> {
       this.lastProcessedCallId = call.id;
     }
     if (this.isMapReady) {
-      this.executeMethod(call.method, call.args, call.kwargs);
+      this.executeMethod(call.method, call.args, call.kwargs, buffers);
     } else {
+      if (buffers && buffers.length > 0) {
+        this.pendingCallBuffers.set(call.id, buffers);
+      }
       this.pendingCalls.push(call);
     }
   }
@@ -204,7 +309,12 @@ export abstract class BaseMapRenderer<TMap> {
    * Queued async handlers must always settle; long-running or cancellable
    * network I/O should opt out via ``runDetached()``.
    */
-  protected executeMethod(method: string, args: unknown[], kwargs: Record<string, unknown>): void {
+  protected executeMethod(
+    method: string,
+    args: unknown[],
+    kwargs: Record<string, unknown>,
+    buffers?: DataView[],
+  ): void {
     if (this.callQueueClosed) {
       return;
     }
@@ -216,7 +326,9 @@ export abstract class BaseMapRenderer<TMap> {
 
     const invoke = (): void | Promise<void> => {
       try {
-        return handler(args, kwargs);
+        return buffers && buffers.length > 0
+          ? handler(args, kwargs, buffers)
+          : handler(args, kwargs);
       } catch (error) {
         console.error(`Error executing method ${method}:`, error);
         return undefined;
@@ -318,7 +430,11 @@ export abstract class BaseMapRenderer<TMap> {
    */
   protected processPendingCalls(): void {
     for (const call of this.pendingCalls) {
-      this.executeMethod(call.method, call.args, call.kwargs);
+      const buffers = this.pendingCallBuffers.get(call.id);
+      if (buffers) {
+        this.pendingCallBuffers.delete(call.id);
+      }
+      this.executeMethod(call.method, call.args, call.kwargs, buffers);
     }
     this.pendingCalls = [];
   }
