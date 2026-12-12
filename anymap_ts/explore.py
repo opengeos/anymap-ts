@@ -161,6 +161,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         MapboxMap,
         MapLibreMap,
         OpenLayersMap,
+        RustGISMap,
     )
 
     name = backend.strip().lower()
@@ -174,6 +175,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "mapbox": MapboxMap,
         "cesium": CesiumMap,
         "googlemaps": GoogleMapsMap,
+        "rustgis": RustGISMap,
         "arcgis": ArcGISMap,
     }
     if name not in mapping:

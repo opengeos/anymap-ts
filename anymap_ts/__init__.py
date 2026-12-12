@@ -50,6 +50,7 @@ from anymap_ts.raster_math import (
     compute_hillshade,
     compute_slope,
 )
+from anymap_ts.rustgis import RustGISMap
 from anymap_ts.solar import (
     compute_viewshed,
     estimate_cut_fill_volume,
@@ -127,5 +128,6 @@ __all__ = [
     "PotreeViewer",
     "GeoLibreMap",
     "GoogleMapsMap",
+    "RustGISMap",
     "ArcGISMap",
 ]

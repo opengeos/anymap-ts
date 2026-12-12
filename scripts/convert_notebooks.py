@@ -35,6 +35,7 @@ NOTEBOOK_DIRS = [
     "maplibre",
     "openlayers",
     "potree",
+    "rustgis",
 ]
 
 

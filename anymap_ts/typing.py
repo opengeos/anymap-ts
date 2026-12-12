@@ -42,6 +42,7 @@ BackendName = Literal[
     "potree",
     "geolibre",
     "googlemaps",
+    "rustgis",
     "arcgis",
 ]
 
