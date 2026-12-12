@@ -32,6 +32,57 @@ export interface StoryMapControllerHandle {
   destroy: () => void;
 }
 
+export interface StoryMapTarget {
+  flyTo?: (options: {
+    center: [number, number];
+    zoom?: number;
+    bearing?: number;
+    pitch?: number;
+    duration?: number;
+  }) => unknown;
+  setVisibility?: (layerId: string, visible: boolean) => unknown;
+  setOpacity?: (layerId: string, opacity: number) => unknown;
+  setLayoutProperty?: (layerId: string, name: string, value: unknown) => unknown;
+  getLayer?: (layerId: string) => unknown;
+}
+
+/**
+ * Apply a StoryChapter's camera pose, layer visibility, and layer opacity onto a
+ * MapLibre/Mapbox map or renderer target.
+ */
+export function applyStoryChapter(
+  target: StoryMapTarget,
+  chapter: StoryChapterConfig,
+  duration = 900,
+): void {
+  if (typeof target.flyTo === 'function') {
+    target.flyTo({
+      center: chapter.center,
+      zoom: chapter.zoom,
+      bearing: chapter.bearing ?? 0,
+      pitch: chapter.pitch ?? 0,
+      duration,
+    });
+  }
+  if (chapter.layers) {
+    for (const [layerId, visible] of Object.entries(chapter.layers)) {
+      if (typeof target.setVisibility === 'function') {
+        target.setVisibility(layerId, Boolean(visible));
+      } else if (
+        typeof target.setLayoutProperty === 'function' &&
+        (!target.getLayer || target.getLayer(layerId))
+      ) {
+        target.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
+      }
+    }
+  }
+  if (chapter.layerOpacity && typeof target.setOpacity === 'function') {
+    for (const [layerId, opacity] of Object.entries(chapter.layerOpacity)) {
+      target.setOpacity(layerId, Number(opacity));
+    }
+  }
+}
+
 export function createStoryMapController(
   options: StoryMapControllerOptions,
 ): StoryMapControllerHandle {

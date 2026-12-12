@@ -188,7 +188,8 @@ class PrintLayout:
         center = getattr(primary, "current_center", None) or getattr(
             primary, "center", [-122.4, 37.8]
         )
-        zoom = float(getattr(primary, "zoom", 10.0) or 10.0)
+        raw_zoom = getattr(primary, "zoom", None)
+        zoom = 10.0 if raw_zoom is None else float(raw_zoom)
         span = 360.0 / (2.0 ** max(1.0, zoom))
         lng, lat = float(center[0]), float(center[1])
         return [
@@ -203,7 +204,8 @@ class PrintLayout:
         center = getattr(primary, "current_center", None) or getattr(
             primary, "center", [0.0, 0.0]
         )
-        zoom = float(getattr(primary, "zoom", 10.0) or 10.0)
+        raw_zoom = getattr(primary, "zoom", None)
+        zoom = 10.0 if raw_zoom is None else float(raw_zoom)
         return compute_scale_bar(
             lat=float(center[1]), zoom=zoom, units=self.scale_units
         )
@@ -357,9 +359,7 @@ class PrintLayout:
 
         scale_html = (
             f'<div class="print-scale"><div class="print-scale-bar" style="width:{scale["width_px"]}px"></div>'
-            f'<span>0 — {html_lib.escape(scale["label"])}</span></div>'.replace(
-                "—", "to"
-            )
+            f'<span>0 to {html_lib.escape(scale["label"])}</span></div>'
             if self.scale_bar
             else ""
         )

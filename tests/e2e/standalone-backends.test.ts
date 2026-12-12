@@ -51,16 +51,98 @@ cities_fc = {
     ],
 }
 
-# MapLibre: GeoArrow binary points + unified timeline + project spec round-trip
+# MapLibre: GeoArrow binary points + lines + extruded polygons + unified timeline
 ml = MapLibreMap(center=[-98.5, 39.8], zoom=3.5, controls={})
-ml.add_geoarrow(cities_list, name="us-cities-arrow", color="#ef4444", radius=8.0, fit_bounds=False)
+ml.add_geoarrow(
+    cities_list,
+    name="us-cities-arrow",
+    color_column="pop",
+    colormap="viridis",
+    radius=8.0,
+    tooltip_properties=["name", "pop"],
+    fit_bounds=False,
+)
+ml.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": [[-122.4, 37.8], [-87.6, 41.9], [-74.0, 40.7]]},
+                "properties": {"route": "Transcontinental", "lanes": 4},
+            }
+        ],
+    },
+    name="us-corridor-arrow",
+    color="#38bdf8",
+    width_column="lanes",
+    tooltip_properties=["route"],
+    fit_bounds=False,
+)
+ml.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[-105.5, 39.2], [-104.5, 39.2], [-104.5, 40.2], [-105.5, 40.2], [-105.5, 39.2]]],
+                },
+                "properties": {"region": "Front Range", "elevation": 1600},
+            }
+        ],
+    },
+    name="us-region-arrow",
+    color_column="elevation",
+    colormap="plasma",
+    elevation_column="elevation",
+    extruded=True,
+    tooltip_properties=["region"],
+    fit_bounds=False,
+)
 ml.add_time_control(steps=[2020, 2022, 2024, 2026], target_layer="us-cities-arrow", time_property="year")
 ml.to_html(out / "maplibre.html", title="MapLibre E2E")
 ml.save(out / "maplibre_project.json")
 
-# DeckGL: binary GeoArrow ScatterplotLayer + legend + unified timeline
+# DeckGL: binary GeoArrow points + lines + extruded polygons + legend + unified timeline
 dg = DeckGLMap(center=[-98.5, 39.8], zoom=3.5, controls={})
-dg.add_geoarrow(cities_list, name="deck-arrow", color=[255, 100, 30, 230], radius=10.0, fit_bounds=False)
+dg.add_geoarrow(cities_list, name="deck-arrow", color=[255, 100, 30, 230], radius=10.0, tooltip_properties=["name"], fit_bounds=False)
+dg.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": [[-122.4, 37.8], [-74.0, 40.7]]},
+                "properties": {"corridor": "Coast-to-Coast"},
+            }
+        ],
+    },
+    name="deck-lines-arrow",
+    color="#22d3ee",
+    width=4.0,
+    fit_bounds=False,
+)
+dg.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[-98.2, 30.0], [-97.2, 30.0], [-97.2, 30.8], [-98.2, 30.8], [-98.2, 30.0]]],
+                },
+                "properties": {"zone": "Austin Metro", "height": 500},
+            }
+        ],
+    },
+    name="deck-polys-arrow",
+    elevation_column="height",
+    extruded=True,
+    fit_bounds=False,
+)
 dg.add_legend(title="Cities", labels=["Major City"], colors=["#ff641e"])
 dg.add_time_control(steps=[0, 100, 200], target_layer="trips-1", mode="trips")
 dg.to_html(out / "deckgl.html", title="DeckGL E2E")
@@ -123,6 +205,26 @@ pl = PrintLayout(
     inset_map=True,
 )
 pl.to_html(out / "print_layout.html")
+
+# Pillar 4: 3D Sun Control, Indoor Floor Switcher, and Box/Lasso Selection Control
+m3d = MapLibreMap(center=[-122.405, 37.788], zoom=15, pitch=50, controls={})
+m3d.add_indoor_control(floors=[3, 2, 1], target_layers=["rooms"], active_floor=1, position="top-right")
+m3d.add_sun_control(initial_hour=14.0, position="bottom-left")
+m3d.add_selection_control(mode="none", position="top-left")
+m3d.to_html(out / "three_d_brushing.html", title="3D & Brushing E2E")
+
+# Pillar 3: Streaming + Attribute Table + SQL Console + Zarr Scrubber + Band Math
+wb = MapLibreMap(center=[-122.41, 37.785], zoom=11, controls={})
+stream = wb.add_stream_layer(name="fleet-e2e", id_field="vid", trail_length=10, max_features=50)
+stream.push([
+    {"vid": "V1", "lng": -122.42, "lat": 37.78, "speed": 30},
+    {"vid": "V2", "lng": -122.40, "lat": 37.79, "speed": 45},
+])
+stream.push({"vid": "V1", "lng": -122.41, "lat": 37.785, "speed": 38})
+wb.add_attribute_table(cities_fc, title="US Cities Table")
+wb.add_sql_console(collapsed=False)
+wb.add_zarr_scrubber("demo-zarr", {"time": ["2024", "2025", "2026"], "depth": [0, 50]}, position="top-right")
+wb.to_html(out / "workbench.html", title="Workbench E2E")
 `;
     execFileSync(PYTHON_BIN, ['-c', pyScript], {
       cwd: REPO_ROOT,
@@ -233,6 +335,49 @@ pl.to_html(out / "print_layout.html")
     await expect(page.locator('.print-scale')).toBeVisible();
     await expect(page.locator('.print-inset')).toBeVisible();
     await expect(page.locator('.print-legend')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test('3D Sun control, Indoor floor switcher, and Box/Lasso selection work end-to-end', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'three_d_brushing.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('#map canvas').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.anymap-indoor-control')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-sun-control')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-selection-control')).toBeVisible({ timeout: 15000 });
+
+    // Click floor 3
+    await page.locator('.anymap-indoor-floor-btn[data-floor="3"]').click();
+    await expect(page.locator('.anymap-indoor-floor-btn[data-floor="3"]')).toHaveAttribute('aria-pressed', 'true');
+
+    // Toggle Box selection mode
+    await page.locator('.anymap-select-box').click();
+    await expect(page.locator('.anymap-selection-overlay')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test('Streaming layer, dockable Attribute Table, SQL Console, and Zarr Scrubber work end-to-end', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'workbench.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('#map canvas').first()).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('.anymap-attribute-table')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-sql-console')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.anymap-zarr-scrubber')).toBeVisible({ timeout: 15000 });
+
+    // Filter Attribute Table to Austin
+    await page.locator('.anymap-attr-search').fill('Austin');
+    await expect(page.locator('.anymap-attr-count')).toHaveText('1 / 8 rows');
+
+    // Scrub Zarr dimension slider
+    const slider = page.locator('.anymap-zarr-scrubber input[type="range"]').first();
+    await slider.fill('2');
+    await slider.dispatchEvent('input');
+    await expect(page.locator('.anymap-zarr-val-time')).toHaveText('2026');
+
     expect(errors).toEqual([]);
   });
 });

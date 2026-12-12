@@ -101,7 +101,17 @@ def test_ai_control_validation_and_dispatch():
     assert state["backend"] == "MapLibreMap"
     assert set(ACTION_SCHEMAS.keys()).issubset(set(state["available_actions"]))
 
-    res = apply_action(m, {"type": "fly_to", "lng": -74.0, "lat": 40.7, "zoom": 12})
+    res = apply_action(
+        m,
+        {
+            "type": "fly_to",
+            "lng": -74.0,
+            "lat": 40.7,
+            "zoom": 12,
+            "pitch": 45,
+            "bearing": 30,
+        },
+    )
     assert res["ok"] is True
     assert any(c["method"] == "flyTo" for c in m._js_calls)
 
@@ -119,6 +129,8 @@ def test_ai_control_validation_and_dispatch():
         validate_action({"type": "exec_shell"})
     with pytest.raises(ValueError, match="must be <="):
         validate_action({"type": "fly_to", "lng": 999, "lat": 0})
+    with pytest.raises(ValueError, match="must be finite"):
+        validate_action({"type": "fly_to", "lng": float("nan"), "lat": 0})
     with pytest.raises(ValueError, match="Unknown parameter"):
         validate_action({"type": "remove_layer", "layer_id": "x", "evil": 1})
 
@@ -185,3 +197,22 @@ def test_mcp_server_json_rpc_lifecycle():
     err_resp = server.handle_request({"jsonrpc": "2.0", "id": 5, "method": "nope"})
     assert err_resp is not None
     assert err_resp["error"]["code"] == -32601
+
+    # Non-dict JSON-RPC payload returns -32600 Invalid Request without crashing
+    invalid_resp = server.handle_request(["not", "an", "object"])
+    assert invalid_resp is not None
+    assert invalid_resp["error"]["code"] == -32600
+
+    # export_map_html avoids duplicating full HTML in structuredContent
+    exp_resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "export_map_html", "arguments": {"map_id": "city-map"}},
+        }
+    )
+    assert exp_resp is not None
+    assert "html" not in exp_resp["result"]["structuredContent"]
+    assert exp_resp["result"]["structuredContent"]["html_length"] > 0
+    assert len(exp_resp["result"]["content"][0]["text"]) > 0

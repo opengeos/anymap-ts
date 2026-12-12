@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import inspect
+import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
 from ..adapters import geoparquet_to_geojson, xarray_to_image_overlay
-from ..geoarrow import pack_geoarrow_points
+from ..geoarrow import pack_geoarrow
+from ..raster_math import band_math_to_image_overlay, compute_band_math
+from ..stac import build_zarr_scrubber_config, search_stac_catalog
+from ..streaming import StreamLayerHandle
+from ..utils import to_geojson
+from ..vector_tiles import (
+    register_local_vector_layer,
+    unregister_local_vector_layer,
+)
 
 
 class DataPipelineMixin:
@@ -29,46 +40,82 @@ class DataPipelineMixin:
         opacity: float = 0.9,
         fit_bounds: bool = True,
         embed_html_fallback: bool = True,
+        *,
+        geometry_type: str = "auto",
+        color_column: str | None = None,
+        colormap: str = "viridis",
+        width: float = 2.0,
+        width_column: str | None = None,
+        elevation: float = 0.0,
+        elevation_column: str | None = None,
+        extruded: bool | None = None,
+        pickable: bool = True,
+        tooltip_properties: list[str] | bool | None = None,
         **kwargs: Any,
     ) -> str:
-        """Add point/columnar data using zero-copy binary comm buffers.
+        """Add Point, LineString, or Polygon columnar data via zero-copy binary comm buffers.
 
-        Avoids GeoJSON string serialization by packing coordinates, RGBA colors,
-        and per-feature radii into typed binary arrays sent via anywidget's
-        binary comm frames.
+        Avoids GeoJSON string serialization by packing coordinates, ``startIndices``,
+        per-feature RGBA colors, radii/widths/elevations, and compact columnar
+        tooltip properties into typed binary arrays rendered directly on the GPU.
 
         Args:
             data: GeoDataFrame, PyArrow Table, Polars/pandas DataFrame, DuckDB
                 relation, GeoJSON FeatureCollection, or list of dicts/coords.
             name: Optional layer name.
-            lng_column: Explicit longitude column name.
-            lat_column: Explicit latitude column name.
+            geometry_type: ``"auto"``, ``"Point"``, ``"LineString"``, or ``"Polygon"``.
+            lng_column: Explicit longitude column name (for point tables).
+            lat_column: Explicit latitude column name (for point tables).
             color: Hex color string or RGB/RGBA tuple/list.
+            color_column: Optional numeric or categorical column for per-feature colors.
+            colormap: Continuous color ramp name (``viridis``, ``plasma``, ``magma``,
+                ``coolwarm``, ``blues``, ``greens``, ``reds``).
             radius: Default point radius in pixels.
             radius_column: Optional numeric column for per-point radii.
+            width: Default line width in pixels (for LineStrings).
+            width_column: Optional numeric column for per-line widths.
+            elevation: Default 3D extrusion height in meters (for Polygons).
+            elevation_column: Optional numeric column for per-polygon elevations.
+            extruded: Enable 3D polygon extrusion (defaults to ``True`` when
+                ``elevation > 0`` or ``elevation_column`` is provided).
+            pickable: Enable GPU hover and click picking.
+            tooltip_properties: Column names to ship compactly for hover/click
+                tooltips (``True`` includes all scalar columns, ``None``/``False``
+                omits properties for maximum throughput).
             opacity: Layer opacity (0-1).
             fit_bounds: Fit the viewport to the layer bounds.
             embed_html_fallback: Include base64 fallback so ``to_html()`` works
                 standalone without a live Jupyter comm.
-            **kwargs: Additional renderer options.
+            **kwargs: Additional renderer options (e.g., ``radiusScale``,
+                ``widthScale``, ``elevationScale``, ``wireframe``).
 
         Returns:
             Layer identifier string.
         """
         layer_id: str = name or self._next_id("geoarrow")  # type: ignore[attr-defined]
-        meta, buffers = pack_geoarrow_points(
+        meta, buffers = pack_geoarrow(
             data,
+            geometry_type=geometry_type,
             lng_column=lng_column,
             lat_column=lat_column,
             color=color,
+            color_column=color_column,
+            colormap=colormap,
             radius=radius,
             radius_column=radius_column,
+            width=width,
+            width_column=width_column,
+            elevation=elevation,
+            elevation_column=elevation_column,
+            extruded=extruded,
+            tooltip_properties=tooltip_properties,
         )
         call_kwargs: dict[str, Any] = {
             **meta,
             "id": layer_id,
             "name": layer_id,
             "opacity": opacity,
+            "pickable": pickable,
             "fitBounds": fit_bounds,
             **kwargs,
         }
@@ -87,8 +134,106 @@ class DataPipelineMixin:
             layer_id: {
                 "id": layer_id,
                 "type": "geoarrow",
+                "geometry_type": meta.get("geometryType", "Point"),
                 "length": meta["length"],
                 "bounds": meta["bounds"],
+            },
+        }
+        return layer_id
+
+    def add_local_vector_tiles(
+        self,
+        data: Any,
+        name: str | None = None,
+        max_features_per_tile: int = 5000,
+        layer_type: str | None = None,
+        paint: dict[str, Any] | None = None,
+        fit_bounds: bool = True,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        **kwargs: Any,
+    ) -> str:
+        """Index a large local vector dataset behind the loopback spatial tile server.
+
+        Registers ``data`` with an in-memory spatial grid index served on localhost
+        (``/{token}/tiles/{id}/{z}/{x}/{y}.geojson`` and ``/{token}/bbox/{id}``) so
+        the full dataset remains in the Python process rather than being serialized in
+        full into notebook state.
+
+        Note:
+            The initial map layer fetches a capped preview from ``bbox_url`` (up to
+            ``max_features_per_tile`` features, emitting a ``UserWarning`` when
+            truncated) via ``add_geojson`` rather than streaming live per-tile requests
+            on pan/zoom. The indexed ``tile_url`` template and ``bbox_url`` endpoint are
+            stored on ``self._layers[layer_id]`` for viewport-driven bbox or tile queries.
+
+        Args:
+            data: GeoDataFrame, GeoJSON FeatureCollection, or feature list.
+            name: Optional layer name.
+            max_features_per_tile: Cap on features returned per tile/bbox request.
+            layer_type: Optional MapLibre/Mapbox layer type.
+            paint: Optional paint dictionary.
+            fit_bounds: Fit the map viewport to the indexed layer bounds.
+            host: Loopback bind host (default ``"127.0.0.1"``).
+            port: Bind port (default ``0`` for an ephemeral port).
+            **kwargs: Additional options forwarded to ``add_geojson`` when supported.
+
+        Returns:
+            Layer identifier string.
+        """
+        layer_id: str = name or self._next_id("local-vt")  # type: ignore[attr-defined]
+        existing_layers = getattr(self, "_layers", {})
+        prev_meta = existing_layers.get(layer_id)
+        prev_server_key = (
+            str(prev_meta["server_key"])
+            if isinstance(prev_meta, dict) and prev_meta.get("server_key")
+            else None
+        )
+        server_key = f"{uuid.uuid4().hex[:8]}-{layer_id}"
+        info = register_local_vector_layer(
+            layer_id=server_key,
+            data=data,
+            max_features_per_tile=max_features_per_tile,
+            host=host,
+            port=port,
+        )
+        if prev_server_key:
+            unregister_local_vector_layer(prev_server_key)
+        if info["feature_count"] > max_features_per_tile:
+            warnings.warn(
+                f"Layer {layer_id!r} has {info['feature_count']} features, exceeding "
+                f"max_features_per_tile={max_features_per_tile}. The initial map layer "
+                f"displays only the first {max_features_per_tile} features in insertion "
+                f"order and does not auto-refetch on pan/zoom; query "
+                f"m._layers[{layer_id!r}]['tile_url'] or ['bbox_url'] for viewport slicing.",
+                UserWarning,
+                stacklevel=2,
+            )
+        add_fn = getattr(self, "add_geojson", None)
+        if callable(add_fn):
+            add_kwargs: dict[str, Any] = {
+                "name": layer_id,
+                "fit_bounds": False,
+            }
+            if layer_type is not None:
+                add_kwargs["layer_type"] = layer_type
+            if paint is not None:
+                add_kwargs["paint"] = paint
+            add_kwargs.update(kwargs)
+            add_fn(info["bbox_url"], **add_kwargs)
+        if fit_bounds and info["bounds"] and hasattr(self, "fit_bounds"):
+            self.fit_bounds(info["bounds"])  # type: ignore[attr-defined]
+        layers = getattr(self, "_layers", {})
+        self._layers = {  # type: ignore[attr-defined]
+            **layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "local_vector_tiles",
+                "server_key": server_key,
+                "feature_count": info["feature_count"],
+                "bounds": info["bounds"],
+                "tile_url": info["tile_url"],
+                "bbox_url": info["bbox_url"],
             },
         }
         return layer_id
@@ -312,3 +457,259 @@ class DataPipelineMixin:
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(bounds)  # type: ignore[attr-defined]
         return layer_id
+
+    def add_stream_layer(
+        self,
+        name: str | None = None,
+        url: str | None = None,
+        protocol: str = "push",
+        max_features: int = 1000,
+        trail_length: int = 0,
+        id_field: str | None = None,
+        color: str = "#22d3ee",
+        radius: float = 6.0,
+        opacity: float = 0.9,
+        initial_features: Any = None,
+        **kwargs: Any,
+    ) -> StreamLayerHandle:
+        """Create a real-time streaming geospatial layer (push, async, WebSocket, or SSE).
+
+        Returns a :class:`~anymap_ts.streaming.StreamLayerHandle` with ``.push()``,
+        ``.stream_async()``, ``.clear()``, and ``.remove()``.
+        """
+        layer_id: str = name or self._next_id("stream")  # type: ignore[attr-defined]
+        handle = StreamLayerHandle(
+            widget=self,
+            layer_id=layer_id,
+            max_features=max_features,
+            trail_length=trail_length,
+            id_field=id_field,
+        )
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addStreamLayer",
+            id=layer_id,
+            url=url,
+            protocol=protocol,
+            maxFeatures=max_features,
+            trailLength=trail_length,
+            idField=id_field,
+            color=color,
+            radius=radius,
+            opacity=opacity,
+            **kwargs,
+        )
+        if initial_features is not None:
+            handle.push(initial_features)
+        layers = getattr(self, "_layers", {})
+        self._layers = {  # type: ignore[attr-defined]
+            **layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "stream",
+                "protocol": protocol,
+                "max_features": max_features,
+                "trail_length": trail_length,
+            },
+        }
+        return handle
+
+    def push_stream_features(self, name: str, features: Any) -> None:
+        """Push a batch of features directly to an existing streaming layer by ID."""
+        call_fn: Any = getattr(
+            self, "_call_js_method_ephemeral", self.call_js_method  # type: ignore[attr-defined]
+        )
+        call_fn("pushStreamFeatures", id=name, features=features)
+
+    def remove_stream_layer(self, name: str) -> None:
+        """Remove a streaming layer by ID."""
+        self.call_js_method("removeStreamLayer", id=name)  # type: ignore[attr-defined]
+
+    def add_attribute_table(
+        self,
+        data: Any,
+        name: str | None = None,
+        columns: list[str] | None = None,
+        title: str = "Attribute Table",
+        collapsed: bool = False,
+        max_visible_rows: int = 200,
+    ) -> None:
+        """Attach an interactive sortable, filterable Attribute Table drawer with CSV export."""
+        payload = data
+        if not isinstance(data, (list, dict)):
+            payload = to_geojson(data)
+        elif isinstance(data, dict) and data.get("type") == "Feature":
+            payload = {"type": "FeatureCollection", "features": [data]}
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addAttributeTable",
+            name=name or title,
+            title=title,
+            data=payload,
+            columns=columns,
+            collapsed=collapsed,
+            maxVisibleRows=max_visible_rows,
+        )
+
+    def remove_attribute_table(self) -> None:
+        """Remove the dockable Attribute Table drawer."""
+        self.call_js_method("removeAttributeTable")  # type: ignore[attr-defined]
+
+    def add_sql_console(
+        self,
+        default_sql: str = "SELECT 'San Francisco' AS city, -122.4194 AS lng, 37.7749 AS lat",
+        presets: list[dict[str, str]] | None = None,
+        title: str = "DuckDB Spatial SQL",
+        layer_id: str = "sql-console-result",
+        collapsed: bool = False,
+    ) -> None:
+        """Attach an interactive browser-side DuckDB Spatial SQL Console drawer."""
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addSqlConsole",
+            title=title,
+            defaultSql=default_sql,
+            presets=presets,
+            layerId=layer_id,
+            collapsed=collapsed,
+        )
+
+    def remove_sql_console(self) -> None:
+        """Remove the SQL Console drawer."""
+        self.call_js_method("removeSqlConsole")  # type: ignore[attr-defined]
+
+    def add_band_math_layer(
+        self,
+        bands: dict[str, Any],
+        bounds: list[float] | tuple[float, float, float, float],
+        expression: str | None = None,
+        preset: str | None = None,
+        name: str | None = None,
+        colormap: str = "rdylgn",
+        vmin: float | None = None,
+        vmax: float | None = None,
+        nodata: float | None = None,
+        opacity: float = 0.85,
+        fit_bounds: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Evaluate a safe raster band math expression or preset and render as a map overlay."""
+        layer_id: str = name or self._next_id("band-math")  # type: ignore[attr-defined]
+        computed = compute_band_math(
+            bands,
+            expression=expression,
+            preset=preset,
+            nodata=nodata,
+        )
+        data_url, norm_bounds = band_math_to_image_overlay(
+            computed, bounds=bounds, colormap=colormap, vmin=vmin, vmax=vmax
+        )
+        west, south, east, north = norm_bounds
+        if hasattr(self, "add_image_layer"):
+            coordinates = [
+                [west, north],
+                [east, north],
+                [east, south],
+                [west, south],
+            ]
+            self.add_image_layer(  # type: ignore[attr-defined]
+                url=data_url,
+                coordinates=coordinates,
+                name=layer_id,
+                opacity=opacity,
+                **kwargs,
+            )
+        elif hasattr(self, "add_bitmap_layer"):
+            self.add_bitmap_layer(  # type: ignore[attr-defined]
+                image=data_url,
+                bounds=norm_bounds,
+                name=layer_id,
+                opacity=opacity,
+                **kwargs,
+            )
+        elif hasattr(self, "add_image_overlay"):
+            self.add_image_overlay(  # type: ignore[attr-defined]
+                url=data_url,
+                bounds=norm_bounds,
+                name=layer_id,
+                opacity=opacity,
+                **kwargs,
+            )
+        if fit_bounds and hasattr(self, "fit_bounds"):
+            self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
+        return layer_id
+
+    def add_zarr_scrubber(
+        self,
+        layer_id: str,
+        dimensions: dict[str, list[Any]],
+        initial: dict[str, Any] | None = None,
+        title: str = "Zarr Dimensions",
+        position: str = "bottom-left",
+    ) -> None:
+        """Attach an interactive multi-axis 4D Zarr dimension scrubber control."""
+        cfg = build_zarr_scrubber_config(
+            layer_id=layer_id,
+            dimensions=dimensions,
+            initial=initial,
+            title=title,
+            position=position,
+        )
+        self.call_js_method("addZarrScrubber", **cfg)  # type: ignore[attr-defined]
+
+    def remove_zarr_scrubber(self) -> None:
+        """Remove the Zarr dimension scrubber control."""
+        self.call_js_method("removeZarrScrubber")  # type: ignore[attr-defined]
+
+    def add_stac_search(
+        self,
+        catalog_url: str = "https://earth-search.aws.element84.com/v1",
+        collections: list[str] | None = None,
+        datetime: str | None = None,
+        limit: int = 15,
+        layer_id: str = "stac-search-results",
+        position: str = "top-right",
+    ) -> None:
+        """Attach an interactive STAC API catalog search panel to the map."""
+        self.call_js_method(  # type: ignore[attr-defined]
+            "addStacSearch",
+            catalogUrl=catalog_url,
+            collections=collections,
+            datetime=datetime,
+            limit=limit,
+            layerId=layer_id,
+            position=position,
+        )
+
+    def remove_stac_search(self) -> None:
+        """Remove the STAC search panel."""
+        self.call_js_method("removeStacSearch")  # type: ignore[attr-defined]
+
+    def search_stac(
+        self,
+        catalog_url: str,
+        bbox: list[float] | tuple[float, float, float, float] | None = None,
+        collections: list[str] | None = None,
+        datetime: str | None = None,
+        query: dict[str, Any] | None = None,
+        limit: int = 20,
+        name: str = "stac-results",
+        fit_bounds: bool = True,
+    ) -> dict[str, Any]:
+        """Query a STAC API in Python, add matched footprints to the map, and return GeoJSON."""
+        fc = search_stac_catalog(
+            catalog_url=catalog_url,
+            bbox=bbox,
+            collections=collections,
+            datetime=datetime,
+            query=query,
+            limit=limit,
+        )
+        add_fn = getattr(self, "add_geojson", None)
+        if callable(add_fn) and fc.get("features"):
+            params = inspect.signature(add_fn).parameters
+            supports_fit_bounds = "fit_bounds" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if supports_fit_bounds:
+                add_fn(fc, name=name, fit_bounds=fit_bounds)
+            else:
+                add_fn(fc, name=name)
+        return fc

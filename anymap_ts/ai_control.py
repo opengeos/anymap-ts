@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
@@ -104,10 +105,11 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
 
 
 def describe_state(widget: Any) -> dict[str, Any]:
-    """Return a clean, sanitized, JSON-serializable state snapshot for AI agents.
+    """Return a clean, JSON-serializable state snapshot for AI agents.
 
-    Redacts secret/token fields and summarizes backend, camera, layers, controls,
-    selection counts, and supported action names.
+    Copies only an allowlisted subset of safe map state fields (backend,
+    camera, layer summaries, control names, selection counts, and supported
+    action names) without exposing token or secret attributes.
     """
     layers_raw = getattr(widget, "_layers", {}) or {}
     layer_summaries: list[dict[str, Any]] = []
@@ -193,6 +195,8 @@ def validate_action(action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         if ptype == "number":
             if isinstance(val, bool) or not isinstance(val, (int, float)):
                 raise ValueError(f"Parameter {key!r} must be a number")
+            if not math.isfinite(val):
+                raise ValueError(f"Parameter {key!r} must be finite")
             if "minimum" in prop and val < prop["minimum"]:
                 raise ValueError(f"Parameter {key!r} must be >= {prop['minimum']}")
             if "maximum" in prop and val > prop["maximum"]:
@@ -223,11 +227,11 @@ def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
     action_type, params = validate_action(action)
 
     if action_type == "fly_to":
-        widget.fly_to(
-            params["lng"],
-            params["lat"],
-            **{k: v for k, v in params.items() if k not in ("lng", "lat")},
-        )
+        extra = {k: v for k, v in params.items() if k not in ("lng", "lat")}
+        if "pitch" in extra or "bearing" in extra:
+            widget.call_js_method("flyTo", params["lng"], params["lat"], **extra)
+        else:
+            widget.fly_to(params["lng"], params["lat"], **extra)
     elif action_type == "fit_bounds":
         widget.fit_bounds(params["bounds"], padding=params.get("padding", 50))
     elif action_type == "add_basemap":

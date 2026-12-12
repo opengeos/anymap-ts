@@ -155,6 +155,29 @@ window.addEventListener('message', function(ev) {
   if (!msg || msg.source !== 'anymap-storymap') return;
   try {
     var ch = msg.chapter || {};
+    var renderers = window.__anymapRenderers || [];
+    var renderer = renderers[renderers.length - 1];
+    if (renderer && typeof renderer.invokeMethod === 'function') {
+      if (Array.isArray(ch.center) && ch.center.length >= 2) {
+        renderer.invokeMethod('flyTo', [ch.center[0], ch.center[1]], {
+          zoom: ch.zoom,
+          bearing: ch.bearing || 0,
+          pitch: ch.pitch || 0,
+          duration: 900
+        });
+      }
+      if (ch.layers && typeof ch.layers === 'object') {
+        Object.keys(ch.layers).forEach(function(lid) {
+          renderer.invokeMethod('setVisibility', [lid, Boolean(ch.layers[lid])], {});
+        });
+      }
+      if (ch.layer_opacity && typeof ch.layer_opacity === 'object') {
+        Object.keys(ch.layer_opacity).forEach(function(lid) {
+          renderer.invokeMethod('setOpacity', [lid, Number(ch.layer_opacity[lid])], {});
+        });
+      }
+      return;
+    }
     var maps = window.__anymapInstances || [];
     var m = maps[maps.length - 1] || window.map;
     if (m && typeof m.flyTo === 'function' && Array.isArray(ch.center)) {

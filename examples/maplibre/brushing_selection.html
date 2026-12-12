@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Box & Lasso Spatial Selection - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="header">
+    <h1>Universal Reactive Brushing (Box &amp; Lasso Selection)</h1>
+    <a href="../">← Back to Examples</a>
+  </div>
+  <div id="map"></div>
+  <div class="controls">
+    <h3>Spatial Selection</h3>
+    <p>Choose <strong>Box</strong> or <strong>Lasso</strong> in the top-left toolbar and drag on the map to cross-filter stations.</p>
+    <div id="selection-count" style="margin-top:8px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.08);font-size:12px;">
+      Selected: 0 stations
+    </div>
+  </div>
+  <script type="module" src="./brushing-selection-main.ts"></script>
+</body>
+</html>

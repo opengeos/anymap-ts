@@ -62,7 +62,7 @@ class MapMcpServer:
             },
             {
                 "name": "export_map_html",
-                "description": "Export a named map to standalone HTML (optionally writing to filepath).",
+                "description": "Export a named map to standalone HTML.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["map_id"],
@@ -136,8 +136,14 @@ class MapMcpServer:
 
         raise ValueError(f"Unknown MCP tool: {name!r}")
 
-    def handle_request(self, message: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_request(self, message: Any) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 MCP request and return the response dict."""
+        if not isinstance(message, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            }
         req_id = message.get("id")
         method = message.get("method")
         params = message.get("params") or {}
@@ -159,10 +165,19 @@ class MapMcpServer:
                 tool_name = str(params.get("name", ""))
                 tool_args = params.get("arguments") or {}
                 payload = self.call_tool(tool_name, tool_args)
-                result = {
-                    "content": [{"type": "text", "text": json.dumps(payload)}],
-                    "structuredContent": payload,
-                }
+                if tool_name == "export_map_html" and "html" in payload:
+                    result = {
+                        "content": [{"type": "text", "text": str(payload["html"])}],
+                        "structuredContent": {
+                            "map_id": payload["map_id"],
+                            "html_length": payload["html_length"],
+                        },
+                    }
+                else:
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(payload)}],
+                        "structuredContent": payload,
+                    }
             else:
                 return {
                     "jsonrpc": "2.0",
