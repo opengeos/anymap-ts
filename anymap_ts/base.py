@@ -59,7 +59,7 @@ def json_for_script(value: Any, indent: int | None = 2) -> str:
 
 
 _SENSITIVE_QUERY_RE = re.compile(
-    r"([?&](?:key|api_key|apikey|access_token|token)=)[^&#\s]+",
+    r"([?&](?:key|api_key|apikey|access_token|token|subscription[-_]key)=)[^&#\s]+",
     flags=re.IGNORECASE,
 )
 
@@ -1384,11 +1384,13 @@ class MapWidget(anywidget.AnyWidget):
             backend = str(spec.get("backend", "maplibre")).lower()
             from . import (
                 ArcGISMap,
+                AzureMapsMap,
                 CesiumMap,
                 D3GeoMap,
                 DeckGLMap,
                 EChartsMap,
                 GeoLibreMap,
+                GlobeGLMap,
                 GoogleMapsMap,
                 KeplerGLMap,
                 LeafletMap,
@@ -1413,6 +1415,8 @@ class MapWidget(anywidget.AnyWidget):
                 "rustgis": RustGISMap,
                 "arcgis": ArcGISMap,
                 "d3geo": D3GeoMap,
+                "globegl": GlobeGLMap,
+                "azuremaps": AzureMapsMap,
                 "echarts": EChartsMap,
             }
             if backend not in registry:

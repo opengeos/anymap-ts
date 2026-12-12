@@ -23,6 +23,8 @@ This document provides essential information for AI coding agents working on the
 | RustGIS | `RustGISMap` | Embedded RustGIS WebAssembly GIS workbench via iframe postMessage bridge |
 | ArcGIS Maps SDK | `ArcGISMap` | Esri 2D MapView & 3D SceneView (CDN), FeatureLayer/MapServer/WebMap |
 | D3-Geo | `D3GeoMap` | Offline pure-SVG multi-projection thematic cartography (`d3-geo`) |
+| Globe.gl | `GlobeGLMap` | Token-free Three.js 3D storytelling globe (`globe.gl`) with arcs, rings, hex-bins, and extruded polygons |
+| Azure Maps | `AzureMapsMap` | Microsoft Azure Maps Web SDK v3 (CDN), traffic, weather radar, heatmaps, 3D pitch |
 | Apache ECharts | `EChartsMap` | Offline thematic choropleths, animated flow lines, pulsing hubs, and custom SVG maps (`echarts/core`) |
 
 ### Architecture
@@ -104,7 +106,7 @@ anymap-ts/
   `overrides` so plugins cannot pull in a second copy; bump every `@deck.gl/*` and
   `@luma.gl/*` entry at once, and check `npm ls @deck.gl/core @luma.gl/core` shows one version.
 - **Deliberately held back**: TypeScript on 6.0.x (typescript-eslint supports `<6.1`),
-  three on 0.178 (`@dvt3d/maplibre-three-plugin` pins it), loaders.gl on 4.x (deck.gl 9.4),
+  three on 0.178 (`@dvt3d/maplibre-three-plugin` pins it; `three-render-objects` is pinned to `1.40.5` in `overrides` for `globe.gl` compatibility), loaders.gl on 4.x (deck.gl 9.4),
   leaflet on 1.9 (2.0 is beta). Check these constraints before bumping.
 - **`xmlhttprequest-ssl` override**: pinned to 2.1.2 in `overrides` because the npm registry
   lists 2.1.3 (pulled in by `@google/earthengine`) but serves 404 for its tarball, which breaks
@@ -151,6 +153,8 @@ npm run build:googlemaps
 npm run build:rustgis
 npm run build:arcgis
 npm run build:d3geo
+npm run build:globegl
+npm run build:azuremaps
 npm run build:echarts
 
 # Build all including examples
@@ -311,6 +315,7 @@ Python handles events in `MapWidget._handle_js_events()`.
 | `GOOGLE_MAPS_API_KEY` | GoogleMapsMap, CesiumMap | Google Maps JS API key (and optional Google 3D Tiles key for Cesium) |
 | `RUSTGIS_WEB_URL` | RustGISMap | Optional self-hosted or local RustGIS web app URL (defaults to `https://web.rustgis.app/`) |
 | `ARCGIS_API_KEY` | ArcGISMap | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
+| `AZURE_MAPS_KEY` | AzureMapsMap | Azure Maps subscription key for Azure Maps Web SDK v3 basemaps, traffic, and weather overlays |
 | `ANYMAP_USE_CDN` | All MapWidget subclasses | Enable external CDN bundle loading (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All MapWidget subclasses | Custom base URL for anymap-ts bundles (defaults to jsDelivr). Kepler.gl and its integrity-checked third-party dependencies load separately from jsDelivr. |
 

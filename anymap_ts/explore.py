@@ -154,10 +154,12 @@ class Layer:
 def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
     from . import (
         ArcGISMap,
+        AzureMapsMap,
         CesiumMap,
         D3GeoMap,
         DeckGLMap,
         EChartsMap,
+        GlobeGLMap,
         GoogleMapsMap,
         LeafletMap,
         MapboxMap,
@@ -180,6 +182,8 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "rustgis": RustGISMap,
         "arcgis": ArcGISMap,
         "d3geo": D3GeoMap,
+        "globegl": GlobeGLMap,
+        "azuremaps": AzureMapsMap,
         "echarts": EChartsMap,
     }
     if name not in mapping:

@@ -45,6 +45,8 @@ BackendName = Literal[
     "rustgis",
     "arcgis",
     "d3geo",
+    "globegl",
+    "azuremaps",
     "echarts",
 ]
 

@@ -8,6 +8,7 @@ from anymap_ts.ai_control import (
     validate_action,
 )
 from anymap_ts.arcgis import ArcGISMap
+from anymap_ts.azuremaps import AzureMapsMap
 from anymap_ts.base import MapWidget
 from anymap_ts.brushing import BrushLink, link_brushing
 from anymap_ts.cdn import (
@@ -29,6 +30,7 @@ from anymap_ts.geoarrow import (
     pack_geoarrow_polygons,
 )
 from anymap_ts.geolibre import GeoLibreMap
+from anymap_ts.globegl import GlobeGLMap
 from anymap_ts.googlemaps import GoogleMapsMap
 from anymap_ts.handles import LayerHandle
 from anymap_ts.keplergl import KeplerGLMap
@@ -133,5 +135,7 @@ __all__ = [
     "RustGISMap",
     "ArcGISMap",
     "D3GeoMap",
+    "GlobeGLMap",
+    "AzureMapsMap",
     "EChartsMap",
 ]

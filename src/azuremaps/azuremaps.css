@@ -1,0 +1,127 @@
+.anymap-azuremaps-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 300px;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.anymap-azuremaps-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.anymap-azuremaps-notice {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  color: #f8fafc;
+}
+
+.anymap-azuremaps-notice-card {
+  max-width: 520px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 12px;
+  padding: 20px 24px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  line-height: 1.5;
+  font-size: 13px;
+}
+
+.anymap-azuremaps-notice-card h3 {
+  margin: 0 0 8px 0;
+  font-size: 16px;
+  color: #38bdf8;
+}
+
+.anymap-azuremaps-notice-card code {
+  background: rgba(148, 163, 184, 0.18);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.anymap-azuremaps-panel {
+  position: absolute;
+  z-index: 20;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+  backdrop-filter: blur(8px);
+  max-width: 240px;
+}
+
+.anymap-azuremaps-pos-top-left {
+  top: 12px;
+  left: 12px;
+}
+
+.anymap-azuremaps-pos-top-right {
+  top: 12px;
+  right: 12px;
+}
+
+.anymap-azuremaps-pos-bottom-left {
+  bottom: 12px;
+  left: 12px;
+}
+
+.anymap-azuremaps-pos-bottom-right {
+  bottom: 12px;
+  right: 12px;
+}
+
+.anymap-azuremaps-panel-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.anymap-azuremaps-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.anymap-azuremaps-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+}
+
+.anymap-azuremaps-legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid rgba(15, 23, 42, 0.2);
+}
+
+.anymap-azuremaps-popup {
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #0f172a;
+  max-width: 260px;
+}
+
+.anymap-azuremaps-popup strong {
+  display: block;
+  margin-bottom: 2px;
+}

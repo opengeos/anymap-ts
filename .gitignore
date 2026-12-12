@@ -258,5 +258,9 @@ docs/arcgis/*.md
 docs/arcgis/*_files/
 docs/d3geo/*.md
 docs/d3geo/*_files/
+docs/globegl/*.md
+docs/globegl/*_files/
+docs/azuremaps/*.md
+docs/azuremaps/*_files/
 docs/echarts/*.md
 docs/echarts/*_files/
