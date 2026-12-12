@@ -82,7 +82,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
   private trackedLayers: globalThis.Map<string, ArcGISLayer> = new globalThis.Map();
   private blobUrls: globalThis.Map<string, string> = new globalThis.Map();
   private markersMap: globalThis.Map<string, Record<string, unknown>> = new globalThis.Map();
-  private uiWidgets: globalThis.Map<string, { destroy?(): void }> = new globalThis.Map();
+  private uiWidgets: globalThis.Map<string, { component: unknown; destroy(): void }> = new globalThis.Map();
   private handles: ArcGISHandle[] = [];
   private isSyncingFromMap = false;
   private isDestroyed = false;
@@ -649,12 +649,18 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
   ): void {
     if (!this.map || !this.esri) return;
     this.handleRemoveControl([key], {});
-    const target =
-      expand && this.esri.Expand
-        ? new this.esri.Expand({ view: this.map, content: widget })
-        : widget;
-    this.map.ui.add(target, position);
-    this.uiWidgets.set(key, target);
+    const wrapped = expand && this.esri.Expand
+      ? new this.esri.Expand({ view: this.map, content: widget })
+      : null;
+    const component = wrapped ?? widget;
+    this.map.ui.add(component, position);
+    this.uiWidgets.set(key, {
+      component,
+      destroy: () => {
+        if (wrapped) wrapped.destroy?.();
+        widget.destroy?.();
+      },
+    });
   }
 
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
@@ -726,17 +732,23 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
 
     if (customEntries.length > 0) {
       const panel = this.buildCustomLegendPanel(String(kwargs.title || 'Legend'), customEntries);
-      const removable: { destroy(): void } = {
-        destroy: () => panel.remove(),
-      };
       this.handleRemoveControl([key], {});
       if (Boolean(kwargs.collapsed) && this.esri.Expand) {
         const exp = new this.esri.Expand({ view: this.map, content: panel });
         this.map.ui.add(exp, pos);
-        this.uiWidgets.set(key, exp);
+        this.uiWidgets.set(key, {
+          component: exp,
+          destroy: () => {
+            exp.destroy?.();
+            panel.remove();
+          },
+        });
       } else {
         this.map.ui.add(panel, pos);
-        this.uiWidgets.set(key, removable);
+        this.uiWidgets.set(key, {
+          component: panel,
+          destroy: () => panel.remove(),
+        });
       }
       return;
     }
@@ -762,9 +774,19 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
   private handleRemoveControl(args: unknown[], kwargs: Record<string, unknown>): void {
     const key = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     const existing = this.uiWidgets.get(key);
-    if (existing && this.map) {
-      this.map.ui.remove(existing);
-      existing.destroy?.();
+    if (existing) {
+      if (this.map) {
+        try {
+          this.map.ui.remove(existing.component);
+        } catch {
+          // ignore UI removal errors so DOM/widget teardown still runs
+        }
+      }
+      try {
+        existing.destroy();
+      } catch {
+        // ignore teardown errors
+      }
     }
     this.uiWidgets.delete(key);
   }
@@ -802,9 +824,9 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     this.markersMap.clear();
     this.graphicsLayer = null;
 
-    for (const w of this.uiWidgets.values()) {
+    for (const entry of this.uiWidgets.values()) {
       try {
-        w.destroy?.();
+        entry.destroy();
       } catch {
         // ignore teardown errors
       }

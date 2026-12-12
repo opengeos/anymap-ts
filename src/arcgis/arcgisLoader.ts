@@ -62,10 +62,13 @@ export function buildArcGISAssetUrls(options: LoadArcGISOptions = {}): {
 
 function ensureCss(cssUrl: string): void {
   if (typeof document === 'undefined' || !document.head) return;
-  const existing = Array.from(document.head.querySelectorAll('link[data-anymap-arcgis-css]')).some(
-    (el) => (el as HTMLLinkElement).href === cssUrl,
-  );
-  if (existing) return;
+  const existing = document.head.querySelector<HTMLLinkElement>('link[data-anymap-arcgis-css]');
+  if (existing) {
+    if (existing.href !== cssUrl) {
+      existing.href = cssUrl;
+    }
+    return;
+  }
   const link = document.createElement('link');
   link.rel = 'stylesheet';
   link.href = cssUrl;
@@ -163,18 +166,20 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
         });
     };
 
-    // Never trust an arbitrary global `require` (e.g. Classic Jupyter's RequireJS).
-    // Reuse `page.require` when an Esri ArcGIS script tag is already present and not still loading.
+    // Only reuse `page.require` when an Esri ArcGIS script tag is already present and not still loading.
     const existingScript = document.querySelector<HTMLScriptElement>(
       'script[data-anymap-arcgis-sdk], script[src^="https://js.arcgis.com/"]',
     );
-    if (
-      existingScript &&
-      existingScript.dataset.loading !== '1' &&
-      typeof page.require === 'function'
-    ) {
-      finish();
-      return;
+    if (existingScript && existingScript.dataset.loading !== '1') {
+      if (typeof page.require === 'function') {
+        finish();
+        return;
+      }
+      if (existingScript.dataset.loaded === '1') {
+        delete page[LOAD_KEY];
+        reject(new Error('ArcGIS script loaded but AMD `require` is unavailable.'));
+        return;
+      }
     }
 
     if (existingScript) {
