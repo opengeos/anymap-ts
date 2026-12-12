@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Potree Point Cloud Viewer - anymap-ts Example</title>
+  <script type="module" crossorigin src="../assets/potree-8DS7lGor.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-P2Xu9kJm.js">
+  <link rel="modulepreload" crossorigin href="../assets/three.module-RDl28HsY.js">
+  <link rel="stylesheet" crossorigin href="../assets/potree-BiZMLXvR.css">
+</head>
+<body>
+  <div class="header">
+    <h1>Potree Point Cloud Viewer</h1>
+    <div class="header-actions">
+      <select id="datasetSelect" aria-label="Sample dataset">
+        <option value="lion">Lion Takanawa (Potree 1.7)</option>
+        <option value="sorvilier">Sorvilier LiDAR Terrain (Potree 1.4)</option>
+        <option value="pump">Industrial Pump (Potree 2.0)</option>
+      </select>
+      <a href="../">Back to Examples</a>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div id="viewer"></div>
+
+    <div class="controls">
+      <h3>Viewer Settings</h3>
+      <div class="control-group">
+        <label for="colorMode">Color Mode</label>
+        <select id="colorMode">
+          <option value="rgb">RGB</option>
+          <option value="elevation">Elevation</option>
+          <option value="intensity">Intensity</option>
+          <option value="normal">Normal</option>
+          <option value="lod">Level of Detail</option>
+          <option value="color">Solid Color</option>
+        </select>
+      </div>
+      <div class="control-group" id="gradientGroup" style="display: none;">
+        <label for="gradient">Gradient</label>
+        <select id="gradient">
+          <option value="spectral">Spectral</option>
+          <option value="viridis">Viridis</option>
+          <option value="plasma">Plasma</option>
+          <option value="inferno">Inferno</option>
+          <option value="rainbow">Rainbow</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label for="pointBudget">Point Budget: <span id="budgetValue">1.0M</span></label>
+        <input type="range" id="pointBudget" min="100000" max="5000000" step="100000" value="1000000">
+      </div>
+      <div class="control-group">
+        <label for="pointSize">Point Size: <span id="sizeValue">1.0</span></label>
+        <input type="range" id="pointSize" min="0.1" max="4" step="0.1" value="1">
+      </div>
+      <div class="control-group">
+        <label for="pointShape">Point Shape</label>
+        <select id="pointShape">
+          <option value="circle">Circle</option>
+          <option value="square">Square</option>
+          <option value="paraboloid">Paraboloid</option>
+        </select>
+      </div>
+      <div class="button-row">
+        <button id="btn-iso" type="button">Iso</button>
+        <button id="btn-top" type="button">Top</button>
+        <button id="btn-front" type="button">Front</button>
+      </div>
+      <button id="btn-edl" type="button">EDL: On</button>
+      <button id="btn-reset" type="button">Reset Camera</button>
+    </div>
+
+    <div class="info-panel">
+      <h3>Viewer Info</h3>
+      <p>Dataset: <span id="infoDataset">Lion Takanawa</span></p>
+      <p>Visible Points: <span id="infoVisible">Loading...</span></p>
+      <p>Point Budget: <span id="infoBudget">1,000,000</span></p>
+      <p>Point Size: <span id="infoSize">1.0</span></p>
+      <p>EDL Enabled: <span id="infoEDL">Yes</span></p>
+    </div>
+  </div>
+
+</body>
+</html>

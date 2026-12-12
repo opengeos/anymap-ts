@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quadkey Layer - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <script type="module" crossorigin src="../assets/maplibre-quadkey-DFJqmypV.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-P2Xu9kJm.js">
+  <link rel="modulepreload" crossorigin href="../assets/rolldown-runtime-9C0vUP4u.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-with-worker-DYFFmNiS.js">
+  <link rel="modulepreload" crossorigin href="../assets/shader-type-decoder-CBIN6_MM.js">
+  <link rel="modulepreload" crossorigin href="../assets/fp32-Bglvh1an.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-viewport-DEP-DYge.js">
+  <link rel="modulepreload" crossorigin href="../assets/texture-kxsKYPX6.js">
+  <link rel="modulepreload" crossorigin href="../assets/debug-hooks-zp4r9knT.js">
+  <link rel="modulepreload" crossorigin href="../assets/preload-helper-DUTjbZNf.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-view-zcrXA0jY.js">
+  <link rel="modulepreload" crossorigin href="../assets/overlay-KGcvBthx.js">
+  <link rel="modulepreload" crossorigin href="../assets/array-utils-flat-sIThuGO6.js">
+  <link rel="modulepreload" crossorigin href="../assets/get-attribute-from-layouts-QTABA7O1.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgl-device-Bbr8V1hZ.js">
+  <link rel="modulepreload" crossorigin href="../assets/expression-BBhQuFUM.js">
+  <link rel="modulepreload" crossorigin href="../assets/buffer-transform-BjWDewa0.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgpu-DrA9xP7L.js">
+  <link rel="modulepreload" crossorigin href="../assets/layer-Bu3KhJh9.js">
+  <link rel="modulepreload" crossorigin href="../assets/composite-layer-DkIiIA-O.js">
+  <link rel="modulepreload" crossorigin href="../assets/phong-shaders-wgsl-B_WR3Zr8.js">
+  <link rel="modulepreload" crossorigin href="../assets/lighting-2yJzMcg7.js">
+  <link rel="modulepreload" crossorigin href="../assets/gouraud-material-CtNUDCiC.js">
+  <link rel="modulepreload" crossorigin href="../assets/polygon-utils-sVTvT1RN.js">
+  <link rel="modulepreload" crossorigin href="../assets/cut-by-mercator-bounds-CeWYMN87.js">
+  <link rel="modulepreload" crossorigin href="../assets/clip-extension-CgrHlzk2.js">
+  <link rel="modulepreload" crossorigin href="../assets/solid-polygon-layer-D1TsL7CB.js">
+  <link rel="modulepreload" crossorigin href="../assets/path-layer-D_ESwkzQ.js">
+  <link rel="modulepreload" crossorigin href="../assets/utils-sF5fKEfs.js">
+  <link rel="modulepreload" crossorigin href="../assets/polygon-layer-BFequnwA.js">
+  <link rel="modulepreload" crossorigin href="../assets/GeoCellLayer-D0dRk8a8.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-layer-control-KsfIC5b8.js">
+  <link rel="modulepreload" crossorigin href="../assets/DeckLayerAdapter-CHJmKHde.js">
+  <link rel="stylesheet" crossorigin href="../assets/maplibre-gl-layer-control-BT2BGxfj.css">
+  <link rel="stylesheet" crossorigin href="../assets/styles-BxxmDJ0j.css">
+</head>
+
+<body>
+  <div class="header">
+    <h1>Quadkey Layer Example</h1>
+    <a href="../">← Back to Examples</a>
+  </div>
+  <div id="map"></div>
+  <div class="controls">
+    <h3>Quadkey Layer</h3>
+    <p>Quadkey tile indexing visualization with deck.gl QuadkeyLayer.</p>
+    <div class="control-group">
+      <label>Elevation Scale: <span id="elevationValue">50</span></label>
+      <input type="range" id="elevation" min="10" max="200" value="50">
+    </div>
+  </div>
+</body>
+
+</html>
