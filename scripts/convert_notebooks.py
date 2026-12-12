@@ -30,6 +30,7 @@ NOTEBOOK_DIRS = [
     "d3geo",
     "azuremaps",
     "deckgl",
+    "globegl",
     "googlemaps",
     "keplergl",
     "leaflet",

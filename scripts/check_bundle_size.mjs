@@ -20,6 +20,7 @@ const BUDGETS_MB = {
   'mapbox.js': 18.0,
   'cesium.js': 5.5,
   'deckgl.js': 3.5,
+  'globegl.js': 2.5,
   'potree.js': 1.2,
   'openlayers.js': 1.0,
   'leaflet.js': 0.35,

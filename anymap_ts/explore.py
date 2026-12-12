@@ -158,6 +158,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         CesiumMap,
         D3GeoMap,
         DeckGLMap,
+        GlobeGLMap,
         GoogleMapsMap,
         LeafletMap,
         MapboxMap,
@@ -180,6 +181,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "rustgis": RustGISMap,
         "arcgis": ArcGISMap,
         "d3geo": D3GeoMap,
+        "globegl": GlobeGLMap,
         "azuremaps": AzureMapsMap,
     }
     if name not in mapping:

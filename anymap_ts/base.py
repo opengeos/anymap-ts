@@ -1389,6 +1389,7 @@ class MapWidget(anywidget.AnyWidget):
                 D3GeoMap,
                 DeckGLMap,
                 GeoLibreMap,
+                GlobeGLMap,
                 GoogleMapsMap,
                 KeplerGLMap,
                 LeafletMap,
@@ -1413,6 +1414,7 @@ class MapWidget(anywidget.AnyWidget):
                 "rustgis": RustGISMap,
                 "arcgis": ArcGISMap,
                 "d3geo": D3GeoMap,
+                "globegl": GlobeGLMap,
                 "azuremaps": AzureMapsMap,
             }
             if backend not in registry:
