@@ -495,6 +495,23 @@ describe('Issue #196: MapboxRenderer deck.gl accessors, markers, and kwargs', ()
 });
 
 describe('Issue #196: KeplerGL widget reacts to _js_calls and msg:custom', () => {
+  it('applies queued commands and requests only newer calls on mount', async () => {
+    const { default: kepler } = await import('../../src/keplergl/index');
+    const model = createMockModel({
+      _js_calls: [{ id: 3, method: 'flyTo', args: [12, 40], kwargs: { zoom: 8 } }],
+    });
+    const el = document.createElement('div');
+    const cleanup = kepler.render({ model: model as any, el });
+    expect(model.send).toHaveBeenCalledWith({ type: 'request_replay', after_id: 3 });
+    expect(el.textContent).toContain('12.0000');
+    model.trigger('msg:custom', {
+      type: 'js_calls_replay',
+      calls: [{ id: 4, method: 'flyTo', args: [15, 42], kwargs: { zoom: 9 } }],
+    });
+    expect(el.textContent).toContain('15.0000');
+    cleanup();
+  });
+
   it('updates displayed datasets, layers, filters, and view from calls', async () => {
     const { default: kepler } = await import('../../src/keplergl/index');
     const model = createMockModel({ center: [0, 0], zoom: 2 } as any);

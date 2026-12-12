@@ -103,6 +103,11 @@ class KeplerGLMap(MapWidget):
     # Data Methods
     # -------------------------------------------------------------------------
 
+    def _record_snapshot_call(self, method: str, **kwargs: Any) -> None:
+        """Keep the call history without sending or replaying trait-backed changes."""
+        call = self._build_js_call(method, (), kwargs)
+        self._js_calls.append({**call, "replay": False})
+
     def add_data(
         self,
         data: Any,
@@ -128,7 +133,7 @@ class KeplerGLMap(MapWidget):
             },
         }
 
-        self.call_js_method(
+        self._record_snapshot_call(
             "addData",
             dataId=dataset_id,
             data=processed_data,
@@ -167,14 +172,14 @@ class KeplerGLMap(MapWidget):
             return {str(k): KeplerGLMap._to_json_value(v) for k, v in val.items()}
         return str(val)
 
-    def _process_data(self, data: Any) -> Union[Dict, List]:
+    def _process_data(self, data: Any) -> dict | list[dict]:
         """Process data into KeplerGL format.
 
         Args:
             data: Input data.
 
         Returns:
-            Processed data dict with fields and rows.
+            A Kepler dataset, a GeoJSON wrapper, or a list of records.
         """
         if isinstance(data, list):
             if not all(isinstance(row, dict) for row in data):
@@ -221,7 +226,7 @@ class KeplerGLMap(MapWidget):
                     "rows": rows,
                 }
 
-        # Handle dict (assume it's already GeoJSON or processed)
+        # Handle GeoJSON and Kepler fields/rows datasets.
         if isinstance(data, dict):
             if "type" in data and data["type"] in [
                 "FeatureCollection",
@@ -232,17 +237,28 @@ class KeplerGLMap(MapWidget):
                 "MultiPoint",
                 "MultiLineString",
                 "MultiPolygon",
+                "GeometryCollection",
             ]:
                 return {"type": "geojson", "data": data}
-            return data
+            if isinstance(data.get("fields"), list) and isinstance(
+                data.get("rows"), list
+            ):
+                return data
+            raise ValueError("Expected GeoJSON or a dataset with fields and rows")
 
         # Handle file path
         if isinstance(data, (str, Path)):
             path = Path(data)
-            if path.exists():
+            try:
+                is_file = path.is_file()
+            except OSError as exc:
+                raise ValueError("Invalid dataset path") from exc
+            if is_file:
                 if path.suffix.lower() in [".geojson", ".json"]:
                     with open(path) as f:
                         geojson = json.load(f)
+                    if not isinstance(geojson, (dict, list)):
+                        raise ValueError("Expected a JSON object or list of records")
                     return self._process_data(geojson)
                 elif path.suffix.lower() == ".csv":
                     try:
@@ -270,7 +286,7 @@ class KeplerGLMap(MapWidget):
             datasets = dict(self.datasets)
             del datasets[name]
             self.datasets = datasets
-        self.call_js_method("removeData", dataId=name)
+        self._record_snapshot_call("removeData", dataId=name)
 
     # -------------------------------------------------------------------------
     # Configuration Methods
@@ -283,7 +299,7 @@ class KeplerGLMap(MapWidget):
             config: Configuration dict.
         """
         self.config = config
-        self.call_js_method("setConfig", config=config)
+        self._record_snapshot_call("setConfig", config=config)
 
     def get_config(self) -> Dict:
         """Get the current KeplerGL configuration.
@@ -349,7 +365,7 @@ class KeplerGLMap(MapWidget):
             filter_config["value"] = value
 
         self._append_vis_item("filters", filter_config)
-        self.call_js_method("addFilter", filter=filter_config)
+        self._record_snapshot_call("addFilter", filter=filter_config)
 
     # -------------------------------------------------------------------------
     # Layer Methods
@@ -393,11 +409,24 @@ class KeplerGLMap(MapWidget):
         layer_config["config"].update(kwargs)
 
         self._append_vis_item("layers", layer_config)
-        self.call_js_method("addLayer", layer=layer_config)
+        self._record_snapshot_call("addLayer", layer=layer_config)
 
     # -------------------------------------------------------------------------
     # View Methods
     # -------------------------------------------------------------------------
+
+    def set_center(self, lng: float, lat: float) -> None:
+        """Set the center and keep any saved camera in sync."""
+        self.fly_to(lng, lat)
+
+    def set_zoom(self, zoom: float) -> None:
+        """Change zoom without resetting the configured center."""
+        state = self.config.get("config", self.config).get("mapState", {})
+        self.fly_to(
+            state.get("longitude", self.center[0]),
+            state.get("latitude", self.center[1]),
+            zoom,
+        )
 
     def fly_to(
         self,
@@ -413,9 +442,10 @@ class KeplerGLMap(MapWidget):
             zoom: Target zoom level.
         """
         self.center = [lng, lat]
-        if zoom is not None:
-            self.zoom = zoom
         config = dict(self.config.get("config", self.config))
+        if zoom is None:
+            zoom = config.get("mapState", {}).get("zoom", self.zoom)
+        self.zoom = zoom
         if "mapState" in config:
             config["mapState"] = {
                 **config["mapState"],
@@ -426,7 +456,7 @@ class KeplerGLMap(MapWidget):
             self.config = (
                 {**self.config, "config": config} if "config" in self.config else config
             )
-        self.call_js_method("flyTo", lng=lng, lat=lat, zoom=self.zoom)
+        self._record_snapshot_call("flyTo", lng=lng, lat=lat, zoom=self.zoom)
 
     # -------------------------------------------------------------------------
     # HTML Export
@@ -445,7 +475,10 @@ class KeplerGLMap(MapWidget):
                 # The dataset snapshot already contains all current rows.
                 # Never export old copies or data the user removed.
                 "js_calls": [
-                    call for call in self._js_calls if call["method"] != "addData"
+                    call
+                    for call in self._js_calls
+                    if call.get("replay", True)
+                    and call["method"] not in ("addData", "removeData")
                 ],
             }
         )

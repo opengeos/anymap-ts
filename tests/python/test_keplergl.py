@@ -179,7 +179,7 @@ def test_export_uses_current_data_only():
     m = KeplerGLMap(mapbox_token="pk.test-only")
     m.add_data([{"lat": 1, "lng": 2, "label": "removed-row"}], name="old")
     m.remove_data("old")
-    m.add_data([{"lat": 3, "lng": 4, "label": "current-row"}], name="new")
+    m.add_data([{"lat": 3, "lng": 4, "label": "current-row"}], name="old")
     html = m.to_html()
     assert "pk.test-only" not in html
     assert "removed-row" not in html
@@ -193,3 +193,51 @@ def test_read_records_from_json(tmp_path):
     m = KeplerGLMap()
     m.add_data(path, name="sites")
     assert m.datasets["sites"]["data"] == records
+
+
+@pytest.mark.parametrize("root", ["records.json", None, 1, ["not a row"]])
+def test_reject_invalid_json_root(tmp_path, monkeypatch, root):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "records.json").write_text(json.dumps(root))
+    with pytest.raises(ValueError):
+        KeplerGLMap().add_data("records.json")
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_fly_to_keeps_config_zoom(wrapped):
+    config = {"mapState": {"zoom": 5}}
+    m = KeplerGLMap(config={"version": "v1", "config": config} if wrapped else config)
+    for zoom, expected in [(None, 5), (0, 0)]:
+        m.fly_to(12, 40, zoom)
+        assert m.zoom == expected
+        assert m.config.get("config", m.config)["mapState"]["zoom"] == expected
+        assert m._js_calls[-1]["kwargs"]["zoom"] == expected
+
+
+def test_replay_only_commands_outside_snapshot():
+    m = KeplerGLMap()
+    m.add_data([{"lat": 1, "lng": 2}], name="sites")
+    m.add_filter("sites", "lat")
+    m.remove_data("sites")
+    m.call_js_method("flyTo", lng=12, lat=40, zoom=8)
+    messages = []
+    m.send = messages.append
+    m._on_custom_msg(m, {"type": "request_replay"})
+    assert messages == [{"type": "js_calls_replay", "calls": [m._js_calls[-1]]}]
+
+
+def test_camera_survives_filter_update():
+    m = KeplerGLMap(config={"mapState": {"longitude": 12, "latitude": 40, "zoom": 5}})
+    m.set_zoom(3)
+    assert m.center == [12, 40]
+    m.set_center(30, 50)
+    m.add_filter("sites", "value")
+    assert m.config["mapState"] == {"longitude": 30, "latitude": 50, "zoom": 3}
+
+
+def test_dict_requires_geojson_or_fields_and_rows():
+    m = KeplerGLMap()
+    with pytest.raises(ValueError, match="fields and rows"):
+        m.add_data({"lat": [1], "lng": [2]})
+    m.add_data({"type": "GeometryCollection", "geometries": []}, name="shapes")
+    assert m.datasets["shapes"]["data"]["type"] == "geojson"

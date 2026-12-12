@@ -2,7 +2,8 @@ import type { AnyModel } from '@anywidget/types';
 import type { VisState, MapState } from '../types/keplergl';
 
 // Keep React, styled-components, WebGL and Kepler's global styles local to each
-// view. Only pinned dependencies go into srcdoc. Data crosses as objects.
+// view. This same-origin frame shares the host's privileges. Pin and integrity-
+// check every dependency and keep user data out of srcdoc.
 const runtime = `<!doctype html><html><head>
 <style>body{margin:0;overflow:hidden;font:14px sans-serif}
 body.hide-table .show-data-table{display:none}</style>
@@ -44,7 +45,16 @@ type Runtime = Window & {
 };
 
 function processData(k: Runtime['KeplerGl'], data: Dataset['data']) {
-  if (Array.isArray(data)) return k.processRowObject(data);
+  if (Array.isArray(data)) {
+    // Kepler infers column names only from the first row.
+    const columns = new Set<string>();
+    for (const row of data) {
+      for (const name of Object.keys(row)) columns.add(name);
+    }
+    if (!columns.size) return { fields: [], rows: [] };
+    const defaults = Object.fromEntries(Array.from(columns, (name) => [name, null]));
+    return k.processRowObject(data.map((row) => ({ ...defaults, ...row })));
+  }
   if (data.type !== 'geojson') return data;
   const geo = data.data;
   if (geo.type === 'FeatureCollection') return k.processGeojson(geo);
@@ -72,7 +82,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   let config = getConfig();
   let center = model.get('center') || [-122.4, 37.8];
   let zoom = model.get('zoom') ?? 10;
-  let viewChanged = false;
+  let cameraPending = false;
+  let configPending = true;
   let dirty = true;
   let update: (() => void) | undefined;
   let dispose: (() => void) | undefined;
@@ -83,12 +94,13 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   // Coalesce them before dispatching so layers and filters are added once.
   function schedule() {
     const vis = config.visState;
+    const layers = (vis?.layers ?? []).map((layer) => layer.config?.label || layer.type);
+    const filters = (vis?.filters ?? []).flatMap((filter) => filter.name ?? []);
     description.textContent = [
-      ...Object.keys(datasets),
-      ...(vis?.layers ?? []).map((l) => l.config?.label),
-      ...(vis?.filters ?? []).map((f) => f.name?.join(', ')),
-      ...center.map((v: number) => v.toFixed(4)),
-      zoom,
+      `Datasets: ${Object.keys(datasets).join(', ') || 'none'}.`,
+      `Layers: ${layers.join(', ') || 'none'}.`,
+      `Filters: ${filters.join(', ') || 'none'}.`,
+      `Longitude ${center[0].toFixed(4)}, latitude ${center[1].toFixed(4)}, zoom ${zoom}.`,
     ].join(' ');
     if (update && !pending)
       pending = requestAnimationFrame(() => {
@@ -113,7 +125,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
           break;
         case 'setConfig':
           config = kwargs.config.config ?? kwargs.config;
-          viewChanged = false;
+          cameraPending = false;
+          configPending = true;
           break;
         case 'addLayer':
         case 'addFilter': {
@@ -121,13 +134,14 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
           const item = kwargs.layer ?? kwargs.filter;
           const list = vis[key] ?? [];
           if (list.some((v) => JSON.stringify(v) === JSON.stringify(item))) continue;
+          configPending = true;
           config = { ...config, visState: { ...vis, [key]: [...list, item] } };
           break;
         }
         case 'flyTo':
           center = [kwargs.lng ?? args[0], kwargs.lat ?? args[1]];
           zoom = kwargs.zoom ?? zoom;
-          viewChanged = true;
+          cameraPending = true;
           continue;
         default:
           continue;
@@ -185,46 +199,85 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     }
     const inputs = ['pointerdown', 'keydown', 'wheel'];
     for (const event of inputs) win.addEventListener(event, startEditing, true);
-    const unsubscribe = store.subscribe(() => {
-      if (!edited || pending || !model.save_changes) return;
-      clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const saved = snapshot();
-        const serialized = JSON.stringify(saved);
-        if (previous === serialized) return;
-        previous = serialized;
-        const local = JSON.parse(serialized);
-        config = local.config;
-        const { longitude, latitude, zoom: level } = saved.config.mapState;
-        center = [longitude, latitude];
-        zoom = level;
-        syncing = true;
-        try {
+    function publish() {
+      if (!edited || configPending || !model.save_changes) return;
+      const saved = snapshot();
+      const serialized = JSON.stringify(saved);
+      if (previous === serialized) return;
+      previous = serialized;
+      const local = JSON.parse(serialized);
+      config = local.config;
+      syncing = true;
+      try {
+        if (!cameraPending) {
+          const { longitude, latitude, zoom: level } = saved.config.mapState;
+          center = [longitude, latitude];
+          zoom = level;
           model.set('center', center);
           model.set('zoom', zoom);
-          model.set('config', model.get('config')?.config ? local : config);
-          model.save_changes();
-        } finally {
-          syncing = false;
         }
-      }, 200);
-    });
-    update = () => {
-      edited = false;
+        model.set('config', model.get('config')?.config ? local : config);
+        model.save_changes();
+      } finally {
+        syncing = false;
+      }
+    }
+    let loaded = store.getState().keplerGl.map.visState.datasets;
+    const unsubscribe = store.subscribe(() => {
+      const before = loaded;
+      loaded = store.getState().keplerGl.map.visState.datasets;
+      if (!edited || !model.save_changes) return;
+      // Only propagate actual deletions. A dataset still being processed
+      // might not yet have an entry in Redux.
+      if (before !== loaded) {
+        const removed = Object.keys(before).filter(
+          (id) => !Object.hasOwn(loaded, id) && Object.hasOwn(datasets, id),
+        );
+        if (removed.length) {
+          datasets = { ...datasets };
+          for (const id of removed) delete datasets[id];
+          syncing = true;
+          try {
+            model.set('datasets', datasets);
+            model.save_changes();
+          } finally {
+            syncing = false;
+          }
+        }
+      }
       clearTimeout(timer);
+      timer = window.setTimeout(publish, 200);
+    });
+    // Trait updates replace datasets. Reuse processed rows while only
+    // the layer or filter config changes, without retaining removed data.
+    const processed = new WeakMap<Dataset, ReturnType<typeof processData>>();
+    let managedIds = new Set<string>();
+    update = () => {
       draw();
+      if (!dirty && !cameraPending) return;
+      // Flush unsaved editor changes before replacing data. An explicit
+      // config from Python takes precedence over a pending editor snapshot.
+      clearTimeout(timer);
+      publish();
+      edited = false;
       const camera = { longitude: center[0], latitude: center[1], zoom };
+      const mapState = cameraPending
+        ? { ...config.mapState, ...camera }
+        : { ...camera, ...config.mapState };
+      cameraPending = false;
       if (!dirty) {
         store.dispatch(k.updateMap(camera));
         return;
       }
-      const mapState = viewChanged
-        ? { ...config.mapState, ...camera }
-        : { ...camera, ...config.mapState };
-      const data = Object.entries(datasets).map(([id, dataset]) => ({
-        info: dataset.info ?? { id, label: id },
-        data: processData(k, dataset.data),
-      }));
+      for (const id of managedIds) {
+        if (!Object.hasOwn(datasets, id) && Object.hasOwn(loaded, id))
+          store.dispatch(k.removeDataset(id));
+      }
+      managedIds = new Set(Object.keys(datasets));
+      const data = Object.entries(datasets).map(([id, dataset]) => {
+        if (!processed.has(dataset)) processed.set(dataset, processData(k, dataset.data));
+        return { info: dataset.info ?? { id, label: id }, data: processed.get(dataset) };
+      });
       store.dispatch(
         k.addDataToMap({
           datasets: data,
@@ -233,6 +286,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
         }),
       );
       dirty = false;
+      configPending = false;
     };
     dispose = () => {
       clearTimeout(timer);
@@ -251,6 +305,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     'change:show_data_table': schedule,
     'change:mapbox_token': schedule,
     'change:datasets': () => {
+      if (syncing) return;
       datasets = model.get('datasets');
       dirty = true;
       schedule();
@@ -258,20 +313,21 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     'change:config': () => {
       if (syncing) return;
       config = getConfig();
-      viewChanged = false;
+      cameraPending = false;
+      configPending = true;
       dirty = true;
       schedule();
     },
     'change:center': () => {
       if (syncing) return;
       center = model.get('center');
-      viewChanged = true;
+      cameraPending = true;
       schedule();
     },
     'change:zoom': () => {
       if (syncing) return;
       zoom = model.get('zoom');
-      viewChanged = true;
+      cameraPending = true;
       schedule();
     },
     'change:_js_calls': () => applyCalls(model.get('_js_calls') ?? []),
@@ -281,7 +337,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
   };
   for (const [name, fn] of Object.entries(listeners)) model.on(name, fn);
-  schedule();
+  applyCalls(model.get('_js_calls') ?? []);
+  model.send?.({ type: 'request_replay', after_id: lastId });
   frame.onload = mount;
   frame.srcdoc = runtime;
   el.append(description, frame);
