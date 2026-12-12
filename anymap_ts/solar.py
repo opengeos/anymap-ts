@@ -147,7 +147,176 @@ def estimate_cut_fill_volume(
     }
 
 
+def compute_viewshed(
+    elevations: Any,
+    bounds: list[float] | tuple[float, float, float, float],
+    observer_lng: float,
+    observer_lat: float,
+    observer_height: float = 2.0,
+    target_height: float = 0.0,
+    max_distance_m: float | None = None,
+    earth_curvature: bool = True,
+) -> dict[str, Any]:
+    """Compute a 3D line-of-sight viewshed over a 2D elevation grid (DEM).
+
+    Args:
+        elevations: 2D array-like of elevation values in meters (row 0 = north,
+            col 0 = west).
+        bounds: Geographic ``[west, south, east, north]`` bounding box of the grid.
+        observer_lng: Observer longitude in decimal degrees.
+        observer_lat: Observer latitude in decimal degrees.
+        observer_height: Height of observer above terrain in meters (default 2.0).
+        target_height: Height of target above terrain in meters (default 0.0).
+        max_distance_m: Optional maximum viewing radius in meters.
+        earth_curvature: Account for standard Earth curvature + atmospheric refraction
+            drop (default True).
+
+    Returns:
+        Dictionary with ``visible_mask`` (2D bool list), ``visible_count``,
+        ``total_count``, ``visible_fraction``, ``observer`` metadata, and
+        ``geojson`` (FeatureCollection of visible cells).
+    """
+    import numpy as np
+
+    dem = np.asarray(elevations, dtype=np.float64)
+    if dem.ndim != 2 or dem.shape[0] < 2 or dem.shape[1] < 2:
+        raise ValueError(
+            f"elevations must be a 2D array with shape >= (2, 2), got {dem.shape}"
+        )
+    if len(bounds) != 4:
+        raise ValueError("bounds must be [west, south, east, north]")
+
+    west, south, east, north = (float(b) for b in bounds)
+    if east <= west or north <= south:
+        raise ValueError(f"Invalid bounds: {bounds}")
+
+    obs_lng = float(observer_lng)
+    obs_lat = float(observer_lat)
+    if not (west <= obs_lng <= east and south <= obs_lat <= north):
+        raise ValueError(
+            f"Observer ({obs_lng}, {obs_lat}) lies outside DEM bounds {bounds}"
+        )
+
+    rows, cols = dem.shape
+    dx_deg = (east - west) / cols
+    dy_deg = (north - south) / rows
+    mid_lat = 0.5 * (south + north)
+    m_per_deg_lat = 111_320.0
+    m_per_deg_lng = 111_320.0 * max(0.01, math.cos(math.radians(mid_lat)))
+
+    obs_col = int(max(0, min(cols - 1, math.floor((obs_lng - west) / dx_deg))))
+    obs_row = int(max(0, min(rows - 1, math.floor((north - obs_lat) / dy_deg))))
+    obs_ground = dem[obs_row, obs_col]
+    if not math.isfinite(obs_ground):
+        raise ValueError(
+            f"Observer cell ({obs_row}, {obs_col}) has non-finite DEM elevation: {obs_ground}"
+        )
+    obs_z = float(obs_ground) + float(observer_height)
+
+    # Effective Earth radius with standard atmospheric refraction (k ≈ 0.13)
+    eff_earth_r = 6_371_008.8 / (1.0 - 0.13)
+
+    # Precompute cell-center geographic coordinates and exact distances from observer
+    col_lngs = west + (np.arange(cols, dtype=np.float64) + 0.5) * dx_deg
+    row_lats = north - (np.arange(rows, dtype=np.float64) + 0.5) * dy_deg
+    dx_m_grid = (col_lngs[None, :] - obs_lng) * m_per_deg_lng
+    dy_m_grid = (row_lats[:, None] - obs_lat) * m_per_deg_lat
+    dist_grid = np.hypot(dx_m_grid, dy_m_grid)
+
+    visible = np.zeros((rows, cols), dtype=bool)
+    visible[obs_row, obs_col] = True
+
+    for r in range(rows):
+        for c in range(cols):
+            if r == obs_row and c == obs_col:
+                continue
+            target_ground = dem[r, c]
+            if not math.isfinite(target_ground):
+                continue
+            dist_m = float(dist_grid[r, c])
+            if max_distance_m is not None and dist_m > float(max_distance_m):
+                continue
+            if dist_m <= 1e-6:
+                visible[r, c] = True
+                continue
+
+            curv_target = (
+                (dist_m * dist_m) / (2.0 * eff_earth_r) if earth_curvature else 0.0
+            )
+            target_z = float(target_ground) + float(target_height) - curv_target
+            target_slope = (target_z - obs_z) / dist_m
+
+            dr = r - obs_row
+            dc = c - obs_col
+            steps = max(abs(dr), abs(dc))
+            if steps <= 1:
+                visible[r, c] = True
+                continue
+            fracs = np.arange(1, steps, dtype=np.float64) / steps
+            sr = np.rint(obs_row + dr * fracs).astype(np.intp)
+            sc = np.rint(obs_col + dc * fracs).astype(np.intp)
+            samples = dem[sr, sc]
+            finite = np.isfinite(samples)
+            if not np.any(finite):
+                visible[r, c] = True
+                continue
+            sample_dists = dist_m * fracs[finite]
+            curv_samples = (
+                (sample_dists * sample_dists) / (2.0 * eff_earth_r)
+                if earth_curvature
+                else 0.0
+            )
+            sample_slopes = (samples[finite] - curv_samples - obs_z) / sample_dists
+            if not bool(np.any(sample_slopes > target_slope)):
+                visible[r, c] = True
+
+    features: list[dict[str, Any]] = []
+    for r in range(rows):
+        y1 = north - r * dy_deg
+        y0 = y1 - dy_deg
+        for c in range(cols):
+            if not visible[r, c]:
+                continue
+            x0 = west + c * dx_deg
+            x1 = x0 + dx_deg
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+                        ],
+                    },
+                    "properties": {
+                        "visible": True,
+                        "elevation": (
+                            float(dem[r, c]) if math.isfinite(dem[r, c]) else None
+                        ),
+                    },
+                }
+            )
+
+    vis_count = int(np.sum(visible))
+    total_count = int(rows * cols)
+    return {
+        "visible_mask": visible.tolist(),
+        "visible_count": vis_count,
+        "total_count": total_count,
+        "visible_fraction": round(vis_count / max(1, total_count), 4),
+        "observer": {
+            "lng": float(observer_lng),
+            "lat": float(observer_lat),
+            "row": obs_row,
+            "col": obs_col,
+            "elevation_m": round(obs_z, 3),
+        },
+        "geojson": {"type": "FeatureCollection", "features": features},
+    }
+
+
 __all__ = [
+    "compute_viewshed",
     "estimate_cut_fill_volume",
     "measure_3d_distance",
     "solar_position",

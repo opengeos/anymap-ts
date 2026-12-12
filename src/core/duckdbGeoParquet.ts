@@ -20,12 +20,58 @@ interface DuckDBInstance {
 }
 
 let cachedDuckDB: Promise<DuckDBInstance> | null = null;
+let configuredDuckDBBaseUrl: string | null = null;
+
+function normalizeDuckDBBaseUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed === '/') return '/';
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+    return trimmed.replace(/\/+$/, '');
+  }
+  return null;
+}
+
+/**
+ * Configure an optional local/offline base URL serving DuckDB-Wasm bundles
+ * (for example, from `anymap-ts serve ./offline-assets`), avoiding jsDelivr.
+ *
+ * Accepts `http://`, `https://`, or origin-relative `/` URLs. Pass `null` to
+ * reset back to the default jsDelivr CDN bundles.
+ */
+export function configureDuckDBBaseUrl(baseUrl: string | null): void {
+  const normalized = baseUrl === null ? null : normalizeDuckDBBaseUrl(baseUrl);
+  if (normalized !== configuredDuckDBBaseUrl) {
+    configuredDuckDBBaseUrl = normalized;
+    cachedDuckDB = null;
+  }
+}
+
+function getEffectiveDuckDBBaseUrl(): string | null {
+  if (configuredDuckDBBaseUrl !== null) return configuredDuckDBBaseUrl;
+  const globalUrl = (globalThis as { __anymapDuckDBBaseUrl?: unknown }).__anymapDuckDBBaseUrl;
+  return typeof globalUrl === 'string' ? normalizeDuckDBBaseUrl(globalUrl) : null;
+}
 
 async function getDuckDB(): Promise<DuckDBInstance> {
   if (!cachedDuckDB) {
-    cachedDuckDB = (async () => {
+    const initPromise = (async () => {
       const duckdb = await import('@duckdb/duckdb-wasm');
-      const bundles = duckdb.getJsDelivrBundles();
+      const localBase = getEffectiveDuckDBBaseUrl();
+      const prefix = localBase === '/' ? '' : localBase;
+      const bundles =
+        localBase !== null
+          ? {
+              mvp: {
+                mainModule: `${prefix}/duckdb/duckdb-mvp.wasm`,
+                mainWorker: `${prefix}/duckdb/duckdb-browser-mvp.worker.js`,
+              },
+              eh: {
+                mainModule: `${prefix}/duckdb/duckdb-eh.wasm`,
+                mainWorker: `${prefix}/duckdb/duckdb-browser-eh.worker.js`,
+              },
+            }
+          : duckdb.getJsDelivrBundles();
       const bundle = await duckdb.selectBundle(bundles);
       const workerUrl = URL.createObjectURL(
         new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {
@@ -41,14 +87,17 @@ async function getDuckDB(): Promise<DuckDBInstance> {
       try {
         await conn.query('INSTALL spatial; LOAD spatial;');
       } catch {
-        // Spatial extension may already be loaded or unavailable offline
+        // Spatial extension may already be loaded or unavailable in air-gapped environments
       }
       return { db, conn };
     })().catch((err) => {
-      // Clear cached promise so subsequent calls can retry after transient/offline failure
-      cachedDuckDB = null;
+      // Only clear cache if this promise is still the active initialization
+      if (cachedDuckDB === initPromise) {
+        cachedDuckDB = null;
+      }
       throw err;
     });
+    cachedDuckDB = initPromise;
   }
   return cachedDuckDB;
 }

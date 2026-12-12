@@ -10,25 +10,23 @@
 [![npm version](https://img.shields.io/npm/v/anymap-ts.svg)](https://www.npmjs.com/package/anymap-ts)
 [![image](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**A Python package for creating interactive maps with anywidget and TypeScript**
+**A comprehensive Python and TypeScript interactive mapping library built on anywidget.**
 
--   GitHub repo: <https://github.com/opengeos/anymap-ts>
--   Documentation: <https://ts.anymap.dev>
--   PyPI: <https://pypi.python.org/pypi/anymap-ts>
--   Free software: MIT License
+- GitHub repo: <https://github.com/opengeos/anymap-ts>
+- Documentation: <https://ts.anymap.dev>
+- PyPI: <https://pypi.python.org/pypi/anymap-ts>
+- Free software: MIT License
 
 ## Features
 
--   **Nine unified mapping engines** behind a consistent Python `anywidget` API
--   **Zero-copy GeoArrow binary transport** (`add_geoarrow`) avoiding JSON serialization overhead for large point datasets
--   **Cloud-native GeoParquet & DuckDB-Wasm SQL** (`add_geoparquet`, `query_sql`) with HTTP range requests in the browser
--   **Scientific Python adapters** accepting `GeoDataFrame`, `pandas`, `Polars`, `PyArrow`, `DuckDB` relations, `PySTAC` items, and in-memory `xarray.DataArray` rasters directly
--   **Thematic cartography & spatial analysis** including bivariate choropleths, dot-density, proportional symbols, Fisher-Jenks / Head-Tail breaks, buffer, clip, spatial join, elevation profiles, and viewsheds
--   **OGC & enterprise GIS protocols** (OGC API Features/Tiles, WFS, ArcGIS REST, Overpass/OSM, and Overture Maps PMTiles)
--   **Unified spatiotemporal playback & 3D rendering** (`add_time_control`, GIF animation export, Cesium 3D GIS, and MapLibre 3D Gaussian Splatting)
--   **Linked multi-map views & grids** (`link_maps`, `GridMap`) synchronizing cameras across different backends
--   **Declarative project serialization** (`to_dict`, `from_dict`, `save`, `load`, `to_geolibre_project`) with automatic credential redaction
--   **Publication-ready exports & web app deployment** to standalone HTML, static PNG/PDF with cartographic overlays, Marimo, Panel, Streamlit, Gradio, Shiny, Solara, and JupyterLite
+- **Nine unified mapping engines** behind a consistent Python `anywidget` API (`MapLibreMap`, `MapboxMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `CesiumMap`, `KeplerGLMap`, `PotreeViewer`, `GeoLibreMap`)
+- **One-line `explore()` and declarative `MapSpec` grammar** accepting GeoDataFrames, pandas/Polars DataFrames, PyArrow Tables, DuckDB relations, xarray DataArrays, GeoJSON, and lists of coordinate dicts
+- **Full-geometry zero-copy GeoArrow binary transport** (`add_geoarrow` for Points, LineStrings, and extruded Polygons/MultiPolygons) plus local spatial vector tiling (`add_local_vector_tiles` or opt-in `add_vector(..., auto_vector_tile=True)` for datasets exceeding 50 MB)
+- **Real-time streaming & interactive data workbench** with WebSocket/SSE/`AsyncIterator` streams and trails (`add_stream_layer`), dockable Attribute Tables (`add_attribute_table`), DuckDB-Wasm Spatial SQL Console (`add_sql_console`), STAC search (`add_stac_search`), 4D Zarr dimension scrubbers (`add_zarr_scrubber`), and Python + WebGL GPU raster band math (`add_band_math_layer`, `add_gpu_band_math`)
+- **Next-gen 3D GIS & universal reactive brushing** including anisotropic 3D Gaussian Splatting (`.splat`, `.ply`, `.spz`), solar lighting (`solar_position`, `add_sun_control`), 3D viewsheds (`compute_viewshed`, `add_viewshed`), 3D distance/slope/cut-fill measurements, indoor floor switching (`add_indoor_control`), and cross-renderer Box/Lasso selection + `link_brushing()`
+- **Storytelling, print composer & AI/MCP control** with scrollytelling `StoryMap`, publication `PrintLayout` (inset maps, graticules, dynamic scale bars, clipped vector SVG, HTML, and PDF), typed `describe_state()`/`apply_action()`, and `MapMcpServer`
+- **Code-split CDN bundles & air-gapped offline CLI** (`anymap-ts download-assets`, `verify-assets`, `serve`) mirroring local bundles, DuckDB-Wasm, CesiumJS, KeplerGL (SRI-verified), and Protomaps PMTiles with SHA-256 manifests
+- **Web app framework integration** for Marimo, Panel, Streamlit, Gradio, Shiny, Solara, and JupyterLite
 
 ## Supported Libraries
 
@@ -38,8 +36,8 @@
 | **Mapbox GL JS** | `MapboxMap` | Commercial vector maps | Mapbox Studio styles, 3D terrain |
 | **Leaflet** | `LeafletMap` | Lightweight, mobile-friendly | Simple 2D maps, clustering, draw/measure, smallest bundle |
 | **OpenLayers** | `OpenLayersMap` | Feature-rich, enterprise | WMS/WMTS, custom projections, graticules |
-| **DeckGL** | `DeckGLMap` | GPU-accelerated | Large-scale data visualization, GeoArrow binary layers, H3/hexagons |
-| **Cesium** | `CesiumMap` | 3D globe | 3D Tiles, Google Photorealistic 3D Tiles, CZML/KML, glTF, clipping planes |
+| **DeckGL** | `DeckGLMap` | Standalone GPU engine | Large-scale GeoArrow binary layers, H3/hexagons, 3D views |
+| **Cesium** | `CesiumMap` | 3D globe | 3D Tiles, Google Photorealistic 3D Tiles, viewsheds, CZML/KML, glTF, clipping planes |
 | **KeplerGL** | `KeplerGLMap` | Data exploration | Interactive visual analytics UI with bidirectional state sync |
 | **Potree** | `PotreeViewer` | Point clouds | High-density LiDAR visualization (Potree 1.x/2.0) |
 | **GeoLibre** | `GeoLibreMap` | Embedded GIS workbench | Full desktop-style web GIS via `postMessage` bridge |
@@ -55,19 +53,26 @@ pip install anymap-ts
 ## Quick Start
 
 ```python
-from anymap_ts import Map
+import anymap_ts
 
-# Create a map centered on San Francisco
-m = Map(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("OpenStreetMap")
-m.add_draw_control()
+# One-line explorer
+m = anymap_ts.explore(
+    [{"name": "San Francisco", "lng": -122.4194, "lat": 37.7749, "pop": 870000}],
+    column="pop",
+    tooltip=["name", "pop"],
+)
 m
 ```
 
 ## Explore Further
 
--   [Usage Guide](usage.md) for core workflows across all nine backends
--   [Data Pipelines](data_pipelines.md) for GeoArrow, GeoParquet, DuckDB SQL, and scientific Python adapters
--   [Geospatial Analytics & OGC](geospatial_analytics.md) for cartographic styling, spatial analysis, OGC/ArcGIS/Overpass/Overture, timelines, and Gaussian splatting
--   [Export, Projects & Linked Maps](export_and_projects.md) for HTML/PNG/PDF export, `save()`/`load()`, and cross-backend `link_maps()`/`GridMap`
--   [Web App Frameworks](webapps.md) for Marimo, Panel, Streamlit, Gradio, Shiny, and JupyterLite
+- [Quick Explore & Offline CLI](explore_and_offline.md) for `explore()`, `MapSpec`, and air-gapped `anymap-ts` CLI
+- [Usage Guide](usage.md) for core workflows across all nine backends
+- [Data Pipelines](data_pipelines.md) for full-geometry GeoArrow, automatic vector tiling, GeoParquet, and DuckDB SQL
+- [Streaming & Data Workbench](streaming_and_workbench.md) for live streams, Attribute Tables, SQL Console, GPU band math, STAC, and 4D Zarr
+- [3D GIS & Reactive Brushing](three_d_and_brushing.md) for `.splat`/`.ply`/`.spz` Gaussian splats, solar/viewshed/3D measurements, indoor floors, and `link_brushing()`
+- [StoryMap, Print & AI Control](storymap_print_ai.md) for scrollytelling, `PrintLayout` SVG/HTML/PDF, and `MapMcpServer`
+- [Modular Architecture](architecture.md) for `BaseGLRenderer`, lazy plugins, and code-split CDN bundles
+- [Geospatial Analytics & OGC](geospatial_analytics.md) for cartographic styling, spatial analysis, OGC/ArcGIS/Overpass/Overture, and timelines
+- [Export, Projects & Linked Maps](export_and_projects.md) for HTML/PNG/PDF export, `save()`/`load()`, `to_geolibre_project()`, and `link_maps()`/`GridMap`
+- [Web App Frameworks](webapps.md) for Marimo, Panel, Streamlit, Gradio, Shiny, and JupyterLite

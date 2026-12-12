@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import shutil
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 STATIC_DIR = Path(__file__).parent / "static"
-DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB per remote file
+DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB per remote file
 
 OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
     "static": {
@@ -20,22 +21,84 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
         "source": "local",
     },
     "duckdb": {
-        "description": "DuckDB-Wasm package.json metadata only; the Wasm runtime is not bundled.",
+        "description": "DuckDB-Wasm browser runtime (.wasm + Web Workers) for offline GeoParquet & SQL queries.",
         "source": "remote",
         "files": {
             "duckdb/package.json": {
                 "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
                 "sha256": "e5815bbbf2c99425e06b4ed7085a33ebf28f23ec65ade403eed5cdb835dbcd76",
             },
+            "duckdb/duckdb-mvp.wasm": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-mvp.wasm",
+                "sha256": "79c530032e746177e0406f3f1c4fa9f69fd7437e17a18587b1f8ab38dc5132ea",
+            },
+            "duckdb/duckdb-browser-mvp.worker.js": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-mvp.worker.js",
+                "sha256": "f798d151c3db03d3f277f884acb882c7a324d5249ef540bdebb82d3cdafbbc37",
+            },
+            "duckdb/duckdb-eh.wasm": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-eh.wasm",
+                "sha256": "00d45e5e074b7f7e17e45daabacb0fb67248eac8bd638a72cd1b42dad23788e4",
+            },
+            "duckdb/duckdb-browser-eh.worker.js": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-eh.worker.js",
+                "sha256": "260b4773d2d78e5ab1106bc163ffd5b0b6eaeddedacf23190e9cafc9cc010d3d",
+            },
         },
     },
     "cesium": {
-        "description": "CesiumJS package.json metadata only; the full CesiumJS runtime is not bundled.",
+        "description": "CesiumJS 1.148.1 core JS/CSS and package manifest (for full air-gapped 3D globe use, mirror Cesium Workers/Assets separately).",
         "source": "remote",
         "files": {
             "cesium/package.json": {
                 "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/package.json",
                 "sha256": "938b270aab8a10327a0d8600655ce74efeb948ba2e825433611e8ba2fcbfc842",
+            },
+            "cesium/Cesium.js": {
+                "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Cesium.js",
+                "sha256": "6593bc54266c8335d3409010a2274abd39906e5c61d335c4d2dad8515ae87778",
+            },
+            "cesium/Widgets/widgets.css": {
+                "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Widgets/widgets.css",
+                "sha256": "702c5adf3d16ec7f1c03cc5fb7ecb823af6c59fa192789fb2c859ac7a11f4a0c",
+            },
+        },
+    },
+    "keplergl": {
+        "description": "Pinned Kepler.gl 3.2.6 + React/Redux runtime with SHA-384 integrity verification.",
+        "source": "remote",
+        "files": {
+            "keplergl/keplergl.min.css": {
+                "url": "https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.css",
+                "integrity": "sha384-u8qEnz9ltEEh5MmHMTKZ2g+/pjPg1fI4Jgnmpu/UocZD3zCuGfldxCPCNdA6N9LS",
+            },
+            "keplergl/react.production.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js",
+                "integrity": "sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z",
+            },
+            "keplergl/react-dom.production.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js",
+                "integrity": "sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1",
+            },
+            "keplergl/redux.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/redux@4.2.1/dist/redux.min.js",
+                "integrity": "sha384-rG4GKxh/ojcHqPD0zvAWGoTbdtGOR9jTH1oeTQ5pnRNDgts3oclAi9EI63TxXfMb",
+            },
+            "keplergl/react-redux.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react-redux@8.1.3/dist/react-redux.min.js",
+                "integrity": "sha384-SolceUhVnIawRDbgCOJYlDOxNY288CfgrFwenvmpC4S9ucmE/Sd+rBLIKeoI/3u1",
+            },
+            "keplergl/react-is.production.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react-is@18.3.1/umd/react-is.production.min.js",
+                "integrity": "sha384-XYVQ7LtYqgha4ByzNRLR6NHo9p0yVDvmTNuQkiIweU0U8WqLWBkH1L771VlP6fYx",
+            },
+            "keplergl/styled-components.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/styled-components@6.1.8/dist/styled-components.min.js",
+                "integrity": "sha384-kVzFUnoDFb5otuQ40F8HfY1/VWy+z4vDBuws9bxMLWv60gu1KlsJb49KJqwnqJvI",
+            },
+            "keplergl/keplergl.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.js",
+                "integrity": "sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B",
             },
         },
     },
@@ -88,6 +151,36 @@ def _read_url_bounded(
                 )
             chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _stream_url_to_file(
+    url: str,
+    dest: Path,
+    *,
+    timeout: float = 30.0,
+    max_bytes: int | None = None,
+) -> int:
+    """Stream a remote URL directly to disk in chunks without buffering it in memory."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    total = 0
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp, tmp.open("wb") as fh:
+            while True:
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if max_bytes is not None and max_bytes > 0 and total > max_bytes:
+                    raise ValueError(
+                        f"Remote asset {url!r} exceeded maximum allowed size of {max_bytes} bytes."
+                    )
+                fh.write(chunk)
+        tmp.replace(dest)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return total
 
 
 def generate_manifest(asset_dir: str | Path) -> dict[str, Any]:
@@ -180,17 +273,36 @@ def verify_assets(asset_dir: str | Path) -> tuple[bool, dict[str, Any]]:
     }
 
 
+def _verify_sri_integrity(payload: bytes, integrity: str, label: str) -> None:
+    """Verify an SRI integrity digest (e.g. ``sha384-...`` or ``sha256-...``)."""
+    algo, _, expected_b64 = integrity.partition("-")
+    algo_lower = algo.strip().lower()
+    if algo_lower not in ("sha256", "sha384", "sha512") or not expected_b64:
+        raise ValueError(
+            f"Unsupported SRI integrity string {integrity!r} for {label!r}"
+        )
+    digest = getattr(hashlib, algo_lower)(payload).digest()
+    actual_b64 = base64.b64encode(digest).decode("ascii")
+    if actual_b64 != expected_b64:
+        raise ValueError(
+            f"SRI integrity mismatch for {label!r}: expected {integrity}, "
+            f"got {algo_lower}-{actual_b64}."
+        )
+
+
 def download_assets(
     asset_dir: str | Path,
     packs: list[str] | tuple[str, ...] = ("static",),
     dry_run: bool = False,
     timeout: float = 30.0,
     max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+    pmtiles_url: str | None = None,
+    max_pmtiles_bytes: int | None = 1024 * 1024 * 1024,
 ) -> dict[str, Any]:
-    """Populate an offline asset directory with local static bundles and/or remote packs.
+    """Populate an offline asset directory with local static bundles, remote runtimes, and optional PMTiles.
 
-    Remote catalog entries with a pinned ``sha256`` digest are verified in
-    memory before being written to disk.
+    Remote catalog entries with pinned ``sha256`` or SRI ``integrity`` digests
+    are verified in memory before being written to disk.
     """
     root = Path(asset_dir).resolve()
     copied: list[str] = []
@@ -219,8 +331,14 @@ def download_assets(
             for rel, spec in (entry.get("files") or {}).items():
                 url = spec["url"] if isinstance(spec, dict) else str(spec)
                 expected_sha = spec.get("sha256") if isinstance(spec, dict) else None
+                expected_sri = spec.get("integrity") if isinstance(spec, dict) else None
                 copied.append(rel)
                 if not dry_run:
+                    safe, remote_dest = _is_safe_relative_path(root, rel)
+                    if not safe or remote_dest is None:
+                        raise ValueError(
+                            f"Unsafe target path {rel!r} in asset catalog."
+                        )
                     payload = _read_url_bounded(
                         url, timeout=timeout, max_bytes=max_bytes
                     )
@@ -231,13 +349,26 @@ def download_assets(
                                 f"SHA-256 mismatch for {rel!r} from {url!r}: "
                                 f"expected {expected_sha}, got {actual_sha}."
                             )
-                    safe, remote_dest = _is_safe_relative_path(root, rel)
-                    if not safe or remote_dest is None:
-                        raise ValueError(
-                            f"Unsafe target path {rel!r} in asset catalog."
-                        )
+                    if expected_sri:
+                        _verify_sri_integrity(payload, expected_sri, rel)
                     remote_dest.parent.mkdir(parents=True, exist_ok=True)
                     remote_dest.write_bytes(payload)
+
+    if pmtiles_url:
+        rel_pmtiles = "pmtiles/basemap.pmtiles"
+        copied.append(rel_pmtiles)
+        if not dry_run:
+            safe_pm, pmtiles_dest = _is_safe_relative_path(root, rel_pmtiles)
+            if not safe_pm or pmtiles_dest is None:
+                raise ValueError(
+                    f"Unsafe PMTiles destination path {rel_pmtiles!r} (resolves outside {root})."
+                )
+            _stream_url_to_file(
+                pmtiles_url,
+                pmtiles_dest,
+                timeout=timeout,
+                max_bytes=max_pmtiles_bytes,
+            )
 
     manifest = (
         generate_manifest(root)
@@ -274,6 +405,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Asset packs to include (default: static).",
     )
     dl.add_argument(
+        "--pmtiles-url",
+        default=None,
+        help="Optional Protomaps .pmtiles URL to mirror locally into pmtiles/basemap.pmtiles.",
+    )
+    dl.add_argument(
+        "--max-pmtiles-mb",
+        type=int,
+        default=1024,
+        help="Maximum allowed PMTiles download size in MiB (0 for unlimited; default: 1024).",
+    )
+    dl.add_argument(
         "--dry-run", action="store_true", help="List files without writing to disk."
     )
 
@@ -306,7 +448,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "download-assets":
-        res = download_assets(args.target_dir, packs=args.packs, dry_run=args.dry_run)
+        max_pm = (
+            None if args.max_pmtiles_mb <= 0 else int(args.max_pmtiles_mb) * 1024 * 1024
+        )
+        res = download_assets(
+            args.target_dir,
+            packs=args.packs,
+            dry_run=args.dry_run,
+            pmtiles_url=args.pmtiles_url,
+            max_pmtiles_bytes=max_pm,
+        )
         print(f"Prepared {len(res['files'])} file(s) in {res['asset_dir']}")
         return 0
 

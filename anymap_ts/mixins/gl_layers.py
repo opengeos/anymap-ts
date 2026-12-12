@@ -214,8 +214,13 @@ class GLLayersMixin:
         if layer_id in self._layers:
             layers = dict(self._layers)
             removed = layers.pop(layer_id)
-            if isinstance(removed, dict) and isinstance(removed.get("source"), str):
-                source_id = removed["source"]
+            if isinstance(removed, dict):
+                if isinstance(removed.get("source"), str):
+                    source_id = removed["source"]
+                if isinstance(removed.get("server_key"), str) and removed["server_key"]:
+                    from ..vector_tiles import unregister_local_vector_layer
+
+                    unregister_local_vector_layer(removed["server_key"])
             self._layers = layers
         if source_id is None:
             source_id = f"{layer_id}-source"

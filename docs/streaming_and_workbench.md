@@ -28,9 +28,9 @@ m.add_attribute_table(cities_fc, title="US Cities")
 m.add_sql_console(collapsed=False)
 ```
 
-## Safe Raster Band Math
+## Safe Raster Band Math (Python & WebGL GPU)
 
-Compute spectral indices (`ndvi`, `ndwi`, `ndbi`, `evi`, `savi`, `nbr`), terrain derivatives (`hillshade`, `slope`), or custom AST-validated formulas over 2D NumPy band arrays and display them directly on the map:
+Compute spectral indices (`ndvi`, `ndwi`, `ndbi`, `evi`, `savi`, `nbr`), terrain derivatives (`hillshade`, `slope`), or custom AST-validated formulas over 2D NumPy band arrays, either in Python (`add_band_math_layer`) or directly in the browser via WebGL fragment shaders (`add_gpu_band_math`):
 
 ```python
 import numpy as np
@@ -39,6 +39,14 @@ from anymap_ts import compute_band_math
 ndvi = compute_band_math({"red": red_arr, "nir": nir_arr}, preset="ndvi")
 m.add_band_math_layer(
     {"red": red_arr, "nir": nir_arr},
+    bounds=[-122.5, 37.7, -122.3, 37.9],
+    preset="ndvi",
+    colormap="rdylgn",
+)
+
+# Or ship float32 band buffers to the browser for WebGL GPU evaluation:
+m.add_gpu_band_math(
+    {"nir": nir_arr, "red": red_arr},
     bounds=[-122.5, 37.7, -122.3, 37.9],
     preset="ndvi",
     colormap="rdylgn",

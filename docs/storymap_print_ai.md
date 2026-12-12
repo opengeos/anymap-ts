@@ -18,7 +18,7 @@ story.to_html("storymap.html")
 
 ## Publication `PrintLayout` Composer
 
-Compose multi-map or single-map publication figures with coordinate graticule ticks, an inset world locator map, north arrow, dynamic latitude/zoom scale bar (metric or imperial), and legend, exported either to print-ready HTML or crisp native vector SVG:
+Compose multi-map or single-map publication figures with coordinate graticule ticks, an inset world locator map, north arrow, dynamic latitude/zoom scale bar (metric or imperial), and legend. `to_svg()` projects and clips each map's GeoJSON vector overlays directly into native SVG elements, `to_html()` embeds live interactive map iframes, and `to_pdf()` renders print-ready PDFs via Playwright or WeasyPrint:
 
 ```python
 from anymap_ts import PrintLayout
@@ -32,6 +32,7 @@ layout = PrintLayout(
 )
 layout.to_svg("figure1.svg")
 layout.to_html("figure1.html")
+# layout.to_pdf("figure1.pdf")
 ```
 
 ## Typed AI & MCP Control Surface

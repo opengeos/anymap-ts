@@ -49,6 +49,7 @@ from anymap_ts.raster_math import (
     compute_slope,
 )
 from anymap_ts.solar import (
+    compute_viewshed,
     estimate_cut_fill_volume,
     measure_3d_distance,
     solar_position,
@@ -90,6 +91,7 @@ __all__ = [
     "link_brushing",
     "validate_action",
     "link_maps",
+    "compute_viewshed",
     "solar_position",
     "measure_3d_distance",
     "estimate_cut_fill_volume",

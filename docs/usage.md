@@ -8,7 +8,7 @@
 | `MapboxMap` | Mapbox GL JS | Mapbox styles, 3D terrain, DeckGL overlays, GeoArrow, GeoParquet |
 | `LeafletMap` | Leaflet | Lightweight 2D maps, clustering, draw/measure/fullscreen/locate/minimap controls |
 | `OpenLayersMap` | OpenLayers | WMS/WMTS, projections, vector tiles, graticules |
-| `DeckGLMap` | DeckGL + MapLibre | GPU layers, aggregations, binary GeoArrow ScatterplotLayer |
+| `DeckGLMap` | DeckGL (`@deck.gl/core`) | Standalone GPU layers, aggregations, full-geometry binary GeoArrow (no MapLibre dependency) |
 | `CesiumMap` | Cesium | 3D globe, terrain, 3D Tiles, Google Photorealistic 3D Tiles, CZML/KML, glTF, clipping planes |
 | `KeplerGLMap` | KeplerGL | Interactive data exploration UI with bidirectional camera/filter/selection sync |
 | `PotreeViewer` | Potree | High-density LiDAR point cloud visualization |
@@ -139,8 +139,13 @@ m
 | `add_basemap(name)` | Add a basemap layer via `xyzservices` |
 | `add_vector(data, name)` | Add vector data (GeoJSON, GeoDataFrame, pandas, Polars, PyArrow, DuckDB, PySTAC, Parquet) |
 | `add_geojson(data, name)` | Add GeoJSON data |
-| `add_geoarrow(data, name)` | Add high-volume point data over binary comm buffers |
+| `add_geoarrow(data, name)` | Add Point, LineString, and Polygon data over zero-copy binary comm buffers |
+| `add_local_vector_tiles(data)` | Index oversized local vector datasets (or opt in via `add_vector(..., auto_vector_tile=True)`) |
 | `add_geoparquet(source, ...)` | Query local or remote GeoParquet with SQL/WHERE/limit |
+| `add_stream_layer(...)` | Stream live WebSocket, SSE, `AsyncIterator`, or Python updates with trails |
+| `add_gpu_band_math(...)` | Evaluate WebGL GPU raster band math (NDVI, NDWI, EVI, hillshade, slope) |
+| `add_viewshed(...)` | Compute and render 3D line-of-sight viewsheds over DEM grids |
+| `add_selection_control()` | Enable interactive Box/Lasso spatial selection syncing `selected_features` |
 | `add_tile_layer(url, name)` | Add an XYZ tile layer |
 | `layer(layer_id)` | Return a fluent `LayerHandle` for chaining visibility, opacity, filter, and paint |
 | `fly_to(lng, lat, zoom)` | Smoothly fly camera to a location |

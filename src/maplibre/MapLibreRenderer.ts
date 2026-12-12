@@ -29,6 +29,7 @@ import { StateManager } from '../core/StateManager';
 import { binaryToGeoJSON, type GeoArrowPayload, unpackGeoArrow } from '../core/geoarrow';
 import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { evaluateBandMathRgba, type BandMathPreset } from '../core/bandMathShader';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StreamLayerInstance } from '../core/streamLayer';
 import type { AttributeTableRow } from '../core/workbenchControl';
@@ -443,6 +444,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
     this.registerMethod('addImageLayer', this.handleAddImageLayer.bind(this));
+    this.registerMethod('addGpuBandMathLayer', this.handleAddGpuBandMathLayer.bind(this));
 
     // Controls
     this.registerMethod('addControl', this.handleAddControl.bind(this));
@@ -7539,6 +7541,95 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   private handleClearStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = kwargs.id as string;
     this.streamLayers.get(id)?.clear();
+  }
+
+  private handleAddGpuBandMathLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+    buffers?: DataView[],
+  ): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || (kwargs.name as string) || `gpu-band-math-${Date.now()}`;
+    const width = Number(kwargs.width || 0);
+    const height = Number(kwargs.height || 0);
+    const bounds = kwargs.bounds as [number, number, number, number] | undefined;
+    if (!width || !height || !bounds || bounds.length !== 4) return;
+
+    const decodeFloat32 = (idx: number): Float32Array | undefined => {
+      if (buffers && buffers[idx]) {
+        const dv = buffers[idx];
+        if (dv.byteOffset % 4 === 0) {
+          return new Float32Array(dv.buffer, dv.byteOffset, dv.byteLength / 4);
+        }
+        const copy = new Uint8Array(dv.byteLength);
+        copy.set(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+        return new Float32Array(copy.buffer);
+      }
+      const b64List = kwargs.buffersBase64 as string[] | undefined;
+      if (b64List && b64List[idx]) {
+        const bin = atob(b64List[idx]);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Float32Array(bytes.buffer);
+      }
+      return undefined;
+    };
+
+    const slots = Array.isArray(kwargs.bandSlots)
+      ? (kwargs.bandSlots as number[])
+      : [0, 1, 2];
+    const bandArrays: Array<Float32Array | undefined> = [undefined, undefined, undefined];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = Number(slots[i]);
+      if (slot >= 0 && slot <= 2) {
+        bandArrays[slot] = decodeFloat32(i);
+      }
+    }
+    const expectedLen = width * height;
+    const hasValidBand = bandArrays.some((arr) => arr && arr.length >= expectedLen);
+    if (!hasValidBand) return;
+    const b0 = bandArrays[0] || new Float32Array(expectedLen);
+    const b1 = bandArrays[1];
+    const b2 = bandArrays[2];
+
+    const { rgba } = evaluateBandMathRgba(
+      { width, height, b0, b1, b2 },
+      {
+        preset: kwargs.preset as BandMathPreset | undefined,
+        expression: kwargs.expression as string | undefined,
+        colormap: kwargs.colormap as 'rdylgn' | 'viridis' | 'plasma' | 'coolwarm' | 'grayscale' | undefined,
+        vmin: kwargs.vmin !== undefined && kwargs.vmin !== null ? Number(kwargs.vmin) : undefined,
+        vmax: kwargs.vmax !== undefined && kwargs.vmax !== null ? Number(kwargs.vmax) : undefined,
+        nodata: kwargs.nodata !== undefined && kwargs.nodata !== null ? Number(kwargs.nodata) : undefined,
+        azimuth: kwargs.azimuth !== undefined ? Number(kwargs.azimuth) : undefined,
+        altitude: kwargs.altitude !== undefined ? Number(kwargs.altitude) : undefined,
+        cellSize: kwargs.cellSize !== undefined ? Number(kwargs.cellSize) : undefined,
+      },
+    );
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const imgData = ctx.createImageData(width, height);
+    imgData.data.set(rgba);
+    ctx.putImageData(imgData, 0, 0);
+    const dataUrl = canvas.toDataURL('image/png');
+
+    const [west, south, east, north] = bounds;
+    this.handleAddImageLayer([], {
+      id,
+      name: id,
+      url: dataUrl,
+      coordinates: [
+        [west, north],
+        [east, north],
+        [east, south],
+        [west, south],
+      ],
+      opacity: kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.85,
+    });
   }
 
   private handleRemoveStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {

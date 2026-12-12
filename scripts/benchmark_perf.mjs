@@ -37,6 +37,7 @@ function parseNumPoints(argv) {
 const args = process.argv.slice(2);
 const numPoints = parseNumPoints(args);
 const jsonOutput = args.includes('--json');
+const assertBudget = args.includes('--assert-budget');
 
 // Bundle src/core/geoarrow.ts in memory and import the real unpackGeoArrowPoints
 const built = esbuild.buildSync({
@@ -88,9 +89,11 @@ if (fs.existsSync(STATIC_DIR)) {
   }
 }
 
+const mem = process.memoryUsage();
 const report = {
   numPoints,
   sourceModule: 'src/core/geoarrow.ts',
+  synthesizeMs: Number(packMs.toFixed(3)),
   packMs: Number(packMs.toFixed(3)),
   zeroCopyUnpackMs: Number(zeroCopyUnpackMs.toFixed(4)),
   zeroCopyVerified:
@@ -99,6 +102,7 @@ const report = {
     unpacked.colors.buffer === colors.buffer &&
     unpacked.radii.buffer === radii.buffer,
   bytesTotal: positions.byteLength + colors.byteLength + radii.byteLength,
+  heapUsedMB: Number((mem.heapUsed / 1024 / 1024).toFixed(2)),
   bundles,
 };
 
@@ -107,7 +111,22 @@ if (jsonOutput) {
 } else {
   console.log(`anymap-ts Performance Benchmark (${numPoints.toLocaleString()} points)`);
   console.log(`  Source module:               ${report.sourceModule}`);
-  console.log(`  Typed-array pack time:       ${report.packMs} ms (${(report.bytesTotal / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`  Fixture synthesis time:      ${report.synthesizeMs} ms (${(report.bytesTotal / 1024 / 1024).toFixed(2)} MB)`);
   console.log(`  Zero-copy unpack time:       ${report.zeroCopyUnpackMs} ms (zero-copy=${report.zeroCopyVerified})`);
+  console.log(`  Heap used:                   ${report.heapUsedMB} MB`);
   console.log(`  Tracked JS bundles:          ${Object.keys(bundles).length}`);
+}
+
+if (assertBudget) {
+  const errors = [];
+  if (!report.zeroCopyVerified) {
+    errors.push('Zero-copy buffer identity check failed');
+  }
+  if (report.zeroCopyUnpackMs > 50) {
+    errors.push(`Zero-copy unpack time ${report.zeroCopyUnpackMs} ms exceeded 50 ms budget`);
+  }
+  if (errors.length > 0) {
+    console.error('Performance budget failed:\n  - ' + errors.join('\n  - '));
+    process.exit(1);
+  }
 }
