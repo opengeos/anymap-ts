@@ -1385,6 +1385,7 @@ class MapWidget(anywidget.AnyWidget):
             from . import (
                 ArcGISMap,
                 CesiumMap,
+                D3GeoMap,
                 DeckGLMap,
                 GeoLibreMap,
                 GoogleMapsMap,
@@ -1410,6 +1411,7 @@ class MapWidget(anywidget.AnyWidget):
                 "googlemaps": GoogleMapsMap,
                 "rustgis": RustGISMap,
                 "arcgis": ArcGISMap,
+                "d3geo": D3GeoMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")

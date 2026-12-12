@@ -44,6 +44,7 @@ BackendName = Literal[
     "googlemaps",
     "rustgis",
     "arcgis",
+    "d3geo",
 ]
 
 LayerType = Literal[

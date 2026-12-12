@@ -18,6 +18,7 @@ from anymap_ts.cdn import (
     set_cdn,
 )
 from anymap_ts.cesium import CesiumMap
+from anymap_ts.d3geo import D3GeoMap
 from anymap_ts.deckgl import DeckGLMap
 from anymap_ts.explore import Encoding, Layer, MapSpec, explore
 from anymap_ts.geoarrow import (
@@ -130,4 +131,5 @@ __all__ = [
     "GoogleMapsMap",
     "RustGISMap",
     "ArcGISMap",
+    "D3GeoMap",
 ]

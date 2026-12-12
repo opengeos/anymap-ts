@@ -47,6 +47,9 @@ nav = [
   { "Cesium" = [
     { "cesium" = "cesium/cesium.md" },
   ] },
+  { "D3Geo" = [
+    { "d3geo" = "d3geo/d3geo.md" },
+  ] },
   { "DeckGL" = [
     { "deckgl" = "deckgl/deckgl.md" },
     { "bitmap_layer" = "deckgl/bitmap_layer.md" },
@@ -195,6 +198,7 @@ nav = [
     { "googlemaps module" = "googlemaps.md" },
     { "rustgis module" = "rustgis.md" },
     { "arcgis module" = "arcgis.md" },
+    { "d3geo module" = "d3geo.md" },
     { "adapters module" = "adapters.md" },
     { "ai_control module" = "ai_control.md" },
     { "analysis module" = "analysis.md" },

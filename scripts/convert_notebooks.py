@@ -27,6 +27,7 @@ DOCS_DIR = pathlib.Path(__file__).resolve().parents[1] / "docs"
 NOTEBOOK_DIRS = [
     "arcgis",
     "cesium",
+    "d3geo",
     "deckgl",
     "googlemaps",
     "keplergl",

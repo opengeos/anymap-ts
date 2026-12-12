@@ -44,6 +44,7 @@
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Satellite/hybrid/terrain imagery, live traffic/transit/bicycling, Street View, heatmaps |
 | **RustGIS** | `RustGISMap` | Embedded WebAssembly GIS | 3D globe, custom EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
 | **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Legend/LayerList |
+| **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG |
 
 See [Choosing a Backend](backend_comparison.md) for the full capability matrix and programmatic discovery (`recommend_backend`).
 

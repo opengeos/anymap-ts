@@ -22,6 +22,7 @@ This document provides essential information for AI coding agents working on the
 | Google Maps | `GoogleMapsMap` | Google Maps JS API (CDN), traffic/transit/bicycling, Street View |
 | RustGIS | `RustGISMap` | Embedded RustGIS WebAssembly GIS workbench via iframe postMessage bridge |
 | ArcGIS Maps SDK | `ArcGISMap` | Esri 2D MapView & 3D SceneView (CDN), FeatureLayer/MapServer/WebMap |
+| D3-Geo | `D3GeoMap` | Offline pure-SVG multi-projection thematic cartography (`d3-geo`) |
 
 ### Architecture
 
@@ -148,6 +149,7 @@ npm run build:geolibre
 npm run build:googlemaps
 npm run build:rustgis
 npm run build:arcgis
+npm run build:d3geo
 
 # Build all including examples
 npm run build:all
