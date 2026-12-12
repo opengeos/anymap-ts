@@ -686,24 +686,37 @@ class DataPipelineMixin:
         if len(bounds) != 4:
             raise ValueError("bounds must be [west, south, east, north]")
 
-        # Order bands deterministically: primary (b0/nir/dem/elevation), secondary (b1/red/green/swir), tertiary (b2/blue)
+        # Preserve explicit slot indices (0: b0/nir/dem, 1: b1/red/green/swir, 2: b2/blue)
         lower_map = {
             k.lower(): np.asarray(v, dtype=np.float32) for k, v in bands.items()
         }
-        ordered_keys: list[str] = []
-        for group in (
+        slot_groups = (
             ("b0", "nir", "dem", "elevation"),
             ("b1", "red", "green", "swir"),
             ("b2", "blue"),
-        ):
-            match = next((g for g in group if g in lower_map), None)
-            if match is not None and match not in ordered_keys:
-                ordered_keys.append(match)
+        )
+        slot_map: dict[int, str] = {}
+        used_keys: set[str] = set()
+        for slot_idx, group in enumerate(slot_groups):
+            match = next(
+                (g for g in group if g in lower_map and g not in used_keys), None
+            )
+            if match is not None:
+                slot_map[slot_idx] = match
+                used_keys.add(match)
         for k in lower_map:
-            if k not in ordered_keys and len(ordered_keys) < 3:
-                ordered_keys.append(k)
+            if k in used_keys:
+                continue
+            free_slot = next((s for s in (0, 1, 2) if s not in slot_map), None)
+            if free_slot is not None:
+                slot_map[free_slot] = k
+                used_keys.add(k)
 
-        arrays = [np.ascontiguousarray(lower_map[k], dtype="<f4") for k in ordered_keys]
+        band_slots = sorted(slot_map.keys())
+        arrays = [
+            np.ascontiguousarray(lower_map[slot_map[s]], dtype="<f4")
+            for s in band_slots
+        ]
         if arrays[0].ndim != 2:
             raise ValueError(f"Expected 2D band arrays, got shape {arrays[0].shape}")
         height, width = arrays[0].shape
@@ -724,6 +737,7 @@ class DataPipelineMixin:
             width=int(width),
             height=int(height),
             bounds=norm_bounds,
+            bandSlots=band_slots,
             preset=preset,
             expression=expression,
             colormap=colormap,

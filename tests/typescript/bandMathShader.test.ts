@@ -10,7 +10,7 @@ describe('GPU WebGL Band-Math Shader & Evaluator', () => {
   it('compiles safe presets and custom expressions into GLSL and rejects unsafe input', () => {
     expect(buildBandMathGlsl('ndvi')).toContain('b0 - b1');
     expect(buildBandMathGlsl(undefined, '(nir - red) / (nir + red)')).toBe(
-      '(b0 - b1) / (b0 + b1)',
+      '( b0 - b1 ) / ( b0 + b1 )',
     );
     const shader = buildBandMathFragmentShader({ preset: 'ndvi', colormap: 'rdylgn' });
     expect(shader).toContain('gl_FragColor');
@@ -62,6 +62,39 @@ describe('GPU WebGL Band-Math Shader & Evaluator', () => {
       { preset: 'slope', cellSize: 10 },
     );
     expect(sl.vmax).toBeGreaterThan(0);
+  });
+
+  it('preserves signed denominators, leading-decimal/sci literals, b2 nodata, and explicit vmin/vmax', () => {
+    expect(buildBandMathGlsl('ndbi')).toBe('(b1 - b0) / (b1 + b0)');
+    expect(buildBandMathGlsl('evi')).not.toContain('abs(');
+    expect(buildBandMathGlsl('savi')).not.toContain('abs(');
+    expect(buildBandMathGlsl('nbr')).not.toContain('abs(');
+
+    // Leading decimal (.5) and scientific notation (1e-2)
+    const lit = evaluateBandMathRgba(
+      { width: 2, height: 1, b0: new Float32Array([1.0, 2.0]) },
+      { expression: 'b0 + .5 + 1e-2', vmin: 0 },
+    );
+    expect(lit.vmin).toBe(0);
+    expect(lit.vmax).toBeCloseTo(2.51, 2);
+
+    // b2 nodata masking for EVI
+    const evi = evaluateBandMathRgba(
+      {
+        width: 2,
+        height: 1,
+        b0: new Float32Array([0.8, 0.8]),
+        b1: new Float32Array([0.2, 0.2]),
+        b2: new Float32Array([0.1, -9999]),
+      },
+      { preset: 'evi', nodata: -9999 },
+    );
+    expect(evi.rgba[3]).toBe(255);
+    expect(evi.rgba[7]).toBe(0);
+
+    // Origin-root DuckDB base URL '/' is accepted without error
+    expect(() => configureDuckDBBaseUrl('/')).not.toThrow();
+    expect(() => configureDuckDBBaseUrl(null)).not.toThrow();
   });
 
   it('allows configuring a local offline DuckDB-Wasm base URL', () => {

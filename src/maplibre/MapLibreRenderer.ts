@@ -7575,10 +7575,20 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       return undefined;
     };
 
-    const b0 = decodeFloat32(0);
+    const slots = Array.isArray(kwargs.bandSlots)
+      ? (kwargs.bandSlots as number[])
+      : [0, 1, 2];
+    const bandArrays: Array<Float32Array | undefined> = [undefined, undefined, undefined];
+    for (let i = 0; i < slots.length; i++) {
+      const slot = Number(slots[i]);
+      if (slot >= 0 && slot <= 2) {
+        bandArrays[slot] = decodeFloat32(i);
+      }
+    }
+    const b0 = bandArrays[0] || decodeFloat32(0);
     if (!b0 || b0.length < width * height) return;
-    const b1 = decodeFloat32(1);
-    const b2 = decodeFloat32(2);
+    const b1 = bandArrays[1];
+    const b2 = bandArrays[2];
 
     const { rgba } = evaluateBandMathRgba(
       { width, height, b0, b1, b2 },
@@ -7607,6 +7617,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     const [west, south, east, north] = bounds;
     this.handleAddImageLayer([], {
+      id,
       name: id,
       url: dataUrl,
       coordinates: [

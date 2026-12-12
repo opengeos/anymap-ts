@@ -30,20 +30,24 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
             },
             "duckdb/duckdb-mvp.wasm": {
                 "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-mvp.wasm",
+                "sha256": "79c530032e746177e0406f3f1c4fa9f69fd7437e17a18587b1f8ab38dc5132ea",
             },
             "duckdb/duckdb-browser-mvp.worker.js": {
                 "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-mvp.worker.js",
+                "sha256": "f798d151c3db03d3f277f884acb882c7a324d5249ef540bdebb82d3cdafbbc37",
             },
             "duckdb/duckdb-eh.wasm": {
                 "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-eh.wasm",
+                "sha256": "00d45e5e074b7f7e17e45daabacb0fb67248eac8bd638a72cd1b42dad23788e4",
             },
             "duckdb/duckdb-browser-eh.worker.js": {
                 "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-eh.worker.js",
+                "sha256": "260b4773d2d78e5ab1106bc163ffd5b0b6eaeddedacf23190e9cafc9cc010d3d",
             },
         },
     },
     "cesium": {
-        "description": "CesiumJS 1.148.1 browser runtime JS/CSS and package manifest for offline 3D globe deployments.",
+        "description": "CesiumJS 1.148.1 core JS/CSS and package manifest (for full air-gapped 3D globe use, mirror Cesium Workers/Assets separately).",
         "source": "remote",
         "files": {
             "cesium/package.json": {
@@ -52,9 +56,11 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
             },
             "cesium/Cesium.js": {
                 "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Cesium.js",
+                "sha256": "6593bc54266c8335d3409010a2274abd39906e5c61d335c4d2dad8515ae87778",
             },
             "cesium/Widgets/widgets.css": {
                 "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Widgets/widgets.css",
+                "sha256": "702c5adf3d16ec7f1c03cc5fb7ecb823af6c59fa192789fb2c859ac7a11f4a0c",
             },
         },
     },
@@ -321,10 +327,14 @@ def download_assets(
         rel_pmtiles = "pmtiles/basemap.pmtiles"
         copied.append(rel_pmtiles)
         if not dry_run:
+            safe_pm, pmtiles_dest = _is_safe_relative_path(root, rel_pmtiles)
+            if not safe_pm or pmtiles_dest is None:
+                raise ValueError(
+                    f"Unsafe PMTiles destination path {rel_pmtiles!r} (resolves outside {root})."
+                )
             payload = _read_url_bounded(
                 pmtiles_url, timeout=timeout, max_bytes=max_bytes
             )
-            pmtiles_dest = root / rel_pmtiles
             pmtiles_dest.parent.mkdir(parents=True, exist_ok=True)
             pmtiles_dest.write_bytes(payload)
 

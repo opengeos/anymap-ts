@@ -59,3 +59,9 @@ anymap-ts verify-assets ./offline-assets
 # Serve over loopback HTTP for ANYMAP_USE_CDN=1 / ANYMAP_CDN_URL
 anymap-ts serve ./offline-assets --port 8765
 ```
+
+!!! note "Offline runtime configuration"
+    - Set `ANYMAP_USE_CDN=1` and `ANYMAP_CDN_URL=http://127.0.0.1:8765` to load mirrored widget bundles from the local server.
+    - For offline DuckDB-Wasm browser queries, configure `window.__anymapDuckDBBaseUrl = "http://127.0.0.1:8765"` (or call `configureDuckDBBaseUrl(...)` in TypeScript). Note that DuckDB's `spatial` extension requires network access unless pre-cached.
+    - The `cesium` pack mirrors `Cesium.js`, `widgets.css`, and `package.json`; full air-gapped 3D globe deployments should also host Cesium's `Workers/` and `Assets/` directories.
+    - The `keplergl` pack mirrors the pinned SRI-verified scripts locally for self-hosted deployments; default `KeplerGLMap` notebooks load from jsDelivr unless configured to point to a custom mirror.

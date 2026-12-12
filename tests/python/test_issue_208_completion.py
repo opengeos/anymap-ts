@@ -234,3 +234,66 @@ def test_benchmark_perf_assert_budget_cli():
     )
     assert proc.returncode == 0, proc.stderr
     assert "Zero-copy unpack time" in proc.stdout
+
+
+def test_issue_208_review_regressions():
+    # Sparse bandSlots preserve b2 when b1 is omitted
+    m = MapLibreMap(center=[-122.4, 37.8], zoom=10, controls={})
+    b0 = np.ones((2, 2), dtype=np.float32)
+    b2 = np.full((2, 2), 3.0, dtype=np.float32)
+    m.add_gpu_band_math(
+        {"b0": b0, "b2": b2},
+        bounds=[-122.5, 37.7, -122.3, 37.9],
+        expression="b0 + b2",
+        name="sparse-slots",
+        fit_bounds=False,
+    )
+    calls = [c for c in m._js_calls if c["method"] == "addGpuBandMathLayer"]
+    assert calls[-1]["kwargs"]["bandSlots"] == [0, 2]
+
+    # Viewshed rejects out-of-bounds observer and NaN observer elevation
+    dem = np.full((4, 4), 100.0)
+    with pytest.raises(ValueError, match="outside DEM bounds"):
+        compute_viewshed(
+            dem, bounds=[0.0, 0.0, 1.0, 1.0], observer_lng=-5.0, observer_lat=0.5
+        )
+    nan_dem = np.full((4, 4), np.nan)
+    with pytest.raises(ValueError, match="non-finite DEM elevation"):
+        compute_viewshed(
+            nan_dem, bounds=[0.0, 0.0, 1.0, 1.0], observer_lng=0.5, observer_lat=0.5
+        )
+
+    # PrintLayout.to_svg preserves explicit fill-opacity=0.0
+    m2 = MapLibreMap(center=[-122.42, 37.77], zoom=11, controls={})
+    m2.add_geojson(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [
+                                [-122.46, 37.74],
+                                [-122.40, 37.74],
+                                [-122.40, 37.79],
+                                [-122.46, 37.74],
+                            ]
+                        ],
+                    },
+                    "properties": {},
+                }
+            ],
+        },
+        name="zero-op",
+        paint={"fill-color": "#2563eb", "fill-opacity": 0},
+        fit_bounds=False,
+    )
+    svg = PrintLayout(m2, bounds=[-122.5, 37.7, -122.3, 37.85]).to_svg()
+    assert 'fill-opacity="0.00"' in svg
+
+    # Every remote DuckDB and Cesium catalog entry has a pinned sha256
+    for pack_name in ("duckdb", "cesium"):
+        for rel, meta in OFFLINE_ASSET_CATALOG[pack_name]["files"].items():
+            assert "sha256" in meta, f"Missing sha256 pin for {rel}"

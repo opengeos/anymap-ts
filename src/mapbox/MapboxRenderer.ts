@@ -4388,7 +4388,12 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   ): void {
     if (!this.map) return;
     const [minX, minY, maxX, maxY] = geom.bbox;
+    const hasExplicitTargets = Boolean(targetLayers && targetLayers.length > 0);
     const activeLayers = (targetLayers || []).filter((id) => Boolean(this.map?.getLayer(id)));
+    if (hasExplicitTargets && activeLayers.length === 0) {
+      this.setSelectedFeatures([]);
+      return;
+    }
     const features = this.map.queryRenderedFeatures(
       [
         [minX, minY],
@@ -4397,12 +4402,28 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       activeLayers.length > 0 ? { layers: activeLayers } : undefined,
     );
 
+    const collectCoords = (node: unknown, out: Array<[number, number]>): void => {
+      if (!Array.isArray(node) || node.length === 0) return;
+      if (typeof node[0] === 'number' && typeof node[1] === 'number') {
+        out.push([node[0], node[1]]);
+      } else {
+        for (const child of node) collectCoords(child, out);
+      }
+    };
+
     const matched: Array<Record<string, unknown>> = [];
     for (const feat of features) {
       if (geom.mode === 'lasso' && geom.polygon.length >= 3 && feat.geometry) {
-        if (feat.geometry.type === 'Point') {
-          const pt = this.map.project(feat.geometry.coordinates as [number, number]);
-          if (!pointInPolygon(pt.x, pt.y, geom.polygon)) continue;
+        const coords: Array<[number, number]> = [];
+        if ('coordinates' in feat.geometry) {
+          collectCoords(feat.geometry.coordinates, coords);
+        }
+        if (coords.length > 0) {
+          const anyInside = coords.some((c) => {
+            const pt = this.map!.project(c);
+            return pointInPolygon(pt.x, pt.y, geom.polygon);
+          });
+          if (!anyInside) continue;
         }
       }
       matched.push({

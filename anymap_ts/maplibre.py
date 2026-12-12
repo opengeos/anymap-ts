@@ -441,7 +441,7 @@ class MapLibreMap(
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
-        auto_vector_tile: bool = True,
+        auto_vector_tile: bool = False,
         vector_tile_threshold_mb: float = 50.0,
         **kwargs,
     ) -> None:
@@ -458,10 +458,10 @@ class MapLibreMap(
             paint: MapLibre paint properties
             name: Layer name
             fit_bounds: Whether to fit map to data bounds
-            auto_vector_tile: Automatically switch oversized local datasets to
-                local vector tiling (default True).
+            auto_vector_tile: Opt-in automatic routing of oversized local datasets to
+                local vector tiling (default False).
             vector_tile_threshold_mb: File/memory threshold in MiB triggering
-                automatic local vector tiling (default 50.0).
+                automatic local vector tiling when ``auto_vector_tile=True`` (default 50.0).
             **kwargs: Additional layer options
         """
         from .vector_tiles import should_auto_vector_tile

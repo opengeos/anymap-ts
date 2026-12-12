@@ -190,28 +190,38 @@ def compute_viewshed(
     if east <= west or north <= south:
         raise ValueError(f"Invalid bounds: {bounds}")
 
+    obs_lng = float(observer_lng)
+    obs_lat = float(observer_lat)
+    if not (west <= obs_lng <= east and south <= obs_lat <= north):
+        raise ValueError(
+            f"Observer ({obs_lng}, {obs_lat}) lies outside DEM bounds {bounds}"
+        )
+
     rows, cols = dem.shape
     dx_deg = (east - west) / cols
     dy_deg = (north - south) / rows
     mid_lat = 0.5 * (south + north)
     m_per_deg_lat = 111_320.0
     m_per_deg_lng = 111_320.0 * max(0.01, math.cos(math.radians(mid_lat)))
-    cell_x_m = dx_deg * m_per_deg_lng
-    cell_y_m = dy_deg * m_per_deg_lat
 
-    obs_col = int(
-        max(0, min(cols - 1, math.floor((float(observer_lng) - west) / dx_deg)))
-    )
-    obs_row = int(
-        max(0, min(rows - 1, math.floor((north - float(observer_lat)) / dy_deg)))
-    )
+    obs_col = int(max(0, min(cols - 1, math.floor((obs_lng - west) / dx_deg))))
+    obs_row = int(max(0, min(rows - 1, math.floor((north - obs_lat) / dy_deg))))
     obs_ground = dem[obs_row, obs_col]
     if not math.isfinite(obs_ground):
-        obs_ground = 0.0
+        raise ValueError(
+            f"Observer cell ({obs_row}, {obs_col}) has non-finite DEM elevation: {obs_ground}"
+        )
     obs_z = float(obs_ground) + float(observer_height)
 
     # Effective Earth radius with standard atmospheric refraction (k ≈ 0.13)
     eff_earth_r = 6_371_008.8 / (1.0 - 0.13)
+
+    # Precompute cell-center geographic coordinates and exact distances from observer
+    col_lngs = west + (np.arange(cols, dtype=np.float64) + 0.5) * dx_deg
+    row_lats = north - (np.arange(rows, dtype=np.float64) + 0.5) * dy_deg
+    dx_m_grid = (col_lngs[None, :] - obs_lng) * m_per_deg_lng
+    dy_m_grid = (row_lats[:, None] - obs_lat) * m_per_deg_lat
+    dist_grid = np.hypot(dx_m_grid, dy_m_grid)
 
     visible = np.zeros((rows, cols), dtype=bool)
     visible[obs_row, obs_col] = True
@@ -223,9 +233,7 @@ def compute_viewshed(
             target_ground = dem[r, c]
             if not math.isfinite(target_ground):
                 continue
-            dr = r - obs_row
-            dc = c - obs_col
-            dist_m = math.hypot(dc * cell_x_m, dr * cell_y_m)
+            dist_m = float(dist_grid[r, c])
             if max_distance_m is not None and dist_m > float(max_distance_m):
                 continue
             if dist_m <= 1e-6:
@@ -238,28 +246,28 @@ def compute_viewshed(
             target_z = float(target_ground) + float(target_height) - curv_target
             target_slope = (target_z - obs_z) / dist_m
 
+            dr = r - obs_row
+            dc = c - obs_col
             steps = max(abs(dr), abs(dc))
-            occluded = False
-            for s in range(1, steps):
-                frac = s / steps
-                sr = int(round(obs_row + dr * frac))
-                sc = int(round(obs_col + dc * frac))
-                sample_ground = dem[sr, sc]
-                if not math.isfinite(sample_ground):
-                    continue
-                sample_dist = dist_m * frac
-                curv_sample = (
-                    (sample_dist * sample_dist) / (2.0 * eff_earth_r)
-                    if earth_curvature
-                    else 0.0
-                )
-                sample_slope = (
-                    float(sample_ground) - curv_sample - obs_z
-                ) / sample_dist
-                if sample_slope > target_slope:
-                    occluded = True
-                    break
-            if not occluded:
+            if steps <= 1:
+                visible[r, c] = True
+                continue
+            fracs = np.arange(1, steps, dtype=np.float64) / steps
+            sr = np.rint(obs_row + dr * fracs).astype(np.intp)
+            sc = np.rint(obs_col + dc * fracs).astype(np.intp)
+            samples = dem[sr, sc]
+            finite = np.isfinite(samples)
+            if not np.any(finite):
+                visible[r, c] = True
+                continue
+            sample_dists = dist_m * fracs[finite]
+            curv_samples = (
+                (sample_dists * sample_dists) / (2.0 * eff_earth_r)
+                if earth_curvature
+                else 0.0
+            )
+            sample_slopes = (samples[finite] - curv_samples - obs_z) / sample_dists
+            if not bool(np.any(sample_slopes > target_slope)):
                 visible[r, c] = True
 
     features: list[dict[str, Any]] = []

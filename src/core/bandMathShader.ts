@@ -1,6 +1,6 @@
 /**
  * On-the-fly GPU WebGL band-math expression compiler and evaluator for
- * multi-band raster / COG / Zarr overlays (NDVI, NDWI, EVI, SAVI, NBR,
+ * multi-band raster / COG / Zarr overlays (NDVI, NDWI, NDBI, EVI, SAVI, NBR,
  * custom arithmetic ratios, dynamic hillshade, and slope).
  *
  * Uses a WebGL fragment shader when the runtime supports WebGL float textures
@@ -11,6 +11,7 @@
 export type BandMathPreset =
   | 'ndvi'
   | 'ndwi'
+  | 'ndbi'
   | 'evi'
   | 'savi'
   | 'nbr'
@@ -93,15 +94,62 @@ const COLORMAPS: Record<string, Array<[number, number, number]>> = {
   ],
 };
 
+/**
+ * Signed GLSL preset expressions matching the exact CPU formulas.
+ * Division-by-zero pixels are masked out via the precomputed validity mask in alpha.
+ */
 export const BAND_MATH_PRESET_GLSL: Record<BandMathPreset, string> = {
-  ndvi: '(b0 - b1) / max(abs(b0 + b1), 1e-6) * sign(b0 + b1 == 0.0 ? 1.0 : (b0 + b1))',
-  ndwi: '(b1 - b0) / max(abs(b1 + b0), 1e-6) * sign(b1 + b0 == 0.0 ? 1.0 : (b1 + b0))',
-  evi: '2.5 * (b0 - b1) / max(abs(b0 + 6.0 * b1 - 7.5 * b2 + 1.0), 1e-6)',
-  savi: '1.5 * (b0 - b1) / max(abs(b0 + b1 + 0.5), 1e-6)',
-  nbr: '(b0 - b1) / max(abs(b0 + b1), 1e-6)',
+  ndvi: '(b0 - b1) / (b0 + b1)',
+  ndwi: '(b1 - b0) / (b1 + b0)',
+  ndbi: '(b1 - b0) / (b1 + b0)',
+  evi: '2.5 * (b0 - b1) / (b0 + 6.0 * b1 - 7.5 * b2 + 1.0)',
+  savi: '1.5 * (b0 - b1) / (b0 + b1 + 0.5)',
+  nbr: '(b0 - b1) / (b0 + b1)',
   hillshade: 'b0',
   slope: 'b0',
 };
+
+const TOKEN_RE =
+  /\s*(?:((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|([a-zA-Z_][a-zA-Z0-9_]*)|([+\-*/()]))/y;
+
+/**
+ * Tokenize a validated band-math expression once, rejecting unrecognized
+ * characters or unknown identifiers and normalizing aliases to b0/b1/b2.
+ */
+export function tokenizeBandMathExpression(expression: string): string[] {
+  const raw = (expression || '').trim();
+  if (!raw || !SAFE_EXPR_RE.test(raw)) {
+    throw new Error(`Unsupported or unsafe band-math expression: ${expression}`);
+  }
+  const tokens: string[] = [];
+  TOKEN_RE.lastIndex = 0;
+  while (TOKEN_RE.lastIndex < raw.length) {
+    const start = TOKEN_RE.lastIndex;
+    const match = TOKEN_RE.exec(raw);
+    if (!match) {
+      throw new Error(
+        `Invalid token in band-math expression at position ${start}: ${raw.slice(start)}`,
+      );
+    }
+    if (match[1] !== undefined) {
+      tokens.push(match[1]);
+    } else if (match[2] !== undefined) {
+      const lower = match[2].toLowerCase();
+      if (!(lower in BAND_ALIASES)) {
+        throw new Error(`Unknown band identifier in expression: ${match[2]}`);
+      }
+      tokens.push(BAND_ALIASES[lower]);
+    } else if (match[3] !== undefined) {
+      tokens.push(match[3]);
+    }
+  }
+  if (tokens.length === 0) {
+    throw new Error(`Empty band-math expression: ${expression}`);
+  }
+  // Verify balanced syntax on a dry run
+  evaluateTokens(tokens, 1, 1, 1);
+  return tokens;
+}
 
 /**
  * Validate and translate a band-math expression or preset name into safe GLSL.
@@ -113,19 +161,11 @@ export function buildBandMathGlsl(
   if (preset && preset in BAND_MATH_PRESET_GLSL) {
     return BAND_MATH_PRESET_GLSL[preset];
   }
-  const raw = (expression || '').trim();
-  if (!raw || !SAFE_EXPR_RE.test(raw)) {
-    throw new Error(`Unsupported or unsafe band-math expression: ${expression}`);
-  }
-  // Replace known band identifiers; reject unknown identifiers
-  const translated = raw.replace(/\b[a-zA-Z_][a-zA-Z0-9_]*\b/g, (tok) => {
-    const lower = tok.toLowerCase();
-    if (lower in BAND_ALIASES) {
-      return BAND_ALIASES[lower];
-    }
-    throw new Error(`Unknown band identifier in expression: ${tok}`);
-  });
-  return translated;
+  const tokens = tokenizeBandMathExpression(expression || '');
+  // Ensure GLSL float literals (add .0 to pure integer tokens)
+  return tokens
+    .map((tok) => (/^\d+$/.test(tok) ? `${tok}.0` : tok))
+    .join(' ');
 }
 
 /**
@@ -187,14 +227,12 @@ function sampleColorRamp(
   ];
 }
 
-function evalSimpleExpression(
-  expr: string,
+function evaluateTokens(
+  tokens: readonly string[],
   b0: number,
   b1: number,
   b2: number,
 ): number {
-  // Deterministic recursive-descent parser for +, -, *, /, parentheses, numbers, b0/b1/b2
-  const tokens = expr.match(/[0-9]+(?:\.[0-9]+)?|\b(?:b0|b1|b2)\b|[+\-*/()]/g) || [];
   let pos = 0;
 
   const parseExpr = (): number => {
@@ -230,27 +268,41 @@ function evalSimpleExpression(
   };
 
   const parsePrimary = (): number => {
+    if (pos >= tokens.length) {
+      throw new Error('Unexpected end of band-math expression');
+    }
     const tok = tokens[pos++];
     if (tok === '(') {
       const val = parseExpr();
-      if (tokens[pos] === ')') pos++;
+      if (tokens[pos] !== ')') {
+        throw new Error('Unmatched opening parenthesis in band-math expression');
+      }
+      pos++;
       return val;
     }
     if (tok === 'b0') return b0;
     if (tok === 'b1') return b1;
     if (tok === 'b2') return b2;
-    return Number(tok);
+    const num = Number(tok);
+    if (!Number.isFinite(num)) {
+      throw new Error(`Invalid numeric token in band-math expression: ${tok}`);
+    }
+    return num;
   };
 
-  return parseExpr();
+  const result = parseExpr();
+  if (pos !== tokens.length) {
+    throw new Error(`Unexpected trailing token in band-math expression: ${tokens[pos]}`);
+  }
+  return result;
 }
 
 /**
- * Evaluate band math (NDVI, NDWI, EVI, SAVI, NBR, hillshade, slope, or custom
- * expression) and return RGBA pixels ready for canvas / ImageSource display.
+ * Evaluate band math (NDVI, NDWI, NDBI, EVI, SAVI, NBR, hillshade, slope, or
+ * custom expression) and return RGBA pixels ready for canvas / ImageSource display.
  *
- * Uses a WebGL fragment shader when `OES_texture_float` is available, with an
- * identical deterministic CPU fallback for headless/non-WebGL environments.
+ * Uses a WebGL fragment shader when `OES_texture_float` is available and passes
+ * WebGL error checks, with an identical deterministic CPU fallback otherwise.
  */
 export function evaluateBandMathRgba(
   input: BandMathGpuInput,
@@ -262,10 +314,13 @@ export function evaluateBandMathRgba(
   const nodata = options.nodata;
   const colormap = options.colormap || (preset === 'hillshade' ? 'grayscale' : 'rdylgn');
 
-  // Validate expression/preset upfront (also verifies GLSL safety)
-  const glslExpr = buildBandMathGlsl(preset, options.expression);
+  // Validate expression/preset upfront and pre-tokenize custom expression once
+  buildBandMathGlsl(preset, options.expression);
+  const customTokens =
+    !preset || !(preset in BAND_MATH_PRESET_GLSL)
+      ? tokenizeBandMathExpression(options.expression || '')
+      : null;
 
-  // Compute scalar values (hillshade/slope use 3x3 neighborhood; spectral presets are per-pixel)
   const values = new Float32Array(count);
   const validMask = new Uint8Array(count);
 
@@ -275,11 +330,14 @@ export function evaluateBandMathRgba(
     const altRad = ((options.altitude ?? 45) * Math.PI) / 180;
     const zenithRad = Math.PI / 2 - altRad;
 
+    const isInvalidDem = (val: number): boolean =>
+      !Number.isFinite(val) || (nodata !== undefined && val === nodata);
+
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const idx = y * width + x;
         const center = b0[idx];
-        if (!Number.isFinite(center) || (nodata !== undefined && center === nodata)) {
+        if (isInvalidDem(center)) {
           values[idx] = NaN;
           continue;
         }
@@ -287,19 +345,38 @@ export function evaluateBandMathRgba(
         const xp = Math.min(width - 1, x + 1);
         const ym = Math.max(0, y - 1);
         const yp = Math.min(height - 1, y + 1);
-        const dzdx = (b0[y * width + xp] - b0[y * width + xm]) / (2 * cell);
-        const dzdy = (b0[yp * width + x] - b0[ym * width + x]) / (2 * cell);
+        const left = b0[y * width + xm];
+        const right = b0[y * width + xp];
+        const up = b0[ym * width + x];
+        const down = b0[yp * width + x];
+        if (
+          isInvalidDem(left) ||
+          isInvalidDem(right) ||
+          isInvalidDem(up) ||
+          isInvalidDem(down)
+        ) {
+          values[idx] = NaN;
+          continue;
+        }
+        const dzdx = (right - left) / (2 * cell);
+        const dzdy = (down - up) / (2 * cell);
         const slopeRad = Math.atan(Math.hypot(dzdx, dzdy));
+        let out: number;
         if (preset === 'slope') {
-          values[idx] = (slopeRad * 180) / Math.PI;
+          out = (slopeRad * 180) / Math.PI;
         } else {
           const aspectRad = Math.atan2(dzdy, -dzdx);
           const hs =
             Math.cos(zenithRad) * Math.cos(slopeRad) +
             Math.sin(zenithRad) * Math.sin(slopeRad) * Math.cos(azRad - aspectRad);
-          values[idx] = Math.max(0, Math.min(255, Math.round(hs * 255)));
+          out = Math.max(0, Math.min(255, Math.round(hs * 255)));
         }
-        validMask[idx] = 1;
+        if (Number.isFinite(out)) {
+          values[idx] = out;
+          validMask[idx] = 1;
+        } else {
+          values[idx] = NaN;
+        }
       }
     }
   } else {
@@ -311,7 +388,8 @@ export function evaluateBandMathRgba(
         !Number.isFinite(v0) ||
         !Number.isFinite(v1) ||
         !Number.isFinite(v2) ||
-        (nodata !== undefined && (v0 === nodata || (b1 && v1 === nodata)))
+        (nodata !== undefined &&
+          (v0 === nodata || (b1 && v1 === nodata) || (b2 && v2 === nodata)))
       ) {
         values[i] = NaN;
         continue;
@@ -320,7 +398,7 @@ export function evaluateBandMathRgba(
       if (preset === 'ndvi') {
         const d = v0 + v1;
         out = Math.abs(d) < 1e-12 ? NaN : (v0 - v1) / d;
-      } else if (preset === 'ndwi') {
+      } else if (preset === 'ndwi' || preset === 'ndbi') {
         const d = v1 + v0;
         out = Math.abs(d) < 1e-12 ? NaN : (v1 - v0) / d;
       } else if (preset === 'evi') {
@@ -333,7 +411,7 @@ export function evaluateBandMathRgba(
         const d = v0 + v1;
         out = Math.abs(d) < 1e-12 ? NaN : (v0 - v1) / d;
       } else {
-        out = evalSimpleExpression(glslExpr, v0, v1, v2);
+        out = evaluateTokens(customTokens!, v0, v1, v2);
       }
       if (Number.isFinite(out)) {
         values[i] = out;
@@ -344,20 +422,22 @@ export function evaluateBandMathRgba(
     }
   }
 
-  let vmin = options.vmin ?? Infinity;
-  let vmax = options.vmax ?? -Infinity;
-  if (!Number.isFinite(vmin) || !Number.isFinite(vmax)) {
+  // Compute missing vmin/vmax independently without overwriting explicit caller bounds
+  const hasExplicitMin = options.vmin !== undefined && Number.isFinite(options.vmin);
+  const hasExplicitMax = options.vmax !== undefined && Number.isFinite(options.vmax);
+  let dataMin = Infinity;
+  let dataMax = -Infinity;
+  if (!hasExplicitMin || !hasExplicitMax) {
     for (let i = 0; i < count; i++) {
       if (!validMask[i]) continue;
-      if (values[i] < vmin) vmin = values[i];
-      if (values[i] > vmax) vmax = values[i];
+      if (values[i] < dataMin) dataMin = values[i];
+      if (values[i] > dataMax) dataMax = values[i];
     }
-    if (!Number.isFinite(vmin) || !Number.isFinite(vmax)) {
-      vmin = 0;
-      vmax = 1;
-    } else if (vmax === vmin) {
-      vmax = vmin + 1;
-    }
+  }
+  const vmin = hasExplicitMin ? Number(options.vmin) : Number.isFinite(dataMin) ? dataMin : 0;
+  let vmax = hasExplicitMax ? Number(options.vmax) : Number.isFinite(dataMax) ? dataMax : 1;
+  if (vmax <= vmin) {
+    vmax = vmin + 1;
   }
 
   // Attempt GPU WebGL shader render for spectral presets when available in browser
@@ -366,7 +446,7 @@ export function evaluateBandMathRgba(
     preset !== 'hillshade' &&
     preset !== 'slope'
   ) {
-    const gpuRgba = tryRenderWebGL(input, { ...options, vmin, vmax, colormap });
+    const gpuRgba = tryRenderWebGL(input, validMask, { ...options, vmin, vmax, colormap });
     if (gpuRgba) {
       return { rgba: gpuRgba, vmin, vmax, usedWebGL: true };
     }
@@ -390,16 +470,29 @@ export function evaluateBandMathRgba(
 
 function tryRenderWebGL(
   input: BandMathGpuInput,
+  validMask: Uint8Array,
   options: BandMathGpuOptions & { vmin: number; vmax: number },
 ): Uint8ClampedArray | null {
+  let gl: WebGLRenderingContext | null = null;
+  let tex: WebGLTexture | null = null;
+  let buf: WebGLBuffer | null = null;
+  let prog: WebGLProgram | null = null;
+  let vs: WebGLShader | null = null;
+  let fs: WebGLShader | null = null;
+
   try {
     const canvas = document.createElement('canvas');
     canvas.width = input.width;
     canvas.height = input.height;
-    const gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
+    gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
     if (!gl || !gl.getExtension('OES_texture_float')) {
       return null;
     }
+    const maxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0);
+    if (maxTex > 0 && (input.width > maxTex || input.height > maxTex)) {
+      return null;
+    }
+
     const vsSrc = `
       attribute vec2 a_pos;
       varying vec2 v_uv;
@@ -410,6 +503,7 @@ function tryRenderWebGL(
     `;
     const fsSrc = buildBandMathFragmentShader(options);
     const compile = (type: number, src: string): WebGLShader | null => {
+      if (!gl) return null;
       const sh = gl.createShader(type);
       if (!sh) return null;
       gl.shaderSource(sh, src);
@@ -420,10 +514,10 @@ function tryRenderWebGL(
       }
       return sh;
     };
-    const vs = compile(gl.VERTEX_SHADER, vsSrc);
-    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    vs = compile(gl.VERTEX_SHADER, vsSrc);
+    fs = compile(gl.FRAGMENT_SHADER, fsSrc);
     if (!vs || !fs) return null;
-    const prog = gl.createProgram();
+    prog = gl.createProgram();
     if (!prog) return null;
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
@@ -433,22 +527,14 @@ function tryRenderWebGL(
     const count = input.width * input.height;
     const packed = new Float32Array(count * 4);
     for (let i = 0; i < count; i++) {
-      const v0 = input.b0[i];
-      const v1 = input.b1 ? input.b1[i] : 0;
-      const v2 = input.b2 ? input.b2[i] : 0;
-      const valid =
-        Number.isFinite(v0) &&
-        Number.isFinite(v1) &&
-        Number.isFinite(v2) &&
-        (options.nodata === undefined ||
-          (v0 !== options.nodata && (!input.b1 || v1 !== options.nodata)));
-      packed[i * 4] = valid ? v0 : 0;
-      packed[i * 4 + 1] = valid ? v1 : 0;
-      packed[i * 4 + 2] = valid ? v2 : 0;
+      const valid = validMask[i] === 1;
+      packed[i * 4] = valid ? input.b0[i] : 0;
+      packed[i * 4 + 1] = valid && input.b1 ? input.b1[i] : 0;
+      packed[i * 4 + 2] = valid && input.b2 ? input.b2[i] : 0;
       packed[i * 4 + 3] = valid ? 1 : 0;
     }
 
-    const tex = gl.createTexture();
+    tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -466,7 +552,7 @@ function tryRenderWebGL(
       packed,
     );
 
-    const buf = gl.createBuffer();
+    buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(
       gl.ARRAY_BUFFER,
@@ -483,15 +569,24 @@ function tryRenderWebGL(
     gl.uniform1f(gl.getUniformLocation(prog, 'u_vmax'), options.vmax);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
+    if (gl.getError() !== gl.NO_ERROR) {
+      return null;
+    }
     const out = new Uint8Array(count * 4);
     gl.readPixels(0, 0, input.width, input.height, gl.RGBA, gl.UNSIGNED_BYTE, out);
-    gl.deleteTexture(tex);
-    gl.deleteBuffer(buf);
-    gl.deleteProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
+    if (gl.getError() !== gl.NO_ERROR) {
+      return null;
+    }
     return new Uint8ClampedArray(out.buffer);
   } catch {
     return null;
+  } finally {
+    if (gl) {
+      if (tex) gl.deleteTexture(tex);
+      if (buf) gl.deleteBuffer(buf);
+      if (prog) gl.deleteProgram(prog);
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+    }
   }
 }

@@ -1873,20 +1873,30 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       height,
       layerIds: targetLayers && targetLayers.length > 0 ? targetLayers : undefined,
     });
+    const viewports =
+      typeof this.map.getViewports === 'function' ? this.map.getViewports() : [];
+    const primaryViewport = viewports[0];
     const matched: Array<Record<string, unknown>> = [];
     for (const info of picks) {
       if (geom.mode === 'lasso' && geom.polygon.length >= 3) {
-        if (!pointInPolygon(info.x, info.y, geom.polygon)) continue;
+        if (info.coordinate && primaryViewport && typeof primaryViewport.project === 'function') {
+          const projected = primaryViewport.project(info.coordinate);
+          if (!pointInPolygon(projected[0], projected[1], geom.polygon)) continue;
+        } else if (!pointInPolygon(info.x, info.y, geom.polygon)) {
+          continue;
+        }
       }
-      if (info.object) {
+      if (info.object || (typeof info.index === 'number' && info.index >= 0)) {
         matched.push({
           layer: info.layer?.id,
           index: info.index,
           coordinate: info.coordinate,
           properties:
-            typeof info.object === 'object' && info.object !== null
+            info.object && typeof info.object === 'object'
               ? { ...(info.object as Record<string, unknown>) }
-              : { value: info.object },
+              : info.object !== undefined
+                ? { value: info.object }
+                : {},
         });
       }
     }

@@ -211,12 +211,11 @@ def _render_geojson_to_svg(
         stroke_color = html_lib.escape(
             str(paint.get("line-color") or paint.get("fill-outline-color") or "#1e293b")
         )
-        opacity = float(
-            paint.get("fill-opacity")
-            or paint.get("circle-opacity")
-            or paint.get("line-opacity")
-            or 0.75
-        )
+        opacity = 0.75
+        for key in ("fill-opacity", "circle-opacity", "line-opacity"):
+            if paint.get(key) is not None:
+                opacity = float(paint[key])
+                break
         for feat in fc.get("features") or []:
             geom = feat.get("geometry") or {}
             gtype = geom.get("type")
@@ -635,6 +634,7 @@ class PrintLayout:
         out = Path(filepath).resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
+        playwright_err: Exception | None = None
         if not vector_only:
             try:
                 from playwright.sync_api import sync_playwright
@@ -648,24 +648,26 @@ class PrintLayout:
                 try:
                     with sync_playwright() as p:
                         browser = p.chromium.launch()
-                        page = browser.new_page(
-                            viewport={"width": self.width, "height": self.height}
-                        )
-                        page.goto(tmp_path.as_uri(), wait_until="load")
-                        if wait_ms > 0:
-                            page.wait_for_timeout(wait_ms)
-                        page.pdf(
-                            path=str(out),
-                            width=f"{self.width}px",
-                            height=f"{self.height}px",
-                            print_background=True,
-                        )
-                        browser.close()
+                        try:
+                            page = browser.new_page(
+                                viewport={"width": self.width, "height": self.height}
+                            )
+                            page.goto(tmp_path.as_uri(), wait_until="load")
+                            if wait_ms > 0:
+                                page.wait_for_timeout(wait_ms)
+                            page.pdf(
+                                path=str(out),
+                                width=f"{self.width}px",
+                                height=f"{self.height}px",
+                                print_background=True,
+                            )
+                        finally:
+                            browser.close()
                 finally:
                     tmp_path.unlink(missing_ok=True)
                 return out
-            except ImportError:
-                pass
+            except Exception as exc:
+                playwright_err = exc
 
         try:
             import weasyprint  # type: ignore[import-untyped]
@@ -678,10 +680,12 @@ class PrintLayout:
             weasyprint.HTML(string=html_wrap).write_pdf(str(out))
             return out
         except ImportError as exc:
+            detail = f" (Playwright error: {playwright_err})" if playwright_err else ""
             raise ImportError(
                 "PDF export requires either 'playwright' (pip install playwright && "
                 "playwright install chromium) or 'weasyprint' (pip install weasyprint)."
-            ) from exc
+                + detail
+            ) from (playwright_err or exc)
 
 
 __all__ = [
