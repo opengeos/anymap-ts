@@ -1,6 +1,12 @@
 """anymap-ts: Interactive maps with anywidget and TypeScript."""
 
 from anymap_ts._version import __version__
+from anymap_ts.ai_control import (
+    ACTION_SCHEMAS,
+    apply_action,
+    describe_state,
+    validate_action,
+)
 from anymap_ts.base import MapWidget
 from anymap_ts.cdn import (
     DEFAULT_CDN_BASE_URL,
@@ -18,14 +24,17 @@ from anymap_ts.leaflet import LeafletMap
 from anymap_ts.linked import GridMap, MapLink, link_maps
 from anymap_ts.mapbox import MapboxMap
 from anymap_ts.maplibre import MapLibreMap
+from anymap_ts.mcp_server import MapMcpServer
 from anymap_ts.openlayers import OpenLayersMap
 from anymap_ts.potree import PotreeViewer
+from anymap_ts.print_composer import PrintLayout, compute_scale_bar
 from anymap_ts.protocols import (
     BACKEND_CAPABILITIES,
     MapProtocol,
     get_backend_capabilities,
     recommend_backend,
 )
+from anymap_ts.storymap import StoryChapter, StoryMap
 
 # Default Map class is MapLibreMap
 Map = MapLibreMap
@@ -39,6 +48,15 @@ __all__ = [
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "ACTION_SCHEMAS",
+    "MapMcpServer",
+    "PrintLayout",
+    "StoryChapter",
+    "StoryMap",
+    "apply_action",
+    "compute_scale_bar",
+    "describe_state",
+    "validate_action",
     "link_maps",
     "set_cdn",
     "is_cdn_enabled",
