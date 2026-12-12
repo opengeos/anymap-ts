@@ -210,6 +210,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private oceanColor = '#dbeafe';
   private sphereStroke = '#94a3b8';
   private fitFeatureCollection: FeatureCollection | null = null;
+  private fitLayerId: string | null = null;
   private isDragging = false;
   private hasCapturedPointer = false;
   private dragPointerId: number | null = null;
@@ -456,7 +457,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   public redraw(syncSvg = true): void {
     if (!this.map || !this.mapContainer || this.isDestroyed) return;
-    if (this.isInitializing && !syncSvg) return;
+    if (this.isInitializing) return;
     const rect = this.mapContainer.getBoundingClientRect();
     const width = Math.max(320, Math.round(rect.width || 800));
     const height = Math.max(240, Math.round(rect.height || 500));
@@ -820,7 +821,10 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
           features: [obj as unknown as Feature],
         });
       }
-      if (typeof obj.type === 'string' && 'coordinates' in obj) {
+      if (
+        typeof obj.type === 'string' &&
+        ('coordinates' in obj || (obj.type === 'GeometryCollection' && Array.isArray(obj.geometries)))
+      ) {
         return rewindFeatureCollectionForD3({
           type: 'FeatureCollection',
           features: [{ type: 'Feature', properties: {}, geometry: obj as unknown as Feature['geometry'] }],
@@ -847,6 +851,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     });
     if (kwargs.fitBounds) {
       this.fitFeatureCollection = fc;
+      this.fitLayerId = id;
       this.zoomScale = 1.0;
       this.panOffset = [0, 0];
     }
@@ -906,12 +911,15 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     });
     if (kwargs.fitBounds) {
       this.fitFeatureCollection = fc;
+      this.fitLayerId = id;
     }
     if (kwargs.legend !== false) {
+      const span = Math.abs(maxVal - minVal);
+      const decimals = span === 0 ? 1 : span < 0.1 ? 3 : span < 1 ? 2 : 1;
       const items = colors.map((c, i) => {
         const lo = minVal + ((maxVal - minVal) * i) / colors.length;
         const hi = minVal + ((maxVal - minVal) * (i + 1)) / colors.length;
-        return { label: `${lo.toFixed(1)} - ${hi.toFixed(1)}`, color: c };
+        return { label: `${lo.toFixed(decimals)} - ${hi.toFixed(decimals)}`, color: c };
       });
       this.handleAddLegend([], {
         id: `choropleth-${id}`,
@@ -1005,6 +1013,10 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     this.layers.delete(id);
+    if (this.fitLayerId === id) {
+      this.fitFeatureCollection = null;
+      this.fitLayerId = null;
+    }
     this.handleRemoveLegend([], { id: `choropleth-${id}` });
     this.refreshLayerControl();
     this.redraw();

@@ -60,6 +60,20 @@ def _validate_projection(projection: str) -> str:
     return canonical
 
 
+def _normalize_rotate(
+    rotate: tuple[float, float, float] | list[float],
+) -> list[float]:
+    if len(rotate) < 2:
+        raise ValueError(
+            f"rotate must have 2 or 3 numeric values (lon, lat[, roll]); got {rotate!r}"
+        )
+    return [
+        float(rotate[0]),
+        float(rotate[1]),
+        float(rotate[2]) if len(rotate) >= 3 else 0.0,
+    ]
+
+
 class D3GeoMap(MapWidget):
     """Pure-SVG multi-projection cartographic widget powered by ``d3-geo``.
 
@@ -107,11 +121,7 @@ class D3GeoMap(MapWidget):
     ) -> None:
         canonical_proj = _validate_projection(projection)
         rot = (
-            [
-                float(rotate[0]),
-                float(rotate[1]),
-                float(rotate[2]) if len(rotate) >= 3 else 0.0,
-            ]
+            _normalize_rotate(rotate)
             if rotate is not None
             else [-float(center[0]), -float(center[1]), 0.0]
         )
@@ -145,13 +155,12 @@ class D3GeoMap(MapWidget):
         self.style = canonical
         kwargs: dict[str, Any] = {}
         if rotate is not None:
-            rot = [
-                float(rotate[0]),
-                float(rotate[1]),
-                float(rotate[2]) if len(rotate) >= 3 else 0.0,
-            ]
+            rot = _normalize_rotate(rotate)
             self.rotate = rot
             kwargs["rotate"] = rot
+        else:
+            c = self.center
+            self.rotate = [-float(c[0]), -float(c[1]), 0.0]
         self.call_js_method("setProjection", canonical, **kwargs)
 
     def set_rotate(self, lon: float, lat: float = 0.0, roll: float = 0.0) -> None:
