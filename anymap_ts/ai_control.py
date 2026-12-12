@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 from typing import Any
+
+from .utils import get_choropleth_colors
 
 ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
     "fly_to": {
@@ -132,7 +135,7 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
         "description": "Add a point density heatmap layer.",
         "required": ["data"],
         "properties": {
-            "data": {"type": "array"},
+            "data": {"type": ["array", "object"]},
             "name": {"type": "string"},
             "radius": {"type": "number", "minimum": 1},
         },
@@ -228,7 +231,32 @@ def validate_action(action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     for key, val in params.items():
         prop = schema["properties"][key]
         ptype = prop.get("type")
-        if ptype == "number":
+        if isinstance(ptype, list):
+            matched = False
+            for alt in ptype:
+                if alt == "array" and isinstance(val, (list, tuple)):
+                    matched = True
+                    break
+                if alt == "object" and isinstance(val, dict):
+                    matched = True
+                    break
+                if alt == "string" and isinstance(val, str):
+                    matched = True
+                    break
+                if (
+                    alt == "number"
+                    and not isinstance(val, bool)
+                    and isinstance(val, (int, float))
+                    and math.isfinite(val)
+                ):
+                    matched = True
+                    break
+                if alt == "boolean" and isinstance(val, bool):
+                    matched = True
+                    break
+            if not matched:
+                raise ValueError(f"Parameter {key!r} must match one of types {ptype}")
+        elif ptype == "number":
             if isinstance(val, bool) or not isinstance(val, (int, float)):
                 raise ValueError(f"Parameter {key!r} must be a number")
             if not math.isfinite(val):
@@ -307,11 +335,27 @@ def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
             **{k: v for k, v in params.items() if k != "url"},
         )
     elif action_type == "add_layer_control":
-        widget.add_layer_control(position=params.get("position", "top-right"))
+        lc_sig = inspect.signature(widget.add_layer_control)
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in lc_sig.parameters.values()
+        )
+        if "position" in params and ("position" in lc_sig.parameters or has_var_kw):
+            widget.add_layer_control(position=params["position"])
+        else:
+            widget.add_layer_control()
     elif action_type == "add_choropleth":
         extra = {k: v for k, v in params.items() if k not in ("data", "column")}
-        # EChartsMap uses value_column while MapLibre/D3Geo/GlobeGL use column
-        if type(widget).__name__ == "EChartsMap":
+        ch_sig = inspect.signature(widget.add_choropleth)
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in ch_sig.parameters.values()
+        )
+        if "cmap" in extra and "cmap" not in ch_sig.parameters and not has_var_kw:
+            cmap_val = str(extra.pop("cmap"))
+            if "colors" in ch_sig.parameters and "colors" not in extra:
+                extra["colors"] = get_choropleth_colors(
+                    cmap_val, int(extra.get("n_classes", 7))
+                )
+        if "value_column" in ch_sig.parameters:
             widget.add_choropleth(
                 params["data"], value_column=params["column"], **extra
             )

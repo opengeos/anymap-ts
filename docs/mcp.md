@@ -82,7 +82,7 @@ claude mcp add anymap-ts -- anymap-ts-mcp --workspace "$(pwd)"
 | `add_layer` | High-level layer authoring (`basemap`, `tile`, `geojson`, `vector`, `choropleth`, `heatmap`, `marker`, `cog`, `pmtiles`, `arcs`, `flow_lines`, `effect_scatter`, `svg_map`, `layer_control`, `legend`) |
 | `explore_data` | One-line `explore()` wrapper for GeoJSON, coordinate dicts, or workspace vector files |
 | `export_map_html` | Export standalone HTML (inline or saved inside workspace, with secrets redacted) |
-| `export_map_image` | Render PNG/JPEG/WEBP/PDF (Playwright) or native SVG (`D3GeoMap`), with optional inline MCP image block |
+| `export_map_image` | Render PNG/JPEG/PDF (Playwright) or native SVG (`D3GeoMap`), with optional inline MCP image block |
 | `get_map_spec` | Return the sanitized declarative project spec (`to_dict`) |
 | `save_project` | Save a declarative `.anymap.json` project file inside the workspace |
 | `load_project` | Load a saved `.anymap.json` project file into the session |

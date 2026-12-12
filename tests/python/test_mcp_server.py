@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -258,6 +259,47 @@ def test_mcp_security_path_confinement_and_secret_blocking(tmp_path: Path):
             },
         )
 
+    # Local COG path outside workspace rejected in add_layer
+    with pytest.raises(ValueError, match="escapes configured workspace"):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "m",
+                "layer_kind": "cog",
+                "params": {"url": "/etc/passwd"},
+            },
+        )
+
+    # file:// URL and escaping data path rejected in apply_map_action
+    with pytest.raises(ValueError, match="file:// URLs are not allowed"):
+        server.call_tool(
+            "apply_map_action",
+            {
+                "map_id": "m",
+                "action": {"type": "add_tile_layer", "url": "file:///etc/passwd"},
+            },
+        )
+
+    with pytest.raises(ValueError, match="escapes configured workspace"):
+        server.call_tool(
+            "apply_map_action",
+            {
+                "map_id": "m",
+                "action": {"type": "add_geojson", "data": "../outside.geojson"},
+            },
+        )
+
+    # Private widget traits blocked on create_map
+    with pytest.raises(ValueError, match="Private widget attribute"):
+        server.call_tool(
+            "create_map",
+            {
+                "map_id": "bad-trait",
+                "backend": "maplibre",
+                "options": {"_esm": "alert(1)"},
+            },
+        )
+
     # Secret parameters blocked on create_map
     with pytest.raises(ValueError, match="secret parameter"):
         server.call_tool(
@@ -368,6 +410,25 @@ def test_mcp_http_transport_and_origin_guard(tmp_path: Path):
         httpd.shutdown()
         httpd.server_close()
 
+    # IPv6 loopback (::1) binds cleanly using AF_INET6 when IPv6 is enabled
+    try:
+        httpd6 = server.create_http_server(host="::1", port=0)
+    except OSError:
+        pass
+    else:
+        port6 = httpd6.server_address[1]
+        t6 = threading.Thread(target=httpd6.serve_forever, daemon=True)
+        t6.start()
+        try:
+            with urllib.request.urlopen(
+                f"http://[::1]:{port6}/health", timeout=5
+            ) as r6:
+                health6 = json.loads(r6.read().decode("utf-8"))
+                assert health6["status"] == "ok"
+        finally:
+            httpd6.shutdown()
+            httpd6.server_close()
+
 
 def test_cli_mcp_parsers():
     cli_args = build_parser().parse_args(
@@ -379,3 +440,185 @@ def test_cli_mcp_parsers():
 
     mcp_args = build_mcp_parser().parse_args(["--transport", "stdio"])
     assert mcp_args.transport == "stdio"
+
+
+def test_mcp_backend_adapters_redaction_geolibre_roundtrip_and_svg_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    server = MapMcpServer(workspace_dir=tmp_path)
+
+    # 1. OpenLayers add_layer_control does not fail with unexpected position kwarg
+    server.call_tool("create_map", {"map_id": "ol", "backend": "openlayers"})
+    res_ol = server.call_tool(
+        "apply_map_action",
+        {"map_id": "ol", "action": {"type": "add_layer_control"}},
+    )
+    assert res_ol["ok"] is True
+
+    # 2. MapLibre add_heatmap accepts GeoJSON FeatureCollection dict
+    server.call_tool("create_map", {"map_id": "ml", "backend": "maplibre"})
+    pts_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"weight": 3},
+                "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+            }
+        ],
+    }
+    res_hm = server.call_tool(
+        "apply_map_action",
+        {
+            "map_id": "ml",
+            "action": {"type": "add_heatmap", "data": pts_fc, "name": "hm"},
+        },
+    )
+    assert res_hm["ok"] is True
+
+    # 3. Leaflet add_choropleth adapts column -> value_column and cmap -> colors
+    server.call_tool("create_map", {"map_id": "lf", "backend": "leaflet"})
+    poly_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"name": "A", "score": 10},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                },
+            },
+            {
+                "type": "Feature",
+                "properties": {"name": "B", "score": 50},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[1, 0], [2, 0], [2, 1], [1, 1], [1, 0]]],
+                },
+            },
+        ],
+    }
+    res_lf_act = server.call_tool(
+        "apply_map_action",
+        {
+            "map_id": "lf",
+            "action": {
+                "type": "add_choropleth",
+                "data": poly_fc,
+                "column": "score",
+                "cmap": "viridis",
+                "name": "lf-choro-1",
+            },
+        },
+    )
+    assert res_lf_act["ok"] is True
+    res_lf_layer = server.call_tool(
+        "add_layer",
+        {
+            "map_id": "lf",
+            "layer_kind": "choropleth",
+            "params": {
+                "data": poly_fc,
+                "column": "score",
+                "cmap": "plasma",
+                "name": "lf-choro-2",
+            },
+        },
+    )
+    assert res_lf_layer["ok"] is True
+
+    # 4. Constructor file options (geolibre project/data, echarts geojson) confined
+    with pytest.raises(ValueError, match="escapes configured workspace"):
+        server.call_tool(
+            "create_map",
+            {
+                "map_id": "gl-bad",
+                "backend": "geolibre",
+                "options": {"project": "/etc/passwd"},
+            },
+        )
+
+    # 5. GeoLibre save_project / load_project preserves startup data
+    server.call_tool(
+        "create_map",
+        {
+            "map_id": "gl",
+            "backend": "geolibre",
+            "options": {"data": [pts_fc], "layout": "viewer"},
+        },
+    )
+    server.call_tool("save_project", {"map_id": "gl", "output_path": "gl.anymap.json"})
+    server.call_tool("delete_map", {"map_id": "gl"})
+    server.call_tool("load_project", {"map_id": "gl2", "input_path": "gl.anymap.json"})
+    assert len(server.maps["gl2"].initial_data) == 1
+    assert server.maps["gl2"].layout == "viewer"
+
+    # 6. export_map_html redacts tile URL credentials without mutating live map
+    server.call_tool(
+        "add_layer",
+        {
+            "map_id": "ml",
+            "layer_kind": "tile",
+            "params": {
+                "url": "https://tiles.example.com/{z}/{x}/{y}.png?api_key=demo-secret",
+                "name": "secret-tiles",
+            },
+        },
+    )
+    inline_exp = server.call_tool("export_map_html", {"map_id": "ml"})
+    assert "demo-secret" not in inline_exp["html"]
+    assert "REDACTED" in inline_exp["html"]
+    server.call_tool(
+        "export_map_html", {"map_id": "ml", "output_path": "redacted.html"}
+    )
+    saved_html = (tmp_path / "redacted.html").read_text(encoding="utf-8")
+    assert "demo-secret" not in saved_html
+    # Live widget retains original tile URL
+    assert any(
+        "demo-secret" in json.dumps(call) for call in server.maps["ml"]._js_calls
+    )
+
+    # 7. Unrendered SVG export fails cleanly without creating or truncating file
+    server.call_tool("create_map", {"map_id": "d3", "backend": "d3geo"})
+    monkeypatch.setattr(
+        MapMcpServer, "_render_svg_via_playwright", staticmethod(lambda *a, **k: "")
+    )
+    sentinel = tmp_path / "existing.svg"
+    sentinel.write_text("<svg>keep</svg>", encoding="utf-8")
+    with pytest.raises(ValueError, match="No SVG content available"):
+        server.call_tool(
+            "export_map_image",
+            {"map_id": "d3", "output_path": "existing.svg", "format": "svg"},
+        )
+    assert sentinel.read_text(encoding="utf-8") == "<svg>keep</svg>"
+
+    # 8. Mapbox missing-token warning does not corrupt MCP stdio JSON-RPC stdout
+    env = dict(os.environ)
+    env.pop("MAPBOX_TOKEN", None)
+    stdio_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "create_map",
+                "arguments": {"map_id": "mb", "backend": "mapbox"},
+            },
+        },
+    ]
+    proc = subprocess.run(
+        [sys.executable, "-m", "anymap_ts.mcp_server", "--workspace", str(tmp_path)],
+        input="\n".join(json.dumps(r) for r in stdio_reqs) + "\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=True,
+    )
+    frames = [
+        json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()
+    ]
+    assert len(frames) == 2
+    assert frames[1]["result"]["structuredContent"]["map_id"] == "mb"

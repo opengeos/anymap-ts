@@ -9,7 +9,12 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget
+from .base import (
+    MapWidget,
+    _redact_sensitive_mapping,
+    _redact_sensitive_value,
+    _redact_url_secrets,
+)
 from .basemaps import get_basemap_url
 from .utils import fetch_geojson, get_bounds, to_geojson
 
@@ -616,6 +621,64 @@ class GeoLibreMap(MapWidget):
         if timeout is not None:
             kwargs["timeoutMs"] = int(timeout * 1000)
         self.call_js_method("callCommand", **kwargs)
+
+    # -------------------------------------------------------------------------
+    # Project Serialization
+    # -------------------------------------------------------------------------
+
+    def to_dict(self, include_calls: bool = True) -> dict[str, Any]:
+        """Serialize the GeoLibreMap widget including startup project/data state."""
+        spec = super().to_dict(include_calls=include_calls)
+        spec["geolibre_options"] = {
+            "app_url": _redact_url_secrets(str(self.app_url)),
+            "layout": str(self.layout),
+            "maponly": bool(self.maponly),
+            "theme": str(self.theme),
+            "renderer": str(self.renderer),
+            "project_url": _redact_url_secrets(str(self.project_url)),
+            "project_data": _redact_sensitive_mapping(dict(self.project_data)),
+            "initial_data": _redact_sensitive_value(list(self.initial_data)),
+            "crs": str(self.crs),
+            "plugins": list(self.plugins),
+            "extra_params": _redact_sensitive_mapping(dict(self.extra_params)),
+        }
+        return spec
+
+    @classmethod
+    def from_dict(
+        cls,
+        spec: dict[str, Any],
+        *,
+        allow_plugins: bool = False,
+    ) -> GeoLibreMap:
+        """Reconstruct a ``GeoLibreMap`` from a serialized project spec."""
+        widget = super().from_dict(spec, allow_plugins=allow_plugins)
+        assert isinstance(widget, GeoLibreMap)
+        opts = spec.get("geolibre_options")
+        if isinstance(opts, dict):
+            if opts.get("app_url"):
+                widget.app_url = str(opts["app_url"])
+            if "layout" in opts:
+                widget.layout = str(opts["layout"])
+            if "maponly" in opts:
+                widget.maponly = bool(opts["maponly"])
+            if "theme" in opts:
+                widget.theme = str(opts["theme"])
+            if "renderer" in opts:
+                widget.renderer = str(opts["renderer"])
+            if "project_url" in opts:
+                widget.project_url = str(opts["project_url"])
+            if isinstance(opts.get("project_data"), dict):
+                widget.project_data = dict(opts["project_data"])
+            if isinstance(opts.get("initial_data"), list):
+                widget.initial_data = list(opts["initial_data"])
+            if "crs" in opts:
+                widget.crs = str(opts["crs"])
+            if isinstance(opts.get("plugins"), list):
+                widget.plugins = list(opts["plugins"])
+            if isinstance(opts.get("extra_params"), dict):
+                widget.extra_params = dict(opts["extra_params"])
+        return widget
 
     # -------------------------------------------------------------------------
     # HTML Export
