@@ -228,4 +228,146 @@ describe('EChartsRenderer', () => {
     expect(lastOption.series).toEqual([]);
     renderer.destroy();
   });
+
+  it('handles positional flyTo, relative fitBounds, stacked visualMaps, GeometryCollection, companion retirement, empty values override, pending calls, and setTitle after notMerge', async () => {
+    const unitPoly = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { name: 'Unit', value: 10 },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [0, 0],
+                [1, 0],
+                [1, 1],
+                [0, 1],
+                [0, 0],
+              ],
+            ],
+          },
+        },
+      ],
+    };
+
+    const model = createMockModel({
+      _js_calls: [
+        {
+          id: 1,
+          method: 'registerMap',
+          args: [],
+          kwargs: { name: 'unit', geoJson: unitPoly },
+        },
+        {
+          id: 2,
+          method: 'addChoropleth',
+          args: [],
+          kwargs: { name: 'c1', geoJson: unitPoly, mapName: 'unit', data: [] },
+        },
+        {
+          id: 3,
+          method: 'addChoropleth',
+          args: [],
+          kwargs: {
+            name: 'c2',
+            mapName: 'unit',
+            data: [{ name: 'Unit', value: 42 }],
+          },
+        },
+        {
+          id: 4,
+          method: 'fitBounds',
+          args: [[0, 0, 1, 1]],
+          kwargs: {},
+        },
+        {
+          id: 5,
+          method: 'flyTo',
+          args: [0.5, 0.5, 2.5],
+          kwargs: {},
+        },
+        {
+          id: 6,
+          method: 'addGeoJSON',
+          args: [],
+          kwargs: {
+            name: 'mixed',
+            data: {
+              type: 'FeatureCollection',
+              features: [
+                unitPoly.features[0],
+                {
+                  type: 'Feature',
+                  properties: { name: 'GC' },
+                  geometry: {
+                    type: 'GeometryCollection',
+                    geometries: [{ type: 'Point', coordinates: [0.5, 0.5] }],
+                  },
+                },
+              ],
+            },
+          },
+        },
+        {
+          id: 7,
+          method: 'addGeoJSON',
+          args: [],
+          kwargs: { name: 'mixed', data: unitPoly },
+        },
+        {
+          id: 8,
+          method: 'setOption',
+          args: [],
+          kwargs: { option: { title: { text: 'Raw' } }, notMerge: true },
+        },
+        {
+          id: 9,
+          method: 'setTitle',
+          args: [],
+          kwargs: { title: 'AfterRaw' },
+        },
+      ],
+    });
+    const el = createMockContainer();
+    const renderer = new EChartsRenderer(model, el);
+    // Queue a call before initialize() to verify pendingCalls drain
+    renderer.invokeMethod('addScatter', [], {
+      name: 'queued-pts',
+      data: [{ lng: 0.2, lat: 0.3, name: 'Q' }],
+    });
+    await renderer.initialize();
+
+    const lastOption = mockSetOption.mock.calls[mockSetOption.mock.calls.length - 1][0];
+    // setTitle after notMerge rebuilds managed option with new title
+    expect(lastOption.title?.text).toBe('AfterRaw');
+    // positional flyTo applied center and zoom
+    expect(lastOption.geo?.center).toEqual([0.5, 0.5]);
+    expect(lastOption.geo?.zoom).toBe(2.5);
+    // empty data=[] override on c1 cleared derived value=10
+    const c1Series = lastOption.series.find((s: Record<string, unknown>) => s.id === 'c1');
+    expect(c1Series.data).toEqual([]);
+    // two visible visualMaps are stacked vertically
+    expect(Array.isArray(lastOption.visualMap)).toBe(true);
+    expect(lastOption.visualMap[1].bottom).toBeGreaterThan(lastOption.visualMap[0].bottom);
+    // replaced 'mixed' dataset retired its old companion 'mixed-points'
+    expect(
+      lastOption.series.some((s: Record<string, unknown>) => s.id === 'mixed-points')
+    ).toBe(false);
+    // queued pre-init call was drained
+    expect(
+      lastOption.series.some((s: Record<string, unknown>) => s.id === 'queued-pts')
+    ).toBe(true);
+
+    // Check fitBounds on [0, 0, 1, 1] produces zoom === 1.0 (not 20)
+    const fitCall = mockSetOption.mock.calls.find(
+      (call) =>
+        call[0]?.geo?.center?.[0] === 0.5 &&
+        call[0]?.geo?.center?.[1] === 0.5 &&
+        call[0]?.geo?.zoom === 1
+    );
+    expect(fitCall).toBeDefined();
+    renderer.destroy();
+  });
 });

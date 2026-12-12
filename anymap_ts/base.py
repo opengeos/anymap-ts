@@ -423,6 +423,8 @@ class MapWidget(anywidget.AnyWidget):
         if method in cls._REMOVE_METHOD_NAMESPACES:
             return cls._REMOVE_METHOD_NAMESPACES[method]
         lower = method.lower()
+        if method == "registerMap" or "registermap" in lower:
+            return "map_registration"
         if "marker" in lower:
             return "marker"
         if "legend" in lower:

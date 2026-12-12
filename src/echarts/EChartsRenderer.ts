@@ -79,19 +79,66 @@ interface LegendConfig {
   position: string;
 }
 
+interface GeoJsonGeometryLike {
+  type?: string;
+  coordinates?: unknown;
+  geometries?: GeoJsonGeometryLike[];
+}
+
 interface GeoJsonFeatureLike {
   type?: string;
   id?: string | number;
   properties?: Record<string, unknown> | null;
-  geometry?: {
-    type?: string;
-    coordinates?: unknown;
-  } | null;
+  geometry?: GeoJsonGeometryLike | null;
 }
 
 interface GeoJsonCollectionLike {
   type?: string;
   features?: GeoJsonFeatureLike[];
+}
+
+function computeGeoJsonBounds(
+  fc: GeoJsonCollectionLike
+): [number, number, number, number] | null {
+  let minLng = Infinity;
+  let minLat = Infinity;
+  let maxLng = -Infinity;
+  let maxLat = -Infinity;
+
+  const visitCoords = (coords: unknown): void => {
+    if (!Array.isArray(coords) || coords.length === 0) return;
+    if (typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+      const lng = coords[0];
+      const lat = coords[1];
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        if (lng < minLng) minLng = lng;
+        if (lng > maxLng) maxLng = lng;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+      return;
+    }
+    for (const child of coords) {
+      visitCoords(child);
+    }
+  };
+
+  const visitGeom = (geom: GeoJsonGeometryLike | null | undefined): void => {
+    if (!geom || typeof geom !== 'object') return;
+    if (geom.type === 'GeometryCollection' && Array.isArray(geom.geometries)) {
+      for (const child of geom.geometries) {
+        visitGeom(child);
+      }
+    } else if (geom.coordinates !== undefined) {
+      visitCoords(geom.coordinates);
+    }
+  };
+
+  for (const feat of fc.features || []) {
+    visitGeom(feat?.geometry);
+  }
+  if (!Number.isFinite(minLng) || !Number.isFinite(minLat)) return null;
+  return [minLng, minLat, maxLng, maxLat];
 }
 
 export const ECHARTS_COLOR_SCALES: Record<string, string[]> = {
@@ -216,6 +263,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private resizeObserver: ResizeObserver | null = null;
   private registeredMaps = new Map<string, string>();
   private mapAspectScales = new Map<string, number>();
+  private mapBounds = new Map<string, [number, number, number, number]>();
   private layers = new Map<string, LayerRecord>();
   private layerOrder: string[] = [];
   private markers = new Map<string, MarkerItem>();
@@ -236,7 +284,9 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private emphasisColor = '';
   private toolboxConfig: { saveAsImage: boolean; restore: boolean } | null = null;
   private customOption: Record<string, unknown> | null = null;
+  private rawReplaceOption: Record<string, unknown> | null = null;
   private rawReplaceMode = false;
+  private georoamRafId: number | null = null;
   private currentCenter: [number, number] | null = null;
   private currentZoom = 1.15;
 
@@ -261,6 +311,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     );
     this.registeredMaps.set(fallbackName, regName);
     this.mapAspectScales.set(fallbackName, 0.75);
+    this.mapBounds.set(fallbackName, [-180, -60, 180, 80]);
     this.activeMapName = fallbackName;
   }
 
@@ -289,12 +340,13 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     );
     this.registerMethod('addLegend', (_args, kwargs) => this.handleAddLegend(kwargs));
     this.registerMethod('setOption', (_args, kwargs) => this.handleSetOption(kwargs));
-    this.registerMethod('flyTo', (_args, kwargs) => this.handleFlyTo(kwargs));
+    this.registerMethod('flyTo', (args, kwargs) => this.handleFlyTo(args, kwargs));
     this.registerMethod('fitBounds', (args, kwargs) => this.handleFitBounds(args, kwargs));
     this.registerMethod('setCenter', (args) => {
       const lng = toStrictFiniteNumber(args[0]);
       const lat = toStrictFiniteNumber(args[1]);
       if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        this.rawReplaceMode = false;
         this.currentCenter = [lng, lat];
         this.renderOption();
       }
@@ -302,6 +354,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.registerMethod('setZoom', (args) => {
       const z = toStrictFiniteNumber(args[0]);
       if (Number.isFinite(z) && z > 0) {
+        this.rawReplaceMode = false;
         this.currentZoom = z;
         this.renderOption();
       }
@@ -350,6 +403,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.setupResizeObserver();
     this.isMapReady = true;
     this.processJsCalls();
+    this.processPendingCalls();
     this.renderOption();
     this.sendEvent('ready', { backend: 'echarts', renderer: this.rendererMode });
   }
@@ -380,7 +434,18 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       });
     });
     chart.on('georoam', () => {
-      this.syncCameraFromChart();
+      if (this.georoamRafId !== null) return;
+      const schedule =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame
+          : (fn: () => void) => {
+              fn();
+              return 0;
+            };
+      this.georoamRafId = schedule(() => {
+        this.georoamRafId = null;
+        this.syncCameraFromChart();
+      });
     });
     return chart;
   }
@@ -422,6 +487,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       const lng = toStrictFiniteNumber(center[0]);
       const lat = toStrictFiniteNumber(center[1]);
       if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        this.rawReplaceMode = false;
         this.currentCenter = [lng, lat];
         this.renderOption();
       }
@@ -431,6 +497,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   protected onZoomChange(): void {
     const z = toStrictFiniteNumber(this.model.get('zoom'));
     if (Number.isFinite(z) && z > 0) {
+      this.rawReplaceMode = false;
       this.currentZoom = z;
       this.renderOption();
     }
@@ -464,6 +531,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       echarts.registerMap(regName, { svg });
       this.registeredMaps.set(name, regName);
       this.mapAspectScales.set(name, 1.0);
+      this.mapBounds.delete(name);
     } else if (geoJson && typeof geoJson === 'object') {
       const nameCol = String(kwargs.nameColumn || 'name');
       const normalized = normalizeGeoJsonForECharts(geoJson, nameCol);
@@ -473,6 +541,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         specialAreas
       );
       this.registeredMaps.set(name, regName);
+      const b = computeGeoJsonBounds(normalized);
+      if (b) {
+        this.mapBounds.set(name, b);
+      }
     }
 
     if (typeof kwargs.aspectScale === 'number' && Number.isFinite(kwargs.aspectScale)) {
@@ -501,6 +573,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         normalized as unknown as Parameters<typeof echarts.registerMap>[1]
       );
       this.registeredMaps.set(mapName, regName);
+      const b = computeGeoJsonBounds(normalized);
+      if (b) {
+        this.mapBounds.set(mapName, b);
+      }
       this.activeMapName = mapName;
 
       for (const feat of normalized.features || []) {
@@ -513,7 +589,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       }
     }
 
-    if (Array.isArray(kwargs.data) && kwargs.data.length > 0) {
+    if (Array.isArray(kwargs.data)) {
       items = [];
       for (const row of kwargs.data as Array<Record<string, unknown>>) {
         if (!row || typeof row !== 'object') continue;
@@ -941,13 +1017,23 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     const points: Array<Record<string, unknown>> = [];
     const lines: Array<Record<string, unknown>> = [];
 
-    for (const feat of fc.features) {
-      const gtype = feat.geometry?.type;
-      const coords = feat.geometry?.coordinates;
-      const props = feat.properties || {};
+    const dispatchGeometry = (
+      geom: GeoJsonGeometryLike | null | undefined,
+      props: Record<string, unknown>,
+      featId?: string | number
+    ): void => {
+      if (!geom || typeof geom !== 'object') return;
+      const gtype = geom.type;
+      const coords = geom.coordinates;
       const label = String(props.name ?? props.NAME ?? props.ADMIN ?? props.title ?? '');
+      if (gtype === 'GeometryCollection' && Array.isArray(geom.geometries)) {
+        for (const child of geom.geometries) {
+          dispatchGeometry(child, props, featId);
+        }
+        return;
+      }
       if (gtype === 'Polygon' || gtype === 'MultiPolygon') {
-        polygons.push(feat);
+        polygons.push({ type: 'Feature', id: featId, properties: props, geometry: geom });
       } else if (gtype === 'Point' && Array.isArray(coords) && coords.length >= 2) {
         const x = toStrictFiniteNumber(coords[0]);
         const y = toStrictFiniteNumber(coords[1]);
@@ -973,7 +1059,14 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
           }
         }
       }
+    };
+
+    for (const feat of fc.features) {
+      dispatchGeometry(feat.geometry, feat.properties || {}, feat.id);
     }
+
+    // Retire any previous companion layers before replacing this dataset ID
+    this.retireCompanions(id);
 
     const companionIds: string[] = [];
     let primaryId = id;
@@ -990,6 +1083,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         normalized as unknown as Parameters<typeof echarts.registerMap>[1]
       );
       this.registeredMaps.set(mapName, regName);
+      const b = computeGeoJsonBounds(normalized);
+      if (b) {
+        this.mapBounds.set(mapName, b);
+      }
       this.activeMapName = mapName;
 
       if (typeof kwargs.fillColor === 'string' && kwargs.fillColor) {
@@ -1112,11 +1209,13 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       color: sanitizeCssColor(kwargs.color, '#ef4444'),
       size: Number.isFinite(toStrictFiniteNumber(kwargs.size)) ? Number(kwargs.size) : 28,
     });
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
   private handleRemoveMarker(id: string): void {
     if (this.markers.delete(id)) {
+      this.rawReplaceMode = false;
       this.renderOption();
     }
   }
@@ -1130,6 +1229,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       const comp = this.layers.get(cid);
       if (comp) comp.visible = visible;
     }
+    this.rawReplaceMode = false;
     this.renderOption();
     this.renderLayerControl();
   }
@@ -1144,6 +1244,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.layers.delete(cid);
     }
     this.layerOrder = this.layerOrder.filter((k) => !removed.has(k));
+    this.rawReplaceMode = false;
     this.renderOption();
     this.renderLayerControl();
   }
@@ -1155,6 +1256,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.rootEl.dataset.theme = this.theme;
       this.rootEl.style.background = this.resolveBackground();
     }
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
@@ -1162,6 +1264,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.syncCameraFromChart();
     this.titleText = String(kwargs.title ?? '');
     this.subtitleText = String(kwargs.subtitle ?? '');
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
@@ -1170,6 +1273,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       saveAsImage: kwargs.saveAsImage !== false,
       restore: kwargs.restore !== false,
     };
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
@@ -1196,25 +1300,28 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     if (!option || typeof option !== 'object') return;
     if (kwargs.notMerge) {
       this.rawReplaceMode = true;
-      this.customOption = { ...(option as Record<string, unknown>) };
-      this.map?.setOption(this.customOption as EChartsCoreOption, true);
+      this.rawReplaceOption = { ...(option as Record<string, unknown>) };
+      this.customOption = null;
+      this.map?.setOption(this.rawReplaceOption as EChartsCoreOption, true);
       return;
     }
     this.rawReplaceMode = false;
+    this.rawReplaceOption = null;
     this.customOption = { ...(this.customOption || {}), ...(option as Record<string, unknown>) };
     this.renderOption();
   }
 
-  private handleFlyTo(kwargs: Record<string, unknown>): void {
-    const lng = toStrictFiniteNumber(kwargs.lng);
-    const lat = toStrictFiniteNumber(kwargs.lat);
+  private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
+    const lng = toStrictFiniteNumber(kwargs.lng ?? args[0]);
+    const lat = toStrictFiniteNumber(kwargs.lat ?? args[1]);
     if (Number.isFinite(lng) && Number.isFinite(lat)) {
       this.currentCenter = [lng, lat];
     }
-    const z = toStrictFiniteNumber(kwargs.zoom);
+    const z = toStrictFiniteNumber(kwargs.zoom ?? args[2]);
     if (Number.isFinite(z) && z > 0) {
       this.currentZoom = z;
     }
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
@@ -1227,12 +1334,39 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     const north = toStrictFiniteNumber(raw[3]);
     if (![west, south, east, north].every(Number.isFinite)) return;
     this.currentCenter = [(west + east) / 2, (south + north) / 2];
-    const span = Math.max(Math.abs(east - west), Math.abs(north - south), 0.1);
-    this.currentZoom = Math.max(1.0, Math.min(20.0, 120 / span));
+
+    const reqLngSpan = Math.abs(east - west);
+    const reqLatSpan = Math.abs(north - south);
+    const activeBounds = this.activeMapName ? this.mapBounds.get(this.activeMapName) : undefined;
+    if (activeBounds) {
+      const [regW, regS, regE, regN] = activeBounds;
+      const regLngSpan = Math.max(Math.abs(regE - regW), 1e-6);
+      const regLatSpan = Math.max(Math.abs(regN - regS), 1e-6);
+      const zoomX = reqLngSpan > 1e-6 ? regLngSpan / reqLngSpan : 1.0;
+      const zoomY = reqLatSpan > 1e-6 ? regLatSpan / reqLatSpan : 1.0;
+      const computed = Math.min(zoomX, zoomY);
+      this.currentZoom = Math.max(1.0, Math.min(20.0, computed));
+    } else {
+      const span = Math.max(reqLngSpan, reqLatSpan, 0.1);
+      this.currentZoom = Math.max(1.0, Math.min(20.0, 120 / span));
+    }
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
+  private retireCompanions(id: string, keep: Set<string> = new Set()): void {
+    const prev = this.layers.get(id);
+    if (!prev?.companionIds || prev.companionIds.length === 0) return;
+    const toRemove = new Set(prev.companionIds.filter((cid) => !keep.has(cid)));
+    if (toRemove.size === 0) return;
+    for (const cid of toRemove) {
+      this.layers.delete(cid);
+    }
+    this.layerOrder = this.layerOrder.filter((k) => !toRemove.has(k));
+  }
+
   private upsertLayer(record: LayerRecord): void {
+    this.retireCompanions(record.id, new Set(record.companionIds || []));
     if (!this.layers.has(record.id)) {
       this.layerOrder.push(record.id);
     }
@@ -1296,6 +1430,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         visualMaps.push({
           ...rec.visualMap,
           seriesIndex,
+          bottom: Number(rec.visualMap.bottom ?? 20) + visualMaps.length * 64,
           textStyle: { color: labelColor, fontSize: 11 },
         });
       }
@@ -1419,8 +1554,8 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
 
   private renderOption(): void {
     if (!this.map) return;
-    if (this.rawReplaceMode && this.customOption) {
-      this.map.setOption(this.customOption as EChartsCoreOption, true);
+    if (this.rawReplaceMode && this.rawReplaceOption) {
+      this.map.setOption(this.rawReplaceOption as EChartsCoreOption, true);
       return;
     }
     this.map.setOption(this.buildOption(), true);
@@ -1499,6 +1634,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
 
   destroy(): void {
     this.removeModelListeners();
+    if (this.georoamRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.georoamRafId);
+      this.georoamRafId = null;
+    }
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;

@@ -120,3 +120,23 @@ def test_echarts_svg_roundtrip_html_and_explore():
 
     explored = explore(_sample_fc(), backend="echarts")
     assert isinstance(explored, EChartsMap)
+
+
+def test_register_map_survives_same_name_remove_layer_compaction():
+    """Removing a layer with the same ID as a registered map keeps registerMap."""
+    m = EChartsMap()
+    m.register_map("districts", _sample_fc())
+    m.add_choropleth(
+        map_name="districts", data=[{"name": "North", "value": 10}], name="districts"
+    )
+    m.remove_layer("districts")
+    m.add_choropleth(
+        map_name="districts", data=[{"name": "North", "value": 20}], name="scores"
+    )
+    spec = m.to_dict(include_calls=True)
+    methods = [c["method"] for c in spec["js_calls"]]
+    assert "registerMap" in methods
+    assert any(
+        c["method"] == "addChoropleth" and c["kwargs"].get("name") == "scores"
+        for c in spec["js_calls"]
+    )
