@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 import traitlets
 
 from .adapters import is_xarray_dataarray
-from .base import MapWidget
+from .base import MapWidget, _redact_calls
 from .basemaps import get_basemap_url
 from .mixins import (
     AnimationMixin,
@@ -2463,7 +2463,7 @@ class MapboxMap(
             "controls": self._controls,
             "draw_data": self._draw_data,
             "plugins": self._plugins,
-            "js_calls": self._get_export_js_calls(),
+            "js_calls": _redact_calls(self._get_export_js_calls()),
             "access_token": self.access_token,
         }
         return self._generate_bundle_html(state)

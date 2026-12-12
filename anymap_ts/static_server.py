@@ -61,12 +61,18 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
         if is_bundled:
             self.send_header("Access-Control-Allow-Origin", "*")
         else:
+            from urllib.parse import urlsplit
+
             origin = (self.headers.get("Origin") or "").strip()
-            if origin.startswith(
-                ("http://127.0.0.1", "http://localhost", "http://[::1]")
-            ):
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
+            if origin:
+                parsed = urlsplit(origin)
+                if parsed.scheme in ("http", "https") and parsed.hostname in (
+                    "127.0.0.1",
+                    "localhost",
+                    "::1",
+                ):
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Cache-Control", "public, max-age=3600")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
@@ -38,7 +38,8 @@ def build_ogc_features_url(
         params["bbox"] = ",".join(str(v) for v in bbox)
     if filter_cql:
         params["filter"] = filter_cql
-    return f"{base}/collections/{collection}/items?{urlencode(params)}"
+    safe_col = quote(str(collection), safe="")
+    return f"{base}/collections/{safe_col}/items?{urlencode(params)}"
 
 
 def fetch_ogc_features(
@@ -63,7 +64,12 @@ def ogc_tiles_url(
 ) -> str:
     """Build an XYZ tile template URL for an OGC API - Tiles server."""
     base = base_url.rstrip("/")
-    return f"{base}/collections/{collection}/tiles/{tile_matrix_set}/{{z}}/{{y}}/{{x}}?f={tile_format}"
+    safe_col = quote(str(collection), safe="")
+    safe_tms = quote(str(tile_matrix_set), safe="")
+    safe_fmt = quote(str(tile_format), safe="")
+    return (
+        f"{base}/collections/{safe_col}/tiles/{safe_tms}/{{z}}/{{y}}/{{x}}?f={safe_fmt}"
+    )
 
 
 def build_wfs_url(

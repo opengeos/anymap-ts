@@ -496,56 +496,42 @@ class MapWidget(anywidget.AnyWidget):
                 ]
 
     def _get_compacted_js_calls(self) -> list[dict[str, Any]]:
-        """Return a compacted copy of ``_js_calls`` without mutating it."""
-        compacted: list[dict[str, Any]] = []
-        for call in self._js_calls:
+        """Return a compacted copy of ``_js_calls`` in O(n) without mutating it."""
+        removed_targets: set[tuple[str, str]] = set()
+        seen_single: set[tuple[str, str]] = set()
+        seen_prop: set[tuple[str, str, str]] = set()
+        kept_rev: list[dict[str, Any]] = []
+
+        for call in reversed(self._js_calls):
             method = call.get("method", "")
             target = self._extract_call_target(call)
             if target:
+                ns = self._method_namespace(method)
                 if method in self._REMOVE_METHODS:
-                    ns = self._method_namespace(method)
-                    compacted = [
-                        prev
-                        for prev in compacted
-                        if not (
-                            self._extract_call_target(prev) == target
-                            and prev.get("method", "") != method
-                            and self._method_namespace(prev.get("method", "")) == ns
-                        )
-                    ]
-                elif method in self._COALESCE_SINGLE_KEY_METHODS:
-                    compacted = [
-                        prev
-                        for prev in compacted
-                        if not (
-                            prev.get("method") == method
-                            and self._extract_call_target(prev) == target
-                        )
-                    ]
+                    removed_targets.add((ns, target))
+                    kept_rev.append(call)
+                    continue
+                if (ns, target) in removed_targets:
+                    continue
+                if method in self._COALESCE_SINGLE_KEY_METHODS:
+                    key = (method, target)
+                    if key in seen_single:
+                        continue
+                    seen_single.add(key)
                 elif method in self._COALESCE_PROP_METHODS:
                     args = call.get("args") or []
                     prop_name = (
                         args[1] if len(args) > 1 else call.get("kwargs", {}).get("name")
                     )
                     if isinstance(prop_name, str):
-                        compacted = [
-                            prev
-                            for prev in compacted
-                            if not (
-                                prev.get("method") == method
-                                and self._extract_call_target(prev) == target
-                                and (
-                                    (
-                                        len(prev.get("args") or []) > 1
-                                        and (prev.get("args") or [])[1] == prop_name
-                                    )
-                                    or (prev.get("kwargs") or {}).get("name")
-                                    == prop_name
-                                )
-                            )
-                        ]
-            compacted.append(call)
-        return compacted
+                        pkey = (method, target, prop_name)
+                        if pkey in seen_prop:
+                            continue
+                        seen_prop.add(pkey)
+            kept_rev.append(call)
+
+        kept_rev.reverse()
+        return kept_rev
 
     def compact_js_calls(self) -> int:
         """Compact the ``_js_calls`` replay log in place.
@@ -557,11 +543,14 @@ class MapWidget(anywidget.AnyWidget):
             Number of redundant calls pruned from the replay log.
         """
         before = len(self._js_calls)
-        snapshot = list(self._js_calls)
-        self._js_calls = []
-        for call in snapshot:
-            self._compact_for_incoming_call(call)
-            self._js_calls.append(call)
+        compacted = self._get_compacted_js_calls()
+        kept_ids = {
+            call.get("id") for call in compacted if isinstance(call.get("id"), int)
+        }
+        for cid in list(self._binary_replay_buffers):
+            if cid not in kept_ids:
+                self._binary_replay_buffers.pop(cid, None)
+        self._js_calls = compacted
         return before - len(self._js_calls)
 
     def call_js_method(self, method: str, *args, **kwargs) -> None:
