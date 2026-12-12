@@ -1,11 +1,10 @@
 """Tests for utility functions."""
 
-import pytest
 from anymap_ts.utils import (
-    to_geojson,
     get_bounds,
-    infer_layer_type,
     get_default_paint,
+    infer_layer_type,
+    to_geojson,
 )
 
 

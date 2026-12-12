@@ -1,7 +1,6 @@
 """Tests for MapboxMap widget."""
 
 import os
-import pytest
 from unittest.mock import patch
 
 from anymap_ts.mapbox import MapboxMap, get_mapbox_token

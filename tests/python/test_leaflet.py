@@ -4,9 +4,9 @@ import pytest
 
 from anymap_ts.leaflet import (
     LeafletMap,
+    _compute_thresholds,
     _get_default_style,
     _infer_leaflet_type,
-    _compute_thresholds,
 )
 
 

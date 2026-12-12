@@ -3,7 +3,7 @@
  */
 
 import type { AnyModel } from '@anywidget/types';
-import type { FeatureCollection, Feature } from 'geojson';
+import type { FeatureCollection } from 'geojson';
 
 /**
  * JavaScript method call queued from Python.

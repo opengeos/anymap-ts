@@ -7,7 +7,7 @@ import os
 from datetime import datetime, timezone
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 from urllib.parse import urlencode
 
 import traitlets
@@ -15,12 +15,12 @@ import traitlets
 from .base import MapWidget
 from .basemaps import get_basemap_url, get_maplibre_style
 from .utils import (
-    gdf_to_geojson,
-    to_geojson,
-    get_bounds,
-    infer_layer_type,
-    get_default_paint,
     fetch_geojson,
+    gdf_to_geojson,
+    get_bounds,
+    get_default_paint,
+    infer_layer_type,
+    to_geojson,
 )
 
 # Path to bundled static assets
@@ -52,7 +52,7 @@ def _get_ee_initialized_state() -> Any:
         return None
 
 
-def _get_ee_token_expires_in(credentials: Any) -> Optional[int]:
+def _get_ee_token_expires_in(credentials: Any) -> int | None:
     """Return seconds until a Google auth credential expires, if known."""
     expiry = getattr(credentials, "expiry", None)
     if expiry is None:
@@ -63,7 +63,7 @@ def _get_ee_token_expires_in(credentials: Any) -> Optional[int]:
     return max(seconds, 1)
 
 
-def _redact_geoagent_config(config: Dict[str, Any]) -> Dict[str, Any]:
+def _redact_geoagent_config(config: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of a GeoAgent control config without credentials.
 
     Provider API keys and Earth Engine access tokens are passed to the live
@@ -90,8 +90,8 @@ def _redact_geoagent_config(config: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _redact_geoagent_secrets_in_calls(
-    calls: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
+    calls: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Strip GeoAgent credentials from queued JS calls for HTML export.
 
     Args:
@@ -112,8 +112,8 @@ def _redact_geoagent_secrets_in_calls(
 
 
 def _redact_geoagent_secrets_in_controls(
-    controls: Dict[str, Any],
-) -> Dict[str, Any]:
+    controls: dict[str, Any],
+) -> dict[str, Any]:
     """Strip GeoAgent credentials from the controls state for HTML export.
 
     Args:
@@ -128,7 +128,7 @@ def _redact_geoagent_secrets_in_controls(
     return {**controls, "geoagent-control": _redact_geoagent_config(config)}
 
 
-def _get_ee_access_token_config() -> Dict[str, Any]:
+def _get_ee_access_token_config() -> dict[str, Any]:
     """Build GeoAgent Earth Engine token config from initialized Python ee."""
     state = _get_ee_initialized_state()
     credentials = getattr(state, "credentials", None)
@@ -151,7 +151,7 @@ def _get_ee_access_token_config() -> Dict[str, Any]:
     if not token:
         return {}
 
-    config: Dict[str, Any] = {
+    config: dict[str, Any] = {
         "accessToken": token,
         "tokenType": "Bearer",
     }
@@ -173,7 +173,7 @@ def _first_env_value(*names: str) -> str:
     return ""
 
 
-def _get_geoagent_api_keys_from_env() -> Dict[str, str]:
+def _get_geoagent_api_keys_from_env() -> dict[str, str]:
     """Build GeoAgent provider API key config from environment variables."""
     openai_api_key = _first_env_value("OPENAI_API_KEY")
     keys = {
@@ -213,7 +213,7 @@ class MapLibreMap(MapWidget):
     _css = STATIC_DIR / "maplibre.css"
 
     @classmethod
-    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split MapLibre CDN entry with flat-bundle fallback."""
         js_name, css_name, _ = super()._cdn_asset_paths()
         if js_name != "maplibre.js":
@@ -235,19 +235,17 @@ class MapLibreMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "700px",
-        style: Union[
-            str, Dict
-        ] = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+        style: str | dict = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
         bearing: float = 0.0,
         pitch: float = 0.0,
         max_pitch: float = 85.0,
         max_zoom: float = 25.5,
         projection: str = "mercator",
-        controls: Optional[Dict[str, Any]] = None,
+        controls: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Initialize a MapLibre map.
@@ -294,7 +292,7 @@ class MapLibreMap(MapWidget):
         self._layer_dict = {"Background": []}
 
         # Storage for auto-discovered PMTiles layer styles
-        self._pmtiles_styles: Dict[str, List[Dict[str, Any]]] = {}
+        self._pmtiles_styles: dict[str, list[dict[str, Any]]] = {}
 
         # Add default controls
         if controls is None:
@@ -414,7 +412,7 @@ class MapLibreMap(MapWidget):
     # Basemap Methods
     # -------------------------------------------------------------------------
 
-    def get_first_symbol_id(self) -> Optional[str]:
+    def get_first_symbol_id(self) -> str | None:
         """Get the ID of the first symbol layer in the map style.
 
         Parses the style (fetching it from the URL if necessary) and
@@ -424,8 +422,8 @@ class MapLibreMap(MapWidget):
         Returns:
             The layer ID string, or None.
         """
-        import urllib.request
         import urllib.error
+        import urllib.request
 
         style = self.style
         if isinstance(style, str):
@@ -442,14 +440,15 @@ class MapLibreMap(MapWidget):
         if isinstance(style, dict):
             for layer in style.get("layers", []):
                 if layer.get("type") == "symbol":
-                    return layer.get("id")
+                    layer_id = layer.get("id")
+                    return str(layer_id) if layer_id is not None else None
         return None
 
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
-        attribution: Optional[str] = None,
-        before_id: Optional[str] = None,
+        attribution: str | None = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a basemap layer.
@@ -473,7 +472,7 @@ class MapLibreMap(MapWidget):
             url, default_attribution = get_basemap_url(basemap)
             name = basemap
 
-        js_kwargs: Dict[str, Any] = dict(
+        js_kwargs: dict[str, Any] = dict(
             attribution=attribution or default_attribution,
             name=name,
             **kwargs,
@@ -498,9 +497,9 @@ class MapLibreMap(MapWidget):
     def add_vector(
         self,
         data: Any,
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
-        name: Optional[str] = None,
+        layer_type: str | None = None,
+        paint: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -563,10 +562,10 @@ class MapLibreMap(MapWidget):
 
     def add_geojson(
         self,
-        data: Union[str, Dict],
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
-        name: Optional[str] = None,
+        data: str | dict,
+        layer_type: str | None = None,
+        paint: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -597,14 +596,14 @@ class MapLibreMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
         color: str = "#3388ff",
         draggable: bool = False,
         scale: float = 1.0,
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> str:
         """Add a single marker to the map.
@@ -662,16 +661,16 @@ class MapLibreMap(MapWidget):
     def add_markers(
         self,
         data: Any,
-        lng_column: Optional[str] = None,
-        lat_column: Optional[str] = None,
-        popup_column: Optional[str] = None,
-        tooltip_column: Optional[str] = None,
+        lng_column: str | None = None,
+        lat_column: str | None = None,
+        popup_column: str | None = None,
+        tooltip_column: str | None = None,
         color: str = "#3388ff",
         scale: float = 1.0,
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         draggable: bool = False,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> str:
         """Add multiple markers from data.
@@ -713,7 +712,7 @@ class MapLibreMap(MapWidget):
             for _, row in data.iterrows():
                 geom = row.geometry
                 if geom.geom_type == "Point":
-                    marker = {"lngLat": [geom.x, geom.y]}
+                    marker: dict[str, Any] = {"lngLat": [geom.x, geom.y]}
                     if popup_column and popup_column in row:
                         marker["popup"] = str(row[popup_column])
                     if tooltip_column and tooltip_column in row:
@@ -810,12 +809,12 @@ class MapLibreMap(MapWidget):
     def add_heatmap(
         self,
         data: Any,
-        weight_property: Optional[str] = None,
+        weight_property: str | None = None,
         radius: int = 20,
         intensity: float = 1.0,
-        colormap: Optional[List] = None,
+        colormap: list | None = None,
         opacity: float = 0.8,
-        name: Optional[str] = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -871,7 +870,7 @@ class MapLibreMap(MapWidget):
             ]
 
         # Build heatmap paint properties
-        paint = {
+        paint: dict[str, Any] = {
             "heatmap-radius": radius,
             "heatmap-intensity": intensity,
             "heatmap-opacity": opacity,
@@ -921,23 +920,23 @@ class MapLibreMap(MapWidget):
 
     def add_raster(
         self,
-        source: Union[str, Path, bytes, bytearray, memoryview],
-        name: Optional[str] = None,
+        source: str | Path | bytes | bytearray | memoryview,
+        name: str | None = None,
         attribution: str = "",
-        indexes: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        nodata: Optional[float] = None,
+        indexes: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        nodata: float | None = None,
         fit_bounds: bool = True,
         backend: str = "auto",
         opacity: float = 1.0,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
         reversed: bool = False,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        before_id: Optional[str] = None,
-        cog_tiler_url: Optional[str] = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        before_id: str | None = None,
+        cog_tiler_url: str | None = None,
         **kwargs,
     ) -> None:
         """Add a raster layer from a local file, COG bytes, or URL.
@@ -1034,7 +1033,7 @@ class MapLibreMap(MapWidget):
         client = TileClient(str(source))
 
         # Build parameters dict and pass all at once
-        tile_params = {}
+        tile_params: dict[str, Any] = {}
         if indexes:
             tile_params["indexes"] = indexes
         if colormap:
@@ -1070,7 +1069,7 @@ class MapLibreMap(MapWidget):
     def add_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
@@ -1111,13 +1110,13 @@ class MapLibreMap(MapWidget):
 
     def add_stac_layer(
         self,
-        url: Optional[str] = None,
-        item: Optional[Any] = None,
-        assets: Optional[List[str]] = None,
-        colormap: Optional[str] = None,
-        rescale: Optional[List[float]] = None,
+        url: str | None = None,
+        item: Any | None = None,
+        assets: list[str] | None = None,
+        colormap: str | None = None,
+        rescale: list[float] | None = None,
         opacity: float = 1.0,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "STAC",
         fit_bounds: bool = True,
@@ -1241,26 +1240,26 @@ class MapLibreMap(MapWidget):
 
     def add_cog_layer(
         self,
-        url: Union[str, Path, bytes, bytearray, memoryview],
-        name: Optional[str] = None,
+        url: str | Path | bytes | bytearray | memoryview,
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         debug: bool = False,
         debug_opacity: float = 0.25,
         max_error: float = 0.125,
         fit_bounds: bool = True,
-        before_id: Optional[str] = None,
+        before_id: str | None = None,
         backend: str = "deckgl",
-        bidx: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        nodata: Optional[float] = None,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
+        bidx: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        nodata: float | None = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
         reversed: bool = False,
-        cog_tiler_url: Optional[str] = None,
+        cog_tiler_url: str | None = None,
         **kwargs,
     ) -> None:
         """Add a Cloud Optimized GeoTIFF (COG) layer.
@@ -1359,24 +1358,24 @@ class MapLibreMap(MapWidget):
 
     def add_cog_wasm_layer(
         self,
-        source: Union[str, Path, bytes, bytearray, memoryview],
-        name: Optional[str] = None,
-        bidx: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        nodata: Optional[float] = None,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
+        source: str | Path | bytes | bytearray | memoryview,
+        name: str | None = None,
+        bidx: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        nodata: float | None = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
         reversed: bool = False,
         opacity: float = 1.0,
         visible: bool = True,
         fit_bounds: bool = True,
-        before_id: Optional[str] = None,
+        before_id: str | None = None,
         tile_size: int = 256,
         attribution: str = "",
-        cog_tiler_url: Optional[str] = None,
+        cog_tiler_url: str | None = None,
         **kwargs,
     ) -> None:
         """Add a client-side WASM-tiled COG layer using ``cog-tiler-wasm``.
@@ -1414,7 +1413,7 @@ class MapLibreMap(MapWidget):
 
         is_base64 = False
         source_payload: str
-        default_name: Optional[str] = None
+        default_name: str | None = None
 
         if isinstance(source, (bytes, bytearray, memoryview)):
             raw_bytes = bytes(source)
@@ -1434,7 +1433,7 @@ class MapLibreMap(MapWidget):
 
         layer_id = name or default_name or self._next_id("cog-wasm")
 
-        call_kwargs: Dict[str, Any] = {
+        call_kwargs: dict[str, Any] = {
             "id": layer_id,
             "source": source_payload,
             "isBase64": is_base64,
@@ -1469,7 +1468,7 @@ class MapLibreMap(MapWidget):
 
         self.call_js_method("addCogWasmLayer", **call_kwargs)
 
-        layer_meta: Dict[str, Any] = {
+        layer_meta: dict[str, Any] = {
             "id": layer_id,
             "type": "raster",
             "backend": "cog-tiler-wasm",
@@ -1486,16 +1485,16 @@ class MapLibreMap(MapWidget):
     def update_cog_wasm_layer(
         self,
         layer_id: str,
-        bidx: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        nodata: Optional[float] = None,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
-        reversed: Optional[bool] = None,
-        opacity: Optional[float] = None,
+        bidx: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        nodata: float | None = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
+        reversed: bool | None = None,
+        opacity: float | None = None,
     ) -> None:
         """Update render parameters on an existing WASM COG layer in place.
 
@@ -1514,7 +1513,7 @@ class MapLibreMap(MapWidget):
             reversed: Whether to reverse the colormap.
             opacity: Updated layer opacity in ``[0, 1]``.
         """
-        call_kwargs: Dict[str, Any] = {"id": layer_id}
+        call_kwargs: dict[str, Any] = {"id": layer_id}
         if bidx is not None:
             call_kwargs["bidx"] = list(bidx)
         if colormap is not None:
@@ -1556,7 +1555,7 @@ class MapLibreMap(MapWidget):
         layer_id: str,
         lng: float,
         lat: float,
-        bidx: Optional[List[int]] = None,
+        bidx: list[int] | None = None,
     ) -> None:
         """Query band value(s) at a WGS84 coordinate on a WASM COG layer.
 
@@ -1569,7 +1568,7 @@ class MapLibreMap(MapWidget):
             lat: Latitude in WGS84 degrees.
             bidx: Optional 1-based band indices to sample.
         """
-        call_kwargs: Dict[str, Any] = {
+        call_kwargs: dict[str, Any] = {
             "id": layer_id,
             "lng": float(lng),
             "lat": float(lat),
@@ -1594,17 +1593,17 @@ class MapLibreMap(MapWidget):
         self,
         url: str,
         variable: str,
-        name: Optional[str] = None,
-        colormap: Optional[List[str]] = None,
-        clim: Optional[Tuple[float, float]] = None,
+        name: str | None = None,
+        colormap: list[str] | None = None,
+        clim: tuple[float, float] | None = None,
         opacity: float = 1.0,
-        selector: Optional[Dict[str, Any]] = None,
+        selector: dict[str, Any] | None = None,
         minzoom: int = 0,
         maxzoom: int = 22,
-        fill_value: Optional[float] = None,
-        spatial_dimensions: Optional[Dict[str, str]] = None,
-        zarr_version: Optional[int] = None,
-        bounds: Optional[List[float]] = None,
+        fill_value: float | None = None,
+        spatial_dimensions: dict[str, str] | None = None,
+        zarr_version: int | None = None,
+        bounds: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Add a Zarr dataset layer for visualizing multidimensional array data.
@@ -1687,10 +1686,10 @@ class MapLibreMap(MapWidget):
     def update_zarr_layer(
         self,
         layer_id: str,
-        selector: Optional[Dict[str, Any]] = None,
-        clim: Optional[Tuple[float, float]] = None,
-        colormap: Optional[List[str]] = None,
-        opacity: Optional[float] = None,
+        selector: dict[str, Any] | None = None,
+        clim: tuple[float, float] | None = None,
+        colormap: list[str] | None = None,
+        opacity: float | None = None,
     ) -> None:
         """Update a Zarr layer's properties dynamically.
 
@@ -1701,7 +1700,7 @@ class MapLibreMap(MapWidget):
             colormap: New colormap.
             opacity: New opacity value (0-1).
         """
-        update_kwargs: Dict[str, Any] = {"id": layer_id}
+        update_kwargs: dict[str, Any] = {"id": layer_id}
         if selector is not None:
             update_kwargs["selector"] = selector
         if clim is not None:
@@ -1719,16 +1718,16 @@ class MapLibreMap(MapWidget):
     def add_pmtiles_layer(
         self,
         url: str,
-        layer_id: Optional[str] = None,
-        style: Optional[Dict[str, Any]] = None,
+        layer_id: str | None = None,
+        style: dict[str, Any] | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         fit_bounds: bool = False,
         source_type: str = "vector",
         prefix: str = "PMTiles",
-        popup: Optional[Union[bool, List[str], str]] = None,
+        popup: bool | list[str] | str | None = None,
         *,
-        filter: Optional[List] = None,
+        filter: list | None = None,
         **kwargs,
     ) -> None:
         """Add a PMTiles layer for efficient vector or raster tile serving.
@@ -1810,7 +1809,7 @@ class MapLibreMap(MapWidget):
         layer_id = layer_id or self._next_id("pmtiles")
 
         # Normalize popup config to pass to JS
-        popup_config: Optional[Dict[str, Any]] = None
+        popup_config: dict[str, Any] | None = None
         if popup is True or popup == "all":
             popup_config = {"enabled": True}
         elif isinstance(popup, list):
@@ -1847,7 +1846,7 @@ class MapLibreMap(MapWidget):
         # Listen for auto-discovered styles from JS
         if style is None and source_type == "vector":
 
-            def _on_discovered(data: Dict[str, Any]) -> None:
+            def _on_discovered(data: dict[str, Any]) -> None:
                 discovered_id = data.get("layerId", layer_id)
                 self._pmtiles_styles[discovered_id] = data.get("subLayers", [])
 
@@ -1866,7 +1865,7 @@ class MapLibreMap(MapWidget):
         self._add_to_layer_dict(layer_id, category)
 
     @property
-    def pmtiles_styles(self) -> Dict[str, List[Dict[str, Any]]]:
+    def pmtiles_styles(self) -> dict[str, list[dict[str, Any]]]:
         """Get auto-discovered PMTiles layer styles.
 
         Returns a dict keyed by layer_id, where each value is a list of
@@ -1906,12 +1905,12 @@ class MapLibreMap(MapWidget):
     def add_arc_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Any] = "source",
-        get_target_position: Union[str, Any] = "target",
-        get_source_color: Optional[List[int]] = None,
-        get_target_color: Optional[List[int]] = None,
-        get_width: Union[float, str] = 1,
+        name: str | None = None,
+        get_source_position: str | Any = "source",
+        get_target_position: str | Any = "target",
+        get_source_color: list[int] | None = None,
+        get_target_color: list[int] | None = None,
+        get_width: float | str = 1,
         get_height: float = 1,
         great_circle: bool = False,
         pickable: bool = True,
@@ -1994,17 +1993,17 @@ class MapLibreMap(MapWidget):
     def add_point_cloud_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "position",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_normal: Optional[Union[str, Any]] = None,
+        name: str | None = None,
+        get_position: str | Any = "position",
+        get_color: list[int] | str | None = None,
+        get_normal: str | Any | None = None,
         point_size: float = 2,
         size_units: str = "pixels",
         pickable: bool = True,
         opacity: float = 1.0,
         material: bool = True,
-        coordinate_system: Optional[int] = None,
-        coordinate_origin: Optional[List[float]] = None,
+        coordinate_system: int | None = None,
+        coordinate_origin: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Add a point cloud layer for 3D point visualization using deck.gl.
@@ -2085,11 +2084,11 @@ class MapLibreMap(MapWidget):
     def add_scatterplot_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_radius: Union[float, str] = 5,
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_radius: float | str = 5,
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
         radius_scale: float = 1,
         radius_min_pixels: float = 1,
         radius_max_pixels: float = 100,
@@ -2172,10 +2171,10 @@ class MapLibreMap(MapWidget):
     def add_path_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Any] = "path",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_width: Union[float, str] = 1,
+        name: str | None = None,
+        get_path: str | Any = "path",
+        get_color: list[int] | str | None = None,
+        get_width: float | str = 1,
         width_scale: float = 1,
         width_min_pixels: float = 1,
         pickable: bool = True,
@@ -2242,12 +2241,12 @@ class MapLibreMap(MapWidget):
     def add_polygon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Any] = "polygon",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_line_width: Union[float, str] = 1,
-        get_elevation: Union[float, str] = 0,
+        name: str | None = None,
+        get_polygon: str | Any = "polygon",
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_line_width: float | str = 1,
+        get_elevation: float | str = 0,
         extruded: bool = False,
         wireframe: bool = False,
         filled: bool = True,
@@ -2328,12 +2327,12 @@ class MapLibreMap(MapWidget):
     def add_hexagon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
         radius: float = 1000,
         elevation_scale: float = 4,
         extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -2406,13 +2405,13 @@ class MapLibreMap(MapWidget):
     def add_deck_heatmap_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_weight: float | str = 1,
         radius_pixels: float = 30,
         intensity: float = 1,
         threshold: float = 0.05,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         opacity: float = 1,
         **kwargs,
     ) -> None:
@@ -2484,12 +2483,12 @@ class MapLibreMap(MapWidget):
     def add_grid_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
         cell_size: float = 200,
         elevation_scale: float = 4,
         extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -2562,13 +2561,13 @@ class MapLibreMap(MapWidget):
     def add_icon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_icon: Union[str, Any] = "icon",
-        get_size: Union[float, str] = 20,
-        get_color: Optional[Union[List[int], str]] = None,
-        icon_atlas: Optional[str] = None,
-        icon_mapping: Optional[Dict] = None,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_icon: str | Any = "icon",
+        get_size: float | str = 20,
+        get_color: list[int] | str | None = None,
+        icon_atlas: str | None = None,
+        icon_mapping: dict | None = None,
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
@@ -2634,12 +2633,12 @@ class MapLibreMap(MapWidget):
     def add_text_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_text: Union[str, Any] = "text",
-        get_size: Union[float, str] = 12,
-        get_color: Optional[Union[List[int], str]] = None,
-        get_angle: Union[float, str] = 0,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_text: str | Any = "text",
+        get_size: float | str = 12,
+        get_color: list[int] | str | None = None,
+        get_angle: float | str = 0,
         text_anchor: str = "middle",
         alignment_baseline: str = "center",
         pickable: bool = True,
@@ -2710,12 +2709,12 @@ class MapLibreMap(MapWidget):
     def add_geojson_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_line_width: Union[float, str] = 1,
-        get_point_radius: Union[float, str] = 5,
-        get_elevation: Union[float, str] = 0,
+        name: str | None = None,
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_line_width: float | str = 1,
+        get_point_radius: float | str = 5,
+        get_elevation: float | str = 0,
         extruded: bool = False,
         wireframe: bool = False,
         filled: bool = True,
@@ -2798,11 +2797,11 @@ class MapLibreMap(MapWidget):
     def add_contour_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_weight: float | str = 1,
         cell_size: float = 200,
-        contours: Optional[List[Dict]] = None,
+        contours: list[dict] | None = None,
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
@@ -2873,11 +2872,11 @@ class MapLibreMap(MapWidget):
     def add_screen_grid_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_weight: float | str = 1,
         cell_size_pixels: float = 50,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -2948,10 +2947,10 @@ class MapLibreMap(MapWidget):
     def add_trips_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Any] = "waypoints",
-        get_timestamps: Union[str, Any] = "timestamps",
-        get_color: Optional[Union[List[int], str]] = None,
+        name: str | None = None,
+        get_path: str | Any = "waypoints",
+        get_timestamps: str | Any = "timestamps",
+        get_color: list[int] | str | None = None,
         width_min_pixels: float = 2,
         trail_length: float = 180,
         current_time: float = 0,
@@ -3023,11 +3022,11 @@ class MapLibreMap(MapWidget):
     def add_line_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Any] = "sourcePosition",
-        get_target_position: Union[str, Any] = "targetPosition",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_width: Union[float, str] = 1,
+        name: str | None = None,
+        get_source_position: str | Any = "sourcePosition",
+        get_target_position: str | Any = "targetPosition",
+        get_color: list[int] | str | None = None,
+        get_width: float | str = 1,
         width_min_pixels: float = 1,
         pickable: bool = True,
         opacity: float = 0.8,
@@ -3093,7 +3092,7 @@ class MapLibreMap(MapWidget):
         self,
         layer_type: str,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add a generic deck.gl layer to the map.
@@ -3157,11 +3156,11 @@ class MapLibreMap(MapWidget):
     def add_column_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 1000,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_elevation: float | str = 1000,
         radius: float = 1000,
         disk_resolution: int = 20,
         elevation_scale: float = 1,
@@ -3244,14 +3243,14 @@ class MapLibreMap(MapWidget):
     def add_bitmap_layer(
         self,
         image: str,
-        bounds: List[float],
-        name: Optional[str] = None,
+        bounds: list[float],
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         pickable: bool = False,
         desaturate: float = 0,
-        transparent_color: Optional[List[int]] = None,
-        tint_color: Optional[List[int]] = None,
+        transparent_color: list[int] | None = None,
+        tint_color: list[int] | None = None,
         **kwargs,
     ) -> None:
         """Add a bitmap layer for image overlay with GPU rendering using deck.gl.
@@ -3305,11 +3304,11 @@ class MapLibreMap(MapWidget):
     def add_solid_polygon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Any] = "polygon",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 0,
+        name: str | None = None,
+        get_polygon: str | Any = "polygon",
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_elevation: float | str = 0,
         filled: bool = True,
         extruded: bool = False,
         wireframe: bool = False,
@@ -3376,10 +3375,10 @@ class MapLibreMap(MapWidget):
     def add_grid_cell_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 1000,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_color: list[int] | str | None = None,
+        get_elevation: float | str = 1000,
         cell_size: float = 200,
         coverage: float = 1,
         elevation_scale: float = 1,
@@ -3453,7 +3452,7 @@ class MapLibreMap(MapWidget):
         point_budget: int = 1000000,
         pickable: bool = False,
         auto_zoom: bool = True,
-        copc_loading_mode: Optional[str] = None,
+        copc_loading_mode: str | None = None,
         streaming_point_budget: int = 5000000,
         panel_max_height: int = 600,
         **kwargs,
@@ -3508,8 +3507,8 @@ class MapLibreMap(MapWidget):
 
     def add_lidar_layer(
         self,
-        source: Union[str, Path],
-        name: Optional[str] = None,
+        source: str | Path,
+        name: str | None = None,
         color_scheme: str = "elevation",
         point_size: float = 2,
         opacity: float = 1.0,
@@ -3602,7 +3601,7 @@ class MapLibreMap(MapWidget):
         }
         self._add_to_layer_dict(layer_id, "LiDAR")
 
-    def remove_lidar_layer(self, layer_id: Optional[str] = None) -> None:
+    def remove_lidar_layer(self, layer_id: str | None = None) -> None:
         """Remove a LiDAR layer.
 
         Args:
@@ -3652,7 +3651,7 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_fill_color: str = "steelblue",
@@ -3705,7 +3704,7 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_colormap: str = "viridis",
@@ -3761,11 +3760,11 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_variable: str = "",
-        default_clim: Optional[Tuple[float, float]] = None,
+        default_clim: tuple[float, float] | None = None,
         **kwargs,
     ) -> None:
         """Add a Zarr layer control for loading Zarr datasets via UI.
@@ -3811,7 +3810,7 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_fill_color: str = "#3388ff",
@@ -3863,18 +3862,18 @@ class MapLibreMap(MapWidget):
     def add_control_grid(
         self,
         position: str = "top-right",
-        default_controls: Optional[List[str]] = None,
-        exclude: Optional[List[str]] = None,
-        rows: Optional[int] = None,
-        columns: Optional[int] = None,
+        default_controls: list[str] | None = None,
+        exclude: list[str] | None = None,
+        rows: int | None = None,
+        columns: int | None = None,
         collapsed: bool = True,
         collapsible: bool = True,
         title: str = "",
         show_row_column_controls: bool = True,
         gap: int = 2,
-        basemap_style_url: Optional[str] = None,
-        exclude_layers: Optional[List[str]] = None,
-        bookmark_options: Optional[Dict[str, Any]] = None,
+        basemap_style_url: str | None = None,
+        exclude_layers: list[str] | None = None,
+        bookmark_options: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
         """Add a ControlGrid with all default tools or a custom subset.
@@ -3925,7 +3924,7 @@ class MapLibreMap(MapWidget):
             ...     collapsed=True,
             ... )
         """
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
             "collapsible": collapsible,
@@ -3991,11 +3990,11 @@ class MapLibreMap(MapWidget):
         units: str = "",
         orientation: str = "horizontal",
         position: str = "bottom-right",
-        bar_thickness: Optional[int] = None,
-        bar_length: Optional[int] = None,
-        ticks: Optional[Dict] = None,
-        opacity: Optional[float] = None,
-        colorbar_id: Optional[str] = None,
+        bar_thickness: int | None = None,
+        bar_length: int | None = None,
+        ticks: dict | None = None,
+        opacity: float | None = None,
+        colorbar_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a continuous gradient colorbar to the map.
@@ -4035,7 +4034,7 @@ class MapLibreMap(MapWidget):
 
         cbar_id = colorbar_id or self._next_id("colorbar")
 
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "colormap": colormap,
             "vmin": vmin,
             "vmax": vmax,
@@ -4071,7 +4070,7 @@ class MapLibreMap(MapWidget):
             },
         }
 
-    def remove_colorbar(self, colorbar_id: Optional[str] = None) -> None:
+    def remove_colorbar(self, colorbar_id: str | None = None) -> None:
         """Remove a colorbar from the map.
 
         Args:
@@ -4092,7 +4091,7 @@ class MapLibreMap(MapWidget):
                 del controls[colorbar_id]
                 self._controls = controls
 
-    def update_colorbar(self, colorbar_id: Optional[str] = None, **kwargs) -> None:
+    def update_colorbar(self, colorbar_id: str | None = None, **kwargs) -> None:
         """Update an existing colorbar's properties.
 
         Args:
@@ -4110,7 +4109,7 @@ class MapLibreMap(MapWidget):
         if colorbar_id not in self._controls:
             raise ValueError(f"Colorbar '{colorbar_id}' not found")
 
-        js_kwargs: Dict[str, Any] = {"colorbarId": colorbar_id}
+        js_kwargs: dict[str, Any] = {"colorbarId": colorbar_id}
         key_map = {
             "bar_thickness": "barThickness",
             "bar_length": "barLength",
@@ -4338,8 +4337,8 @@ class MapLibreMap(MapWidget):
         show_path_direction_arrows: bool = False,
         path_direction_arrow_spacing: int = 48,
         path_direction_arrow_size: int = 11,
-        path_direction_arrow_color: Optional[str] = None,
-        preload_url: Optional[str] = None,
+        path_direction_arrow_color: str | None = None,
+        preload_url: str | None = None,
         fit_bounds_on_load: bool = True,
         fit_bounds_padding: int = 50,
         show_objects: bool = True,
@@ -4433,9 +4432,9 @@ class MapLibreMap(MapWidget):
     def load_geophoto_urls(
         self,
         trajectory_geojson_url: str,
-        trajectory_json_url: Optional[str] = None,
-        objects_url: Optional[str] = None,
-        image_base_path: Optional[str] = None,
+        trajectory_json_url: str | None = None,
+        objects_url: str | None = None,
+        image_base_path: str | None = None,
     ) -> None:
         """Load GeoPhoto data from individual URLs.
 
@@ -4445,7 +4444,7 @@ class MapLibreMap(MapWidget):
             objects_url: URL to objects.geojson file with detected objects.
             image_base_path: Base URL path for resolving image filenames.
         """
-        js_kwargs: Dict[str, str] = {"trajectoryGeojsonUrl": trajectory_geojson_url}
+        js_kwargs: dict[str, str] = {"trajectoryGeojsonUrl": trajectory_geojson_url}
         if trajectory_json_url is not None:
             js_kwargs["trajectoryJsonUrl"] = trajectory_json_url
         if objects_url is not None:
@@ -4489,9 +4488,9 @@ class MapLibreMap(MapWidget):
     def add_flatgeobuf(
         self,
         url: str,
-        name: Optional[str] = None,
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
+        name: str | None = None,
+        layer_type: str | None = None,
+        paint: dict | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -4593,10 +4592,10 @@ class MapLibreMap(MapWidget):
         self,
         layer_id: str,
         layer_type: str,
-        source: Union[str, Dict],
-        paint: Optional[Dict] = None,
-        layout: Optional[Dict] = None,
-        before_id: Optional[str] = None,
+        source: str | dict,
+        paint: dict | None = None,
+        layout: dict | None = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a generic layer to the map.
@@ -4644,7 +4643,7 @@ class MapLibreMap(MapWidget):
         Args:
             layer_id: Layer identifier to remove
         """
-        source_id: Optional[str] = None
+        source_id: str | None = None
         if layer_id in self._layers:
             layers = dict(self._layers)
             removed = layers.pop(layer_id)
@@ -4713,7 +4712,7 @@ class MapLibreMap(MapWidget):
         """
         self.call_js_method("setLayoutProperty", layer_id, property_name, value)
 
-    def move_layer(self, layer_id: str, before_id: Optional[str] = None) -> None:
+    def move_layer(self, layer_id: str, before_id: str | None = None) -> None:
         """Move a layer in the layer stack.
 
         Args:
@@ -4726,7 +4725,7 @@ class MapLibreMap(MapWidget):
         """
         self.call_js_method("moveLayer", layer_id, before_id)
 
-    def get_layer(self, layer_id: str) -> Optional[Dict]:
+    def get_layer(self, layer_id: str) -> dict | None:
         """Get layer configuration by ID.
 
         Args:
@@ -4737,7 +4736,7 @@ class MapLibreMap(MapWidget):
         """
         return self._layers.get(layer_id)
 
-    def get_layer_ids(self) -> List[str]:
+    def get_layer_ids(self) -> list[str]:
         """Get list of all layer IDs.
 
         Returns:
@@ -4748,8 +4747,8 @@ class MapLibreMap(MapWidget):
     def add_popup(
         self,
         layer_id: str,
-        properties: Optional[List[str]] = None,
-        template: Optional[str] = None,
+        properties: list[str] | None = None,
+        template: str | None = None,
         **kwargs,
     ) -> None:
         """Add popup on click for a layer.
@@ -4831,8 +4830,8 @@ class MapLibreMap(MapWidget):
     def add_image_layer(
         self,
         url: str,
-        coordinates: List[List[float]],
-        name: Optional[str] = None,
+        coordinates: list[list[float]],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -4934,15 +4933,15 @@ class MapLibreMap(MapWidget):
         panel_min_width: int = 320,
         panel_max_width: int = 720,
         default_provider: str = "openai-responses",
-        default_model: Optional[Union[str, Dict[str, str]]] = None,
+        default_model: str | dict[str, str] | None = None,
         storage_prefix: str = "geoagent.maplibre",
         allow_code_execution_default: bool = True,
         allow_destructive_tools_default: bool = True,
         show_permission_toggles: bool = False,
-        api_keys: Optional[Dict[str, str]] = None,
+        api_keys: dict[str, str] | None = None,
         use_env_api_keys: bool = True,
-        earth_engine: Optional[Dict[str, Any]] = None,
-        basemaps: Optional[Dict[str, Any]] = None,
+        earth_engine: dict[str, Any] | None = None,
+        basemaps: dict[str, Any] | None = None,
         class_name: str = "",
         **kwargs,
     ) -> None:
@@ -5002,7 +5001,7 @@ class MapLibreMap(MapWidget):
             ... )
         """
         position = self._validate_position(position)
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
             "title": title,
@@ -5018,7 +5017,7 @@ class MapLibreMap(MapWidget):
         }
         if default_model is not None:
             js_kwargs["defaultModel"] = default_model
-        provider_api_keys: Dict[str, str] = {}
+        provider_api_keys: dict[str, str] = {}
         if use_env_api_keys:
             provider_api_keys.update(_get_geoagent_api_keys_from_env())
         explicit_api_keys = api_keys if api_keys is not None else kwargs.get("apiKeys")
@@ -5080,13 +5079,13 @@ class MapLibreMap(MapWidget):
         self.call_js_method("setGeoAgentState", **state)
 
     @property
-    def geoagent_state(self) -> Dict[str, Any]:
+    def geoagent_state(self) -> dict[str, Any]:
         """Latest GeoAgent state emitted by the browser control."""
         return dict(self._geoagent_state)
 
     def add_layer_control(
         self,
-        layers: Optional[List[str]] = None,
+        layers: list[str] | None = None,
         position: str = "top-right",
         collapsed: bool = True,
     ) -> None:
@@ -5120,11 +5119,11 @@ class MapLibreMap(MapWidget):
     def add_legend(
         self,
         title: str,
-        labels: List[str],
-        colors: List[str],
+        labels: list[str],
+        colors: list[str],
         position: str = "bottom-right",
         opacity: float = 1.0,
-        legend_id: Optional[str] = None,
+        legend_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a floating legend control to the map.
@@ -5200,7 +5199,7 @@ class MapLibreMap(MapWidget):
             },
         }
 
-    def remove_legend(self, legend_id: Optional[str] = None) -> None:
+    def remove_legend(self, legend_id: str | None = None) -> None:
         """Remove a legend control from the map.
 
         Args:
@@ -5225,10 +5224,10 @@ class MapLibreMap(MapWidget):
     def update_legend(
         self,
         legend_id: str,
-        title: Optional[str] = None,
-        labels: Optional[List[str]] = None,
-        colors: Optional[List[str]] = None,
-        opacity: Optional[float] = None,
+        title: str | None = None,
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        opacity: float | None = None,
         **kwargs,
     ) -> None:
         """Update an existing legend's properties.
@@ -5285,8 +5284,8 @@ class MapLibreMap(MapWidget):
     def add_draw_control(
         self,
         position: str = "top-right",
-        draw_modes: Optional[List[str]] = None,
-        edit_modes: Optional[List[str]] = None,
+        draw_modes: list[str] | None = None,
+        edit_modes: list[str] | None = None,
         collapsed: bool = False,
         **kwargs,
     ) -> None:
@@ -5336,7 +5335,7 @@ class MapLibreMap(MapWidget):
             },
         }
 
-    def get_draw_data(self) -> Dict:
+    def get_draw_data(self) -> dict:
         """Get the current drawn features as GeoJSON.
 
         Returns:
@@ -5350,11 +5349,11 @@ class MapLibreMap(MapWidget):
         return self._draw_data or {"type": "FeatureCollection", "features": []}
 
     @property
-    def draw_data(self) -> Dict:
+    def draw_data(self) -> dict:
         """Property to access current draw data."""
         return self._draw_data or {"type": "FeatureCollection", "features": []}
 
-    def load_draw_data(self, geojson: Dict) -> None:
+    def load_draw_data(self, geojson: dict) -> None:
         """Load GeoJSON features into the drawing layer.
 
         Args:
@@ -5370,8 +5369,8 @@ class MapLibreMap(MapWidget):
 
     def save_draw_data(
         self,
-        filepath: Union[str, Path],
-        driver: Optional[str] = None,
+        filepath: str | Path,
+        driver: str | None = None,
     ) -> None:
         """Save drawn features to a file.
 
@@ -5420,14 +5419,14 @@ class MapLibreMap(MapWidget):
         data: Any,
         cluster_radius: int = 50,
         cluster_max_zoom: int = 14,
-        cluster_colors: Optional[List[str]] = None,
-        cluster_steps: Optional[List[int]] = None,
+        cluster_colors: list[str] | None = None,
+        cluster_steps: list[int] | None = None,
         cluster_min_radius: int = 15,
         cluster_max_radius: int = 30,
         unclustered_color: str = "#11b4da",
         unclustered_radius: int = 8,
         show_cluster_count: bool = True,
-        name: Optional[str] = None,
+        name: str | None = None,
         zoom_on_click: bool = True,
         fit_bounds: bool = True,
         **kwargs,
@@ -5544,14 +5543,14 @@ class MapLibreMap(MapWidget):
         cmap: str = "viridis",
         classification: str = "quantile",
         k: int = 5,
-        breaks: Optional[List[float]] = None,
+        breaks: list[float] | None = None,
         fill_opacity: float = 0.7,
         line_color: str = "#000000",
         line_width: float = 1,
         legend: bool = True,
-        legend_title: Optional[str] = None,
+        legend_title: str | None = None,
         hover: bool = True,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -5602,9 +5601,9 @@ class MapLibreMap(MapWidget):
             ... )
         """
         from .utils import (
-            get_choropleth_colors,
-            compute_breaks,
             build_step_expression,
+            compute_breaks,
+            get_choropleth_colors,
         )
 
         layer_name = layer_id or self._next_id("choropleth")
@@ -5702,7 +5701,7 @@ class MapLibreMap(MapWidget):
         fill_extrusion_opacity: float = 0.6,
         height_property: str = "render_height",
         base_property: str = "render_min_height",
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add 3D building extrusions from vector tiles.
@@ -5785,7 +5784,7 @@ class MapLibreMap(MapWidget):
         show_trail: bool = False,
         trail_color: str = "#3388ff",
         trail_width: float = 3,
-        animation_id: Optional[str] = None,
+        animation_id: str | None = None,
         **kwargs,
     ) -> str:
         """Animate a marker along a route.
@@ -5935,8 +5934,8 @@ class MapLibreMap(MapWidget):
     def add_hover_effect(
         self,
         layer_id: str,
-        highlight_color: Optional[str] = None,
-        highlight_opacity: Optional[float] = None,
+        highlight_color: str | None = None,
+        highlight_opacity: float | None = None,
         highlight_outline_width: float = 2,
         **kwargs,
     ) -> None:
@@ -6035,7 +6034,7 @@ class MapLibreMap(MapWidget):
     def set_filter(
         self,
         layer_id: str,
-        filter_expression: Optional[List] = None,
+        filter_expression: list | None = None,
     ) -> None:
         """Set or clear a filter on a map layer.
 
@@ -6058,10 +6057,10 @@ class MapLibreMap(MapWidget):
 
     def query_rendered_features(
         self,
-        geometry: Optional[Any] = None,
-        layers: Optional[List[str]] = None,
-        filter_expression: Optional[List] = None,
-    ) -> Dict:
+        geometry: Any | None = None,
+        layers: list[str] | None = None,
+        filter_expression: list | None = None,
+    ) -> dict:
         """Query features currently rendered on the map.
 
         Results are stored in the `queried_features` property.
@@ -6082,7 +6081,7 @@ class MapLibreMap(MapWidget):
             >>> m.query_rendered_features(layers=["states-layer"])
             >>> features = m.queried_features
         """
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         if geometry is not None:
             kwargs["geometry"] = geometry
         if layers is not None:
@@ -6096,9 +6095,9 @@ class MapLibreMap(MapWidget):
     def query_source_features(
         self,
         source_id: str,
-        source_layer: Optional[str] = None,
-        filter_expression: Optional[List] = None,
-    ) -> Dict:
+        source_layer: str | None = None,
+        filter_expression: list | None = None,
+    ) -> dict:
         """Query features from a source, including features not currently visible.
 
         Results are stored in the `queried_features` property.
@@ -6115,7 +6114,7 @@ class MapLibreMap(MapWidget):
             >>> m.query_source_features("states-source")
             >>> features = m.queried_features
         """
-        kwargs: Dict[str, Any] = {"sourceId": source_id}
+        kwargs: dict[str, Any] = {"sourceId": source_id}
         if source_layer is not None:
             kwargs["sourceLayer"] = source_layer
         if filter_expression is not None:
@@ -6125,7 +6124,7 @@ class MapLibreMap(MapWidget):
         return self._queried_features
 
     @property
-    def queried_features(self) -> Dict:
+    def queried_features(self) -> dict:
         """Get the most recent query results.
 
         Returns:
@@ -6139,9 +6138,9 @@ class MapLibreMap(MapWidget):
 
     def add_video_layer(
         self,
-        urls: List[str],
-        coordinates: List[List[float]],
-        name: Optional[str] = None,
+        urls: list[str],
+        coordinates: list[list[float]],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -6356,8 +6355,8 @@ class MapLibreMap(MapWidget):
     def add_tooltip(
         self,
         layer_id: str,
-        template: Optional[str] = None,
-        properties: Optional[List[str]] = None,
+        template: str | None = None,
+        properties: list[str] | None = None,
     ) -> None:
         """Add a tooltip that shows on feature hover.
 
@@ -6512,7 +6511,7 @@ class MapLibreMap(MapWidget):
         self,
         layer_id: str,
         position: str = "top-right",
-        label: Optional[str] = None,
+        label: str | None = None,
     ) -> None:
         """Add a UI slider to control layer opacity.
 
@@ -6547,7 +6546,7 @@ class MapLibreMap(MapWidget):
 
     def add_style_switcher(
         self,
-        styles: Dict[str, str],
+        styles: dict[str, str],
         position: str = "top-right",
     ) -> None:
         """Add a dropdown to switch between map styles.
@@ -6580,8 +6579,8 @@ class MapLibreMap(MapWidget):
 
     def get_visible_features(
         self,
-        layers: Optional[List[str]] = None,
-    ) -> Optional[Dict]:
+        layers: list[str] | None = None,
+    ) -> dict | None:
         """Get all features currently visible in the viewport.
 
         This triggers a query to the JavaScript side. The result is
@@ -6610,10 +6609,11 @@ class MapLibreMap(MapWidget):
             self.call_js_method("getVisibleFeatures", layers=layers)
         features = self._queried_features
         if features and "data" in features:
-            return features["data"]
+            result: dict[str, Any] = features["data"]
+            return result
         return None
 
-    def to_geojson(self, layer_id: Optional[str] = None) -> Optional[Dict]:
+    def to_geojson(self, layer_id: str | None = None) -> dict | None:
         """Get layer data as GeoJSON.
 
         This triggers a query to the JavaScript side. The result is
@@ -6642,10 +6642,11 @@ class MapLibreMap(MapWidget):
             self.call_js_method("getLayerData", sourceId=layer_id)
         features = self._queried_features
         if features and "data" in features:
-            return features["data"]
+            result: dict[str, Any] = features["data"]
+            return result
         return None
 
-    def to_geopandas(self, layer_id: Optional[str] = None) -> Any:
+    def to_geopandas(self, layer_id: str | None = None) -> Any:
         """Get layer data as a GeoDataFrame.
 
         Requires geopandas to be installed. Works the same as
@@ -6682,13 +6683,13 @@ class MapLibreMap(MapWidget):
     def add_plugin(
         self,
         name: str,
-        js_url: Optional[str] = None,
-        js_code: Optional[str] = None,
-        css_url: Optional[str] = None,
-        css_code: Optional[str] = None,
+        js_url: str | None = None,
+        js_code: str | None = None,
+        css_url: str | None = None,
+        css_code: str | None = None,
         module: bool = False,
-        init_function: Optional[str] = None,
-        config: Optional[Dict[str, Any]] = None,
+        init_function: str | None = None,
+        config: dict[str, Any] | None = None,
     ) -> None:
         """Load a private plugin dynamically into the map widget.
 
@@ -6757,7 +6758,7 @@ class MapLibreMap(MapWidget):
                 f"Plugin '{name}' is already loaded. Call remove_plugin() first."
             )
 
-        descriptor: Dict[str, Any] = {
+        descriptor: dict[str, Any] = {
             "name": name,
             "js_url": js_url,
             "js_code": js_code,

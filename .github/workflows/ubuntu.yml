@@ -25,8 +25,16 @@ jobs:
             - name: Install JS dependencies
               run: npm install --legacy-peer-deps
 
+            - name: Run TypeScript typecheck and lint
+              run: |
+                  npm run typecheck
+                  npx eslint src/ --quiet
+
             - name: Run TypeScript tests
               run: npm test
+
+            - name: Check bundle size budgets
+              run: node scripts/check_bundle_size.mjs
 
             # - name: Install GDAL system dependencies
             #   run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
@@ -46,7 +54,12 @@ jobs:
 
             - name: Install test dependencies
               run: |
-                  uv pip install pytest pytest-cov nbmake
+                  uv pip install pytest pytest-cov nbmake ruff mypy
+
+            - name: Run Python lint and typecheck
+              run: |
+                  uv run ruff check anymap_ts tests/python
+                  uv run mypy anymap_ts
 
             - name: Test import
               run: |

@@ -2,8 +2,9 @@
 
 import json
 import os
-import pytest
 from unittest.mock import patch
+
+import pytest
 
 from anymap_ts.keplergl import KeplerGLMap
 

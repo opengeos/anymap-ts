@@ -3,8 +3,7 @@
  */
 
 import type { Map as MapLibreMap } from 'maplibre-gl';
-import { LayerControl } from 'maplibre-gl-layer-control';
-import type { CustomLayerAdapter } from 'maplibre-gl-layer-control';
+import { LayerControl, type CustomLayerAdapter } from 'maplibre-gl-layer-control';
 import type { ControlPosition } from '../../types/maplibre';
 
 export interface LayerControlOptions {

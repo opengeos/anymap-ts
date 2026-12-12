@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 from urllib.parse import urlencode
 
 import traitlets
@@ -12,12 +12,12 @@ import traitlets
 from .base import MapWidget
 from .basemaps import get_basemap_url
 from .utils import (
-    gdf_to_geojson,
-    to_geojson,
-    get_bounds,
-    infer_layer_type,
-    get_default_paint,
     fetch_geojson,
+    gdf_to_geojson,
+    get_bounds,
+    get_default_paint,
+    infer_layer_type,
+    to_geojson,
 )
 
 # Path to bundled static assets
@@ -55,7 +55,7 @@ class MapboxMap(MapWidget):
     _css = STATIC_DIR / "mapbox.css"
 
     @classmethod
-    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split Mapbox CDN entry with flat-bundle fallback."""
         js_name, css_name, _ = super()._cdn_asset_paths()
         if js_name != "mapbox.js":
@@ -74,7 +74,7 @@ class MapboxMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
@@ -82,8 +82,8 @@ class MapboxMap(MapWidget):
         bearing: float = 0.0,
         pitch: float = 0.0,
         max_pitch: float = 85.0,
-        access_token: Optional[str] = None,
-        controls: Optional[Dict[str, Any]] = None,
+        access_token: str | None = None,
+        controls: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Initialize a Mapbox map.
@@ -126,7 +126,7 @@ class MapboxMap(MapWidget):
         self._layer_dict = {"Background": []}
 
         # Storage for auto-discovered PMTiles layer styles
-        self._pmtiles_styles: Dict[str, List[Dict[str, Any]]] = {}
+        self._pmtiles_styles: dict[str, list[dict[str, Any]]] = {}
 
         # Add default controls
         if controls is None:
@@ -202,7 +202,7 @@ class MapboxMap(MapWidget):
     def add_basemap(
         self,
         basemap: str = "mapbox://styles/mapbox/streets-v12",
-        attribution: Optional[str] = None,
+        attribution: str | None = None,
         **kwargs,
     ) -> None:
         """Add a basemap layer.
@@ -257,9 +257,9 @@ class MapboxMap(MapWidget):
     def add_vector(
         self,
         data: Any,
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
-        name: Optional[str] = None,
+        layer_type: str | None = None,
+        paint: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -321,10 +321,10 @@ class MapboxMap(MapWidget):
 
     def add_geojson(
         self,
-        data: Union[str, Dict],
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
-        name: Optional[str] = None,
+        data: str | dict,
+        layer_type: str | None = None,
+        paint: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -354,7 +354,7 @@ class MapboxMap(MapWidget):
     def add_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
@@ -396,13 +396,13 @@ class MapboxMap(MapWidget):
     def add_raster(
         self,
         source: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
-        indexes: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        nodata: Optional[float] = None,
+        indexes: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        nodata: float | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -417,7 +417,7 @@ class MapboxMap(MapWidget):
 
         client = TileClient(source)
 
-        tile_params = {}
+        tile_params: dict[str, Any] = {}
         if indexes:
             tile_params["indexes"] = indexes
         if colormap:
@@ -446,13 +446,13 @@ class MapboxMap(MapWidget):
 
     def add_stac_layer(
         self,
-        url: Optional[str] = None,
-        item: Optional[Any] = None,
-        assets: Optional[List[str]] = None,
-        colormap: Optional[str] = None,
-        rescale: Optional[List[float]] = None,
+        url: str | None = None,
+        item: Any | None = None,
+        assets: list[str] | None = None,
+        colormap: str | None = None,
+        rescale: list[float] | None = None,
         opacity: float = 1.0,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "STAC",
         fit_bounds: bool = True,
@@ -523,12 +523,12 @@ class MapboxMap(MapWidget):
     def add_heatmap(
         self,
         data: Any,
-        weight_property: Optional[str] = None,
+        weight_property: str | None = None,
         radius: int = 20,
         intensity: float = 1.0,
-        colormap: Optional[List] = None,
+        colormap: list | None = None,
         opacity: float = 0.8,
-        name: Optional[str] = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -552,7 +552,7 @@ class MapboxMap(MapWidget):
                 [1, "rgb(178,24,43)"],
             ]
 
-        paint = {
+        paint: dict[str, Any] = {
             "heatmap-radius": radius,
             "heatmap-intensity": intensity,
             "heatmap-opacity": opacity,
@@ -596,14 +596,14 @@ class MapboxMap(MapWidget):
     def add_cog_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         debug: bool = False,
         debug_opacity: float = 0.25,
         max_error: float = 0.125,
         fit_bounds: bool = True,
-        before_id: Optional[str] = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a Cloud Optimized GeoTIFF (COG) layer using deck.gl-raster.
@@ -667,17 +667,17 @@ class MapboxMap(MapWidget):
         self,
         url: str,
         variable: str,
-        name: Optional[str] = None,
-        colormap: Optional[List[str]] = None,
-        clim: Optional[Tuple[float, float]] = None,
+        name: str | None = None,
+        colormap: list[str] | None = None,
+        clim: tuple[float, float] | None = None,
         opacity: float = 1.0,
-        selector: Optional[Dict[str, Any]] = None,
+        selector: dict[str, Any] | None = None,
         minzoom: int = 0,
         maxzoom: int = 22,
-        fill_value: Optional[float] = None,
-        spatial_dimensions: Optional[Dict[str, str]] = None,
-        zarr_version: Optional[int] = None,
-        bounds: Optional[List[float]] = None,
+        fill_value: float | None = None,
+        spatial_dimensions: dict[str, str] | None = None,
+        zarr_version: int | None = None,
+        bounds: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Add a Zarr dataset layer for visualizing multidimensional array data."""
@@ -719,13 +719,13 @@ class MapboxMap(MapWidget):
     def update_zarr_layer(
         self,
         layer_id: str,
-        selector: Optional[Dict[str, Any]] = None,
-        clim: Optional[Tuple[float, float]] = None,
-        colormap: Optional[List[str]] = None,
-        opacity: Optional[float] = None,
+        selector: dict[str, Any] | None = None,
+        clim: tuple[float, float] | None = None,
+        colormap: list[str] | None = None,
+        opacity: float | None = None,
     ) -> None:
         """Update a Zarr layer's properties dynamically."""
-        update_kwargs: Dict[str, Any] = {"id": layer_id}
+        update_kwargs: dict[str, Any] = {"id": layer_id}
         if selector is not None:
             update_kwargs["selector"] = selector
         if clim is not None:
@@ -739,14 +739,14 @@ class MapboxMap(MapWidget):
     def add_pmtiles_layer(
         self,
         url: str,
-        layer_id: Optional[str] = None,
-        style: Optional[Dict[str, Any]] = None,
+        layer_id: str | None = None,
+        style: dict[str, Any] | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         fit_bounds: bool = False,
         source_type: str = "vector",
         prefix: str = "",
-        popup: Optional[Union[bool, List[str], str]] = None,
+        popup: bool | list[str] | str | None = None,
         **kwargs,
     ) -> None:
         """Add a PMTiles layer for efficient vector or raster tile serving.
@@ -777,7 +777,7 @@ class MapboxMap(MapWidget):
         """
         layer_id = layer_id or self._next_id("pmtiles")
 
-        popup_config: Optional[Dict[str, Any]] = None
+        popup_config: dict[str, Any] | None = None
         if popup is True or popup == "all":
             popup_config = {"enabled": True}
         elif isinstance(popup, list):
@@ -803,7 +803,7 @@ class MapboxMap(MapWidget):
         # Listen for auto-discovered styles from JS
         if style is None and source_type == "vector":
 
-            def _on_discovered(data: Dict[str, Any]) -> None:
+            def _on_discovered(data: dict[str, Any]) -> None:
                 discovered_id = data.get("layerId", layer_id)
                 self._pmtiles_styles[discovered_id] = data.get("subLayers", [])
 
@@ -822,7 +822,7 @@ class MapboxMap(MapWidget):
         self._add_to_layer_dict(layer_id, category)
 
     @property
-    def pmtiles_styles(self) -> Dict[str, List[Dict[str, Any]]]:
+    def pmtiles_styles(self) -> dict[str, list[dict[str, Any]]]:
         """Get auto-discovered PMTiles layer styles.
 
         Returns a dict keyed by layer_id, where each value is a list of
@@ -846,12 +846,12 @@ class MapboxMap(MapWidget):
     def add_arc_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Any] = "source",
-        get_target_position: Union[str, Any] = "target",
-        get_source_color: Optional[List[int]] = None,
-        get_target_color: Optional[List[int]] = None,
-        get_width: Union[float, str] = 1,
+        name: str | None = None,
+        get_source_position: str | Any = "source",
+        get_target_position: str | Any = "target",
+        get_source_color: list[int] | None = None,
+        get_target_color: list[int] | None = None,
+        get_width: float | str = 1,
         get_height: float = 1,
         great_circle: bool = False,
         pickable: bool = True,
@@ -930,17 +930,17 @@ class MapboxMap(MapWidget):
     def add_point_cloud_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "position",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_normal: Optional[Union[str, Any]] = None,
+        name: str | None = None,
+        get_position: str | Any = "position",
+        get_color: list[int] | str | None = None,
+        get_normal: str | Any | None = None,
         point_size: float = 2,
         size_units: str = "pixels",
         pickable: bool = True,
         opacity: float = 1.0,
         material: bool = True,
-        coordinate_system: Optional[int] = None,
-        coordinate_origin: Optional[List[float]] = None,
+        coordinate_system: int | None = None,
+        coordinate_origin: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Add a point cloud layer for 3D point visualization using deck.gl.
@@ -1012,11 +1012,11 @@ class MapboxMap(MapWidget):
     def add_scatterplot_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_radius: Union[float, str] = 5,
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_radius: float | str = 5,
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
         radius_scale: float = 1,
         radius_min_pixels: float = 1,
         radius_max_pixels: float = 100,
@@ -1059,10 +1059,10 @@ class MapboxMap(MapWidget):
     def add_path_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Any] = "path",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_width: Union[float, str] = 1,
+        name: str | None = None,
+        get_path: str | Any = "path",
+        get_color: list[int] | str | None = None,
+        get_width: float | str = 1,
         width_scale: float = 1,
         width_min_pixels: float = 1,
         pickable: bool = True,
@@ -1093,12 +1093,12 @@ class MapboxMap(MapWidget):
     def add_polygon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Any] = "polygon",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_line_width: Union[float, str] = 1,
-        get_elevation: Union[float, str] = 0,
+        name: str | None = None,
+        get_polygon: str | Any = "polygon",
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_line_width: float | str = 1,
+        get_elevation: float | str = 0,
         extruded: bool = False,
         wireframe: bool = False,
         filled: bool = True,
@@ -1137,12 +1137,12 @@ class MapboxMap(MapWidget):
     def add_hexagon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
         radius: float = 1000,
         elevation_scale: float = 4,
         extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -1180,13 +1180,13 @@ class MapboxMap(MapWidget):
     def add_deck_heatmap_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_weight: float | str = 1,
         radius_pixels: float = 30,
         intensity: float = 1,
         threshold: float = 0.05,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         opacity: float = 1,
         **kwargs,
     ) -> None:
@@ -1226,12 +1226,12 @@ class MapboxMap(MapWidget):
     def add_grid_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
         cell_size: float = 200,
         elevation_scale: float = 4,
         extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -1269,13 +1269,13 @@ class MapboxMap(MapWidget):
     def add_icon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_icon: Union[str, Any] = "icon",
-        get_size: Union[float, str] = 20,
-        get_color: Optional[Union[List[int], str]] = None,
-        icon_atlas: Optional[str] = None,
-        icon_mapping: Optional[Dict] = None,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_icon: str | Any = "icon",
+        get_size: float | str = 20,
+        get_color: list[int] | str | None = None,
+        icon_atlas: str | None = None,
+        icon_mapping: dict | None = None,
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
@@ -1305,12 +1305,12 @@ class MapboxMap(MapWidget):
     def add_text_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_text: Union[str, Any] = "text",
-        get_size: Union[float, str] = 12,
-        get_color: Optional[Union[List[int], str]] = None,
-        get_angle: Union[float, str] = 0,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_text: str | Any = "text",
+        get_size: float | str = 12,
+        get_color: list[int] | str | None = None,
+        get_angle: float | str = 0,
         text_anchor: str = "middle",
         alignment_baseline: str = "center",
         pickable: bool = True,
@@ -1343,12 +1343,12 @@ class MapboxMap(MapWidget):
     def add_geojson_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_line_width: Union[float, str] = 1,
-        get_point_radius: Union[float, str] = 5,
-        get_elevation: Union[float, str] = 0,
+        name: str | None = None,
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_line_width: float | str = 1,
+        get_point_radius: float | str = 5,
+        get_elevation: float | str = 0,
         extruded: bool = False,
         wireframe: bool = False,
         filled: bool = True,
@@ -1392,11 +1392,11 @@ class MapboxMap(MapWidget):
     def add_contour_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_weight: float | str = 1,
         cell_size: float = 200,
-        contours: Optional[List[Dict]] = None,
+        contours: list[dict] | None = None,
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
@@ -1430,11 +1430,11 @@ class MapboxMap(MapWidget):
     def add_screen_grid_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_weight: float | str = 1,
         cell_size_pixels: float = 50,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -1474,10 +1474,10 @@ class MapboxMap(MapWidget):
     def add_trips_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Any] = "waypoints",
-        get_timestamps: Union[str, Any] = "timestamps",
-        get_color: Optional[Union[List[int], str]] = None,
+        name: str | None = None,
+        get_path: str | Any = "waypoints",
+        get_timestamps: str | Any = "timestamps",
+        get_color: list[int] | str | None = None,
         width_min_pixels: float = 2,
         trail_length: float = 180,
         current_time: float = 0,
@@ -1510,11 +1510,11 @@ class MapboxMap(MapWidget):
     def add_line_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Any] = "sourcePosition",
-        get_target_position: Union[str, Any] = "targetPosition",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_width: Union[float, str] = 1,
+        name: str | None = None,
+        get_source_position: str | Any = "sourcePosition",
+        get_target_position: str | Any = "targetPosition",
+        get_color: list[int] | str | None = None,
+        get_width: float | str = 1,
         width_min_pixels: float = 1,
         pickable: bool = True,
         opacity: float = 0.8,
@@ -1545,7 +1545,7 @@ class MapboxMap(MapWidget):
         self,
         layer_type: str,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add a generic deck.gl layer to the map."""
@@ -1572,11 +1572,11 @@ class MapboxMap(MapWidget):
     def add_column_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 1000,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_elevation: float | str = 1000,
         radius: float = 1000,
         disk_resolution: int = 20,
         elevation_scale: float = 1,
@@ -1620,14 +1620,14 @@ class MapboxMap(MapWidget):
     def add_bitmap_layer(
         self,
         image: str,
-        bounds: List[float],
-        name: Optional[str] = None,
+        bounds: list[float],
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         pickable: bool = False,
         desaturate: float = 0,
-        transparent_color: Optional[List[int]] = None,
-        tint_color: Optional[List[int]] = None,
+        transparent_color: list[int] | None = None,
+        tint_color: list[int] | None = None,
         **kwargs,
     ) -> None:
         """Add a bitmap layer using deck.gl."""
@@ -1653,11 +1653,11 @@ class MapboxMap(MapWidget):
     def add_solid_polygon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Any] = "polygon",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 0,
+        name: str | None = None,
+        get_polygon: str | Any = "polygon",
+        get_fill_color: list[int] | str | None = None,
+        get_line_color: list[int] | str | None = None,
+        get_elevation: float | str = 0,
         filled: bool = True,
         extruded: bool = False,
         wireframe: bool = False,
@@ -1696,10 +1696,10 @@ class MapboxMap(MapWidget):
     def add_grid_cell_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 1000,
+        name: str | None = None,
+        get_position: str | Any = "coordinates",
+        get_color: list[int] | str | None = None,
+        get_elevation: float | str = 1000,
         cell_size: float = 200,
         coverage: float = 1,
         elevation_scale: float = 1,
@@ -1750,7 +1750,7 @@ class MapboxMap(MapWidget):
         point_budget: int = 1000000,
         pickable: bool = False,
         auto_zoom: bool = True,
-        copc_loading_mode: Optional[str] = None,
+        copc_loading_mode: str | None = None,
         streaming_point_budget: int = 5000000,
         **kwargs,
     ) -> None:
@@ -1802,8 +1802,8 @@ class MapboxMap(MapWidget):
 
     def add_lidar_layer(
         self,
-        source: Union[str, Path],
-        name: Optional[str] = None,
+        source: str | Path,
+        name: str | None = None,
         color_scheme: str = "elevation",
         point_size: float = 2,
         opacity: float = 1.0,
@@ -1895,7 +1895,7 @@ class MapboxMap(MapWidget):
             },
         }
 
-    def remove_lidar_layer(self, layer_id: Optional[str] = None) -> None:
+    def remove_lidar_layer(self, layer_id: str | None = None) -> None:
         """Remove a LiDAR layer.
 
         Args:
@@ -2003,10 +2003,10 @@ class MapboxMap(MapWidget):
         self,
         layer_id: str,
         layer_type: str,
-        source: Union[str, Dict],
-        paint: Optional[Dict] = None,
-        layout: Optional[Dict] = None,
-        before_id: Optional[str] = None,
+        source: str | dict,
+        paint: dict | None = None,
+        layout: dict | None = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a generic layer to the map.
@@ -2043,7 +2043,7 @@ class MapboxMap(MapWidget):
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer from the map."""
-        source_id: Optional[str] = None
+        source_id: str | None = None
         if layer_id in self._layers:
             layers = dict(self._layers)
             removed = layers.pop(layer_id)
@@ -2088,23 +2088,23 @@ class MapboxMap(MapWidget):
         """Set a layout property for a layer."""
         self.call_js_method("setLayoutProperty", layer_id, property_name, value)
 
-    def move_layer(self, layer_id: str, before_id: Optional[str] = None) -> None:
+    def move_layer(self, layer_id: str, before_id: str | None = None) -> None:
         """Move a layer in the layer stack."""
         self.call_js_method("moveLayer", layer_id, before_id)
 
-    def get_layer(self, layer_id: str) -> Optional[Dict]:
+    def get_layer(self, layer_id: str) -> dict | None:
         """Get layer configuration by ID."""
         return self._layers.get(layer_id)
 
-    def get_layer_ids(self) -> List[str]:
+    def get_layer_ids(self) -> list[str]:
         """Get list of all layer IDs."""
         return list(self._layers.keys())
 
     def add_popup(
         self,
         layer_id: str,
-        properties: Optional[List[str]] = None,
-        template: Optional[str] = None,
+        properties: list[str] | None = None,
+        template: str | None = None,
         **kwargs,
     ) -> None:
         """Add popup on click for a layer."""
@@ -2149,7 +2149,7 @@ class MapboxMap(MapWidget):
 
     def add_layer_control(
         self,
-        layers: Optional[List[str]] = None,
+        layers: list[str] | None = None,
         position: str = "top-right",
         collapsed: bool = True,
     ) -> None:
@@ -2181,11 +2181,11 @@ class MapboxMap(MapWidget):
         units: str = "",
         orientation: str = "horizontal",
         position: str = "bottom-right",
-        bar_thickness: Optional[int] = None,
-        bar_length: Optional[int] = None,
-        ticks: Optional[Dict] = None,
-        opacity: Optional[float] = None,
-        colorbar_id: Optional[str] = None,
+        bar_thickness: int | None = None,
+        bar_length: int | None = None,
+        ticks: dict | None = None,
+        opacity: float | None = None,
+        colorbar_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a continuous gradient colorbar to the map."""
@@ -2193,7 +2193,7 @@ class MapboxMap(MapWidget):
 
         cbar_id = colorbar_id or self._next_id("colorbar")
 
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "colormap": colormap,
             "vmin": vmin,
             "vmax": vmax,
@@ -2229,7 +2229,7 @@ class MapboxMap(MapWidget):
             },
         }
 
-    def remove_colorbar(self, colorbar_id: Optional[str] = None) -> None:
+    def remove_colorbar(self, colorbar_id: str | None = None) -> None:
         """Remove a colorbar from the map."""
         if colorbar_id is None:
             cbar_keys = [k for k in self._controls.keys() if k.startswith("colorbar")]
@@ -2245,7 +2245,7 @@ class MapboxMap(MapWidget):
                 del controls[colorbar_id]
                 self._controls = controls
 
-    def update_colorbar(self, colorbar_id: Optional[str] = None, **kwargs) -> None:
+    def update_colorbar(self, colorbar_id: str | None = None, **kwargs) -> None:
         """Update an existing colorbar's properties."""
         if colorbar_id is None:
             cbar_keys = [k for k in self._controls.keys() if k.startswith("colorbar")]
@@ -2256,7 +2256,7 @@ class MapboxMap(MapWidget):
         if colorbar_id not in self._controls:
             raise ValueError(f"Colorbar '{colorbar_id}' not found")
 
-        js_kwargs: Dict[str, Any] = {"colorbarId": colorbar_id}
+        js_kwargs: dict[str, Any] = {"colorbarId": colorbar_id}
         key_map = {"bar_thickness": "barThickness", "bar_length": "barLength"}
         for key, value in kwargs.items():
             js_key = key_map.get(key, key)
@@ -2433,7 +2433,7 @@ class MapboxMap(MapWidget):
         self,
         layer_id: str,
         position: str = "top-right",
-        label: Optional[str] = None,
+        label: str | None = None,
     ) -> None:
         """Add a UI slider to control layer opacity."""
         self.call_js_method(
@@ -2449,7 +2449,7 @@ class MapboxMap(MapWidget):
 
     def add_style_switcher(
         self,
-        styles: Dict[str, str],
+        styles: dict[str, str],
         position: str = "top-right",
     ) -> None:
         """Add a dropdown to switch between map styles."""
@@ -2467,7 +2467,7 @@ class MapboxMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_fill_color: str = "steelblue",
@@ -2497,7 +2497,7 @@ class MapboxMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_colormap: str = "viridis",
@@ -2529,11 +2529,11 @@ class MapboxMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_variable: str = "",
-        default_clim: Optional[Tuple[float, float]] = None,
+        default_clim: tuple[float, float] | None = None,
         **kwargs,
     ) -> None:
         """Add a Zarr layer control."""
@@ -2557,7 +2557,7 @@ class MapboxMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_fill_color: str = "#3388ff",
@@ -2586,21 +2586,21 @@ class MapboxMap(MapWidget):
     def add_control_grid(
         self,
         position: str = "top-right",
-        default_controls: Optional[List[str]] = None,
-        exclude: Optional[List[str]] = None,
-        rows: Optional[int] = None,
-        columns: Optional[int] = None,
+        default_controls: list[str] | None = None,
+        exclude: list[str] | None = None,
+        rows: int | None = None,
+        columns: int | None = None,
         collapsed: bool = True,
         collapsible: bool = True,
         title: str = "",
         show_row_column_controls: bool = True,
         gap: int = 2,
-        basemap_style_url: Optional[str] = None,
-        exclude_layers: Optional[List[str]] = None,
+        basemap_style_url: str | None = None,
+        exclude_layers: list[str] | None = None,
         **kwargs,
     ) -> None:
         """Add a ControlGrid with all default tools or a custom subset."""
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
             "collapsible": collapsible,
@@ -2636,11 +2636,11 @@ class MapboxMap(MapWidget):
     def add_legend(
         self,
         title: str,
-        labels: List[str],
-        colors: List[str],
+        labels: list[str],
+        colors: list[str],
         position: str = "bottom-right",
         opacity: float = 1.0,
-        legend_id: Optional[str] = None,
+        legend_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a floating legend control to the map."""
@@ -2683,7 +2683,7 @@ class MapboxMap(MapWidget):
             },
         }
 
-    def remove_legend(self, legend_id: Optional[str] = None) -> None:
+    def remove_legend(self, legend_id: str | None = None) -> None:
         """Remove a legend control from the map."""
         if legend_id is None:
             legend_keys = [k for k in self._controls.keys() if k.startswith("legend")]
@@ -2702,17 +2702,17 @@ class MapboxMap(MapWidget):
     def update_legend(
         self,
         legend_id: str,
-        title: Optional[str] = None,
-        labels: Optional[List[str]] = None,
-        colors: Optional[List[str]] = None,
-        opacity: Optional[float] = None,
+        title: str | None = None,
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        opacity: float | None = None,
         **kwargs,
     ) -> None:
         """Update an existing legend's properties."""
         if legend_id not in self._controls:
             raise ValueError(f"Legend '{legend_id}' not found")
 
-        update_params = {"id": legend_id}
+        update_params: dict[str, Any] = {"id": legend_id}
         config = dict(self._controls[legend_id])
 
         if title is not None:
@@ -2745,8 +2745,8 @@ class MapboxMap(MapWidget):
     def add_tooltip(
         self,
         layer_id: str,
-        template: Optional[str] = None,
-        properties: Optional[List[str]] = None,
+        template: str | None = None,
+        properties: list[str] | None = None,
     ) -> None:
         """Add a tooltip that shows on feature hover."""
         self.call_js_method(
@@ -2763,9 +2763,9 @@ class MapboxMap(MapWidget):
     def add_flatgeobuf(
         self,
         url: str,
-        name: Optional[str] = None,
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
+        name: str | None = None,
+        layer_type: str | None = None,
+        paint: dict | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -2804,8 +2804,8 @@ class MapboxMap(MapWidget):
     def add_draw_control(
         self,
         position: str = "top-right",
-        draw_modes: Optional[List[str]] = None,
-        edit_modes: Optional[List[str]] = None,
+        draw_modes: list[str] | None = None,
+        edit_modes: list[str] | None = None,
         collapsed: bool = False,
         **kwargs,
     ) -> None:
@@ -2846,7 +2846,7 @@ class MapboxMap(MapWidget):
             },
         }
 
-    def get_draw_data(self) -> Dict:
+    def get_draw_data(self) -> dict:
         """Get the current drawn features as GeoJSON."""
         self._call_js_method_ephemeral("getDrawData")
         import time
@@ -2855,11 +2855,11 @@ class MapboxMap(MapWidget):
         return self._draw_data or {"type": "FeatureCollection", "features": []}
 
     @property
-    def draw_data(self) -> Dict:
+    def draw_data(self) -> dict:
         """Property to access current draw data."""
         return self._draw_data or {"type": "FeatureCollection", "features": []}
 
-    def load_draw_data(self, geojson: Dict) -> None:
+    def load_draw_data(self, geojson: dict) -> None:
         """Load GeoJSON features into the drawing layer."""
         self._draw_data = geojson
         self._call_js_method_ephemeral("loadDrawData", geojson)
@@ -2871,8 +2871,8 @@ class MapboxMap(MapWidget):
 
     def save_draw_data(
         self,
-        filepath: Union[str, Path],
-        driver: Optional[str] = None,
+        filepath: str | Path,
+        driver: str | None = None,
     ) -> None:
         """Save drawn features to a file."""
         try:
@@ -2908,14 +2908,14 @@ class MapboxMap(MapWidget):
         data: Any,
         cluster_radius: int = 50,
         cluster_max_zoom: int = 14,
-        cluster_colors: Optional[List[str]] = None,
-        cluster_steps: Optional[List[int]] = None,
+        cluster_colors: list[str] | None = None,
+        cluster_steps: list[int] | None = None,
         cluster_min_radius: int = 15,
         cluster_max_radius: int = 30,
         unclustered_color: str = "#11b4da",
         unclustered_radius: int = 8,
         show_cluster_count: bool = True,
-        name: Optional[str] = None,
+        name: str | None = None,
         zoom_on_click: bool = True,
         fit_bounds: bool = True,
         **kwargs,
@@ -2983,22 +2983,22 @@ class MapboxMap(MapWidget):
         cmap: str = "viridis",
         classification: str = "quantile",
         k: int = 5,
-        breaks: Optional[List[float]] = None,
+        breaks: list[float] | None = None,
         fill_opacity: float = 0.7,
         line_color: str = "#000000",
         line_width: float = 1,
         legend: bool = True,
-        legend_title: Optional[str] = None,
+        legend_title: str | None = None,
         hover: bool = True,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
         """Add a choropleth (thematic) map layer."""
         from .utils import (
-            get_choropleth_colors,
-            compute_breaks,
             build_step_expression,
+            compute_breaks,
+            get_choropleth_colors,
         )
 
         layer_name = layer_id or self._next_id("choropleth")
@@ -3080,7 +3080,7 @@ class MapboxMap(MapWidget):
         fill_extrusion_opacity: float = 0.6,
         height_property: str = "render_height",
         base_property: str = "render_min_height",
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add 3D building extrusions from vector tiles."""
@@ -3117,7 +3117,7 @@ class MapboxMap(MapWidget):
         show_trail: bool = False,
         trail_color: str = "#3388ff",
         trail_width: float = 3,
-        animation_id: Optional[str] = None,
+        animation_id: str | None = None,
         **kwargs,
     ) -> str:
         """Animate a marker along a route."""
@@ -3216,8 +3216,8 @@ class MapboxMap(MapWidget):
     def add_hover_effect(
         self,
         layer_id: str,
-        highlight_color: Optional[str] = None,
-        highlight_opacity: Optional[float] = None,
+        highlight_color: str | None = None,
+        highlight_opacity: float | None = None,
         highlight_outline_width: float = 2,
         **kwargs,
     ) -> None:
@@ -3233,11 +3233,11 @@ class MapboxMap(MapWidget):
 
     def set_fog(
         self,
-        color: Optional[str] = None,
-        high_color: Optional[str] = None,
-        low_color: Optional[str] = None,
-        horizon_blend: Optional[float] = None,
-        range: Optional[List[float]] = None,
+        color: str | None = None,
+        high_color: str | None = None,
+        low_color: str | None = None,
+        horizon_blend: float | None = None,
+        range: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Set fog atmospheric effect (Mapbox uses map.setFog() API)."""
@@ -3258,8 +3258,8 @@ class MapboxMap(MapWidget):
     def add_image_layer(
         self,
         url: str,
-        coordinates: List[List[float]],
-        name: Optional[str] = None,
+        coordinates: list[list[float]],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -3295,9 +3295,9 @@ class MapboxMap(MapWidget):
 
     def add_video_layer(
         self,
-        urls: List[str],
-        coordinates: List[List[float]],
-        name: Optional[str] = None,
+        urls: list[str],
+        coordinates: list[list[float]],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -3404,7 +3404,7 @@ class MapboxMap(MapWidget):
     def set_filter(
         self,
         layer_id: str,
-        filter_expression: Optional[List] = None,
+        filter_expression: list | None = None,
     ) -> None:
         """Set or clear a filter on a map layer."""
         self.call_js_method(
@@ -3415,12 +3415,12 @@ class MapboxMap(MapWidget):
 
     def query_rendered_features(
         self,
-        geometry: Optional[Any] = None,
-        layers: Optional[List[str]] = None,
-        filter_expression: Optional[List] = None,
-    ) -> Dict:
+        geometry: Any | None = None,
+        layers: list[str] | None = None,
+        filter_expression: list | None = None,
+    ) -> dict:
         """Query features currently rendered on the map."""
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         if geometry is not None:
             kwargs["geometry"] = geometry
         if layers is not None:
@@ -3434,11 +3434,11 @@ class MapboxMap(MapWidget):
     def query_source_features(
         self,
         source_id: str,
-        source_layer: Optional[str] = None,
-        filter_expression: Optional[List] = None,
-    ) -> Dict:
+        source_layer: str | None = None,
+        filter_expression: list | None = None,
+    ) -> dict:
         """Query features from a source."""
-        kwargs: Dict[str, Any] = {"sourceId": source_id}
+        kwargs: dict[str, Any] = {"sourceId": source_id}
         if source_layer is not None:
             kwargs["sourceLayer"] = source_layer
         if filter_expression is not None:
@@ -3448,32 +3448,34 @@ class MapboxMap(MapWidget):
         return self._queried_features
 
     @property
-    def queried_features(self) -> Dict:
+    def queried_features(self) -> dict:
         """Get the most recent query results."""
         return self._queried_features
 
     def get_visible_features(
         self,
-        layers: Optional[List[str]] = None,
-    ) -> Optional[Dict]:
+        layers: list[str] | None = None,
+    ) -> dict | None:
         """Get all features currently visible in the viewport."""
         if layers is not None:
             self.call_js_method("getVisibleFeatures", layers=layers)
         features = self._queried_features
         if features and "data" in features:
-            return features["data"]
+            result: dict[str, Any] = features["data"]
+            return result
         return None
 
-    def to_geojson(self, layer_id: Optional[str] = None) -> Optional[Dict]:
+    def to_geojson(self, layer_id: str | None = None) -> dict | None:
         """Get layer data as GeoJSON."""
         if layer_id:
             self.call_js_method("getLayerData", sourceId=layer_id)
         features = self._queried_features
         if features and "data" in features:
-            return features["data"]
+            result: dict[str, Any] = features["data"]
+            return result
         return None
 
-    def to_geopandas(self, layer_id: Optional[str] = None) -> Any:
+    def to_geopandas(self, layer_id: str | None = None) -> Any:
         """Get layer data as a GeoDataFrame."""
         geojson = self.to_geojson(layer_id)
         if geojson is None:
@@ -3493,14 +3495,14 @@ class MapboxMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
         color: str = "#3388ff",
         draggable: bool = False,
         scale: float = 1.0,
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> str:
         """Add a single marker to the map."""
@@ -3535,16 +3537,16 @@ class MapboxMap(MapWidget):
     def add_markers(
         self,
         data: Any,
-        lng_column: Optional[str] = None,
-        lat_column: Optional[str] = None,
-        popup_column: Optional[str] = None,
-        tooltip_column: Optional[str] = None,
+        lng_column: str | None = None,
+        lat_column: str | None = None,
+        popup_column: str | None = None,
+        tooltip_column: str | None = None,
         color: str = "#3388ff",
         scale: float = 1.0,
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         draggable: bool = False,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> str:
         """Add multiple markers from data."""
@@ -3555,7 +3557,7 @@ class MapboxMap(MapWidget):
             for _, row in data.iterrows():
                 geom = row.geometry
                 if geom.geom_type == "Point":
-                    marker = {"lngLat": [geom.x, geom.y]}
+                    marker: dict[str, Any] = {"lngLat": [geom.x, geom.y]}
                     if popup_column and popup_column in row:
                         marker["popup"] = str(row[popup_column])
                     if tooltip_column and tooltip_column in row:

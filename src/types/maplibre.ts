@@ -2,8 +2,8 @@
  * MapLibre-specific type definitions.
  */
 
-import type { Map, LngLatLike, StyleSpecification, LngLatBoundsLike } from 'maplibre-gl';
-import type { Feature, FeatureCollection, Geometry, GeoJsonProperties } from 'geojson';
+import type { LngLatLike, StyleSpecification } from 'maplibre-gl';
+import type { Feature, FeatureCollection, Geometry } from 'geojson';
 
 /**
  * MapLibre map configuration.

@@ -1,7 +1,8 @@
 """Tests for the MapWidget base class."""
 
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import MagicMock, patch
 
 from anymap_ts.base import MapWidget
 

@@ -1,6 +1,5 @@
 """Tests for OpenLayersMap widget."""
 
-import pytest
 
 from anymap_ts.openlayers import OpenLayersMap
 

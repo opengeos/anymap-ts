@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.request import urlopen
+from typing import Any
 from urllib.error import URLError
+from urllib.request import urlopen
 
 # Check for optional dependencies
 try:
@@ -24,7 +24,7 @@ except ImportError:
     HAS_SHAPELY = False
 
 
-def gdf_to_geojson(gdf: Any) -> Dict:
+def gdf_to_geojson(gdf: Any) -> dict:
     """Convert a GeoDataFrame to a GeoJSON dict in EPSG:4326.
 
     Web maps expect longitude/latitude coordinates, so a GeoDataFrame in any
@@ -39,7 +39,8 @@ def gdf_to_geojson(gdf: Any) -> Dict:
     Returns:
         A GeoJSON FeatureCollection dict.
     """
-    return json.loads(to_wgs84(gdf).to_json(default=str))
+    result: dict[str, Any] = json.loads(to_wgs84(gdf).to_json(default=str))
+    return result
 
 
 def to_wgs84(gdf: Any) -> Any:
@@ -58,7 +59,7 @@ def to_wgs84(gdf: Any) -> Any:
     return gdf.to_crs(epsg=4326)
 
 
-def to_geojson(data: Any) -> Dict:
+def to_geojson(data: Any) -> dict:
     """Convert various data formats to GeoJSON.
 
     Args:
@@ -110,12 +111,12 @@ def to_geojson(data: Any) -> Dict:
             "GeometryCollection",
         ):
             return {"type": "Feature", "geometry": geo, "properties": {}}
-        return geo
+        return dict(geo)
 
     raise ValueError(f"Cannot convert {type(data)} to GeoJSON")
 
 
-def fetch_geojson(url: str) -> Dict:
+def fetch_geojson(url: str) -> dict:
     """Fetch GeoJSON data from a URL.
 
     Args:
@@ -131,7 +132,8 @@ def fetch_geojson(url: str) -> Dict:
         with urlopen(url, timeout=30) as response:
             charset = response.headers.get_content_charset() or "utf-8"
             data = response.read().decode(charset)
-            return json.loads(data)
+            parsed: dict[str, Any] = json.loads(data)
+            return parsed
     except URLError as e:
         raise ValueError(f"Failed to fetch GeoJSON from URL: {e}") from e
     except UnicodeDecodeError as e:
@@ -140,7 +142,7 @@ def fetch_geojson(url: str) -> Dict:
         raise ValueError(f"Invalid JSON at URL: {e}") from e
 
 
-def get_bounds(data: Any) -> Optional[List[float]]:
+def get_bounds(data: Any) -> list[float] | None:
     """Calculate bounds from GeoJSON or GeoDataFrame.
 
     Args:
@@ -161,7 +163,7 @@ def get_bounds(data: Any) -> Optional[List[float]]:
     return None
 
 
-def _get_geojson_bounds_shapely(geojson: Dict) -> Optional[List[float]]:
+def _get_geojson_bounds_shapely(geojson: dict) -> list[float] | None:
     """Get bounds using shapely."""
     try:
         features = geojson.get("features", [geojson])
@@ -184,10 +186,10 @@ def _get_geojson_bounds_shapely(geojson: Dict) -> Optional[List[float]]:
         return None
 
 
-def _get_geojson_bounds_simple(geojson: Dict) -> Optional[List[float]]:
+def _get_geojson_bounds_simple(geojson: dict) -> list[float] | None:
     """Get bounds without shapely (simple coordinate extraction)."""
     try:
-        coords = []
+        coords: list[Any] = []
         _extract_coordinates(geojson, coords)
 
         if not coords:
@@ -201,7 +203,7 @@ def _get_geojson_bounds_simple(geojson: Dict) -> Optional[List[float]]:
         return None
 
 
-def _extract_coordinates(obj: Any, coords: List) -> None:
+def _extract_coordinates(obj: Any, coords: list) -> None:
     """Recursively extract coordinates from GeoJSON."""
     if isinstance(obj, dict):
         if "coordinates" in obj:
@@ -214,7 +216,7 @@ def _extract_coordinates(obj: Any, coords: List) -> None:
             _extract_coordinates(item, coords)
 
 
-def _flatten_coords(coord_array: Any, coords: List) -> None:
+def _flatten_coords(coord_array: Any, coords: list) -> None:
     """Flatten nested coordinate arrays."""
     if not coord_array:
         return
@@ -225,7 +227,7 @@ def _flatten_coords(coord_array: Any, coords: List) -> None:
             _flatten_coords(item, coords)
 
 
-def infer_layer_type(geojson: Dict) -> str:
+def infer_layer_type(geojson: dict) -> str:
     """Infer MapLibre layer type from GeoJSON geometry.
 
     Args:
@@ -255,10 +257,10 @@ def infer_layer_type(geojson: Dict) -> str:
         "GeometryCollection": "fill",
     }
 
-    return type_map.get(geometry_type, "circle")
+    return type_map.get(str(geometry_type), "circle")
 
 
-def get_default_paint(layer_type: str) -> Dict[str, Any]:
+def get_default_paint(layer_type: str) -> dict[str, Any]:
     """Get default paint properties for a layer type.
 
     Args:
@@ -267,7 +269,7 @@ def get_default_paint(layer_type: str) -> Dict[str, Any]:
     Returns:
         Paint properties dict
     """
-    defaults = {
+    defaults: dict[str, dict[str, Any]] = {
         "circle": {
             "circle-radius": 5,
             "circle-color": "#3388ff",
@@ -297,7 +299,7 @@ def get_default_paint(layer_type: str) -> Dict[str, Any]:
             "heatmap-opacity": 0.8,
         },
     }
-    return defaults.get(layer_type, {})
+    return dict(defaults.get(layer_type, {}))
 
 
 # -------------------------------------------------------------------------
@@ -332,10 +334,10 @@ def _rgb_to_hex(rgb: tuple) -> str:
         Hex color string like '#ff0000'.
     """
     r, g, b = rgb[:3]
-    return "#{:02x}{:02x}{:02x}".format(int(r * 255), int(g * 255), int(b * 255))
+    return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
 
 
-def get_choropleth_colors(cmap: str, k: int) -> List[str]:
+def get_choropleth_colors(cmap: str, k: int) -> list[str]:
     """Get colors for a choropleth map using matplotlib colormaps.
 
     Uses matplotlib colormaps when available, falling back to a small
@@ -410,11 +412,11 @@ def get_choropleth_colors(cmap: str, k: int) -> List[str]:
 
 
 def compute_breaks(
-    values: List[float],
+    values: list[float],
     classification: str,
     k: int,
-    manual_breaks: Optional[List[float]] = None,
-) -> List[float]:
+    manual_breaks: list[float] | None = None,
+) -> list[float]:
     """Compute classification breaks for choropleth maps.
 
     Args:
@@ -461,8 +463,8 @@ def compute_breaks(
         try:
             import jenkspy
 
-            breaks = jenkspy.jenks_breaks(values, n_classes=k)
-            return breaks
+            jenks_breaks: list[float] = list(jenkspy.jenks_breaks(values, n_classes=k))
+            return jenks_breaks
         except ImportError:
             raise ImportError(
                 "jenkspy is required for natural_breaks classification. "
@@ -476,7 +478,7 @@ def compute_breaks(
         )
 
 
-def build_step_expression(column: str, breaks: List[float], colors: List[str]) -> List:
+def build_step_expression(column: str, breaks: list[float], colors: list[str]) -> list:
     """Build a MapLibre step expression for choropleth styling.
 
     Args:
@@ -489,7 +491,7 @@ def build_step_expression(column: str, breaks: List[float], colors: List[str]) -
     """
     # MapLibre step expression format:
     # ["step", ["get", "property"], color0, break1, color1, break2, color2, ...]
-    stops: List[List[Any]] = []
+    stops: list[list[Any]] = []
 
     # Add breaks and colors (skip the first break which is the minimum)
     for i in range(1, len(breaks) - 1):
@@ -502,14 +504,14 @@ def build_step_expression(column: str, breaks: List[float], colors: List[str]) -
     # Step stops must be strictly ascending, but quantile breaks repeat when
     # many features share a value. A step expression picks the last stop that
     # is <= the input, so for a repeated stop keep the color of the last one.
-    deduped: List[List[Any]] = []
+    deduped: list[list[Any]] = []
     for stop in stops:
         if deduped and stop[0] <= deduped[-1][0]:
             deduped[-1][1] = stop[1]
         else:
             deduped.append(stop)
 
-    expr: List[Any] = ["step", ["get", column], colors[0]]
+    expr: list[Any] = ["step", ["get", column], colors[0]]
     for value, color in deduped:
         expr.extend([value, color])
     return expr

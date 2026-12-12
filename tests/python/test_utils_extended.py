@@ -1,18 +1,18 @@
 """Extended tests for utility functions - choropleth, GeoDataFrame, shapely."""
 
-import pytest
 import geopandas as gpd
+import pytest
 import shapely.geometry
 
 from anymap_ts.utils import (
-    to_geojson,
-    get_bounds,
-    infer_layer_type,
-    get_default_paint,
-    get_choropleth_colors,
-    compute_breaks,
-    build_step_expression,
     _rgb_to_hex,
+    build_step_expression,
+    compute_breaks,
+    get_bounds,
+    get_choropleth_colors,
+    get_default_paint,
+    infer_layer_type,
+    to_geojson,
 )
 
 

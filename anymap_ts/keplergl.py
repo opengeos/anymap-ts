@@ -12,11 +12,11 @@ import math
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .utils import gdf_to_geojson
 
 # Path to bundled static assets
@@ -59,14 +59,14 @@ class KeplerGLMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (-122.4, 37.8),
+        center: tuple[float, float] = (-122.4, 37.8),
         zoom: float = 10.0,
         width: str = "100%",
         height: str = "600px",
-        config: Optional[Dict] = None,
+        config: dict | None = None,
         read_only: bool = False,
         show_data_table: bool = True,
-        mapbox_token: Optional[str] = None,
+        mapbox_token: str | None = None,
         **kwargs,
     ):
         """Initialize a KeplerGL map.
@@ -180,7 +180,7 @@ class KeplerGLMap(MapWidget):
     def add_data(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
     ) -> None:
         """Add data to the map.
 
@@ -213,7 +213,8 @@ class KeplerGLMap(MapWidget):
         if val is getattr(sys.modules.get("pandas"), "NA", None):
             return None
         if hasattr(val, "isoformat"):
-            if getattr(val, "__class__", None).__name__ == "NaTType":
+            cls = getattr(val, "__class__", None)
+            if cls is not None and cls.__name__ == "NaTType":
                 return None
             try:
                 return val.isoformat()
@@ -250,7 +251,8 @@ class KeplerGLMap(MapWidget):
         if isinstance(data, list):
             if not all(isinstance(row, dict) for row in data):
                 raise ValueError("Expected a list of row dictionaries")
-            return self._to_json_value(data)
+            cleaned_list: list[dict[str, Any]] = self._to_json_value(data)
+            return cleaned_list
 
         # Handle DataFrame
         if hasattr(data, "to_dict"):
@@ -309,7 +311,8 @@ class KeplerGLMap(MapWidget):
             if isinstance(data.get("fields"), list) and isinstance(
                 data.get("rows"), list
             ):
-                return self._to_json_value(data)
+                cleaned_dict: dict[str, Any] = self._to_json_value(data)
+                return cleaned_dict
             raise ValueError(
                 "Expected GeoJSON or a dataset with fields and rows. "
                 "For column-oriented dictionaries, use pd.DataFrame(columns)."
@@ -361,7 +364,7 @@ class KeplerGLMap(MapWidget):
     # Configuration Methods
     # -------------------------------------------------------------------------
 
-    def set_config(self, config: Dict) -> None:
+    def set_config(self, config: dict) -> None:
         """Replace the KeplerGL configuration.
 
         This replaces existing layers and filters. Add new ones afterward.
@@ -381,7 +384,7 @@ class KeplerGLMap(MapWidget):
         else:
             self.config = config
 
-    def get_config(self) -> Dict:
+    def get_config(self) -> dict:
         """Get the current KeplerGL configuration.
 
         Returns:
@@ -389,7 +392,7 @@ class KeplerGLMap(MapWidget):
         """
         return self.config
 
-    def save_config(self, filepath: Union[str, Path]) -> None:
+    def save_config(self, filepath: str | Path) -> None:
         """Save configuration to a JSON file.
 
         Args:
@@ -398,7 +401,7 @@ class KeplerGLMap(MapWidget):
         with open(filepath, "w") as f:
             json.dump(self.config, f, indent=2)
 
-    def load_config(self, filepath: Union[str, Path]) -> None:
+    def load_config(self, filepath: str | Path) -> None:
         """Load configuration from a JSON file.
 
         Args:
@@ -412,7 +415,7 @@ class KeplerGLMap(MapWidget):
     # Filter Methods
     # -------------------------------------------------------------------------
 
-    def _append_vis_item(self, key: str, item: Dict) -> None:
+    def _append_vis_item(self, key: str, item: dict) -> None:
         """Update either a plain config or a versioned Kepler.gl document."""
         wrapped = "config" in self.config
         config = dict(self.config.get("config", self.config))
@@ -426,7 +429,7 @@ class KeplerGLMap(MapWidget):
         data_id: str,
         field: str,
         filter_type: str = "range",
-        value: Optional[Any] = None,
+        value: Any | None = None,
     ) -> None:
         """Add a filter to the visualization.
 
@@ -454,10 +457,10 @@ class KeplerGLMap(MapWidget):
         self,
         layer_type: str,
         data_id: str,
-        columns: Dict[str, str],
-        label: Optional[str] = None,
-        color: Optional[List[int]] = None,
-        vis_config: Optional[Dict] = None,
+        columns: dict[str, str],
+        label: str | None = None,
+        color: list[int] | None = None,
+        vis_config: dict | None = None,
         **kwargs,
     ) -> None:
         """Add a layer to the visualization.
@@ -471,7 +474,7 @@ class KeplerGLMap(MapWidget):
             vis_config: Visual configuration.
             **kwargs: Additional layer options.
         """
-        layer_config = {
+        layer_config: dict[str, Any] = {
             "type": layer_type,
             "config": {
                 "dataId": data_id,
@@ -497,7 +500,8 @@ class KeplerGLMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        zoom: Optional[float] = None,
+        zoom: float | None = None,
+        duration: int = 0,
     ) -> None:
         """Move the camera immediately without animation.
 

@@ -1,6 +1,6 @@
 # anymap-ts
 
-A Python package for creating interactive maps with [anywidget](https://anywidget.dev/) using TypeScript. Supports multiple mapping libraries including MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, and Potree.
+A Python package for creating interactive maps with [anywidget](https://anywidget.dev/) using TypeScript. Supports multiple mapping libraries including MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, and GeoLibre.
 
 [![image](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/opengeos/anymap-ts/blob/main)
 [![notebook-link](https://img.shields.io/badge/notebook-link-e2d610?logo=jupyter&logoColor=white)](https://notebook.link/github/opengeos/anymap-ts/)
@@ -24,6 +24,7 @@ A Python package for creating interactive maps with [anywidget](https://anywidge
 | **Cesium** | 3D globe | 3D Tiles, terrain, global views |
 | **KeplerGL** | Data exploration | Interactive data analysis |
 | **Potree** | Point clouds | LiDAR visualization |
+| **GeoLibre** | Full GIS web app | Embedded GIS workbench via iframe bridge |
 
 ## Features
 
@@ -248,6 +249,7 @@ m.to_html("map.html", title="My Map")
 | `CesiumMap` | Cesium | 3D globe, terrain, 3D Tiles |
 | `KeplerGLMap` | KeplerGL | Data exploration UI |
 | `PotreeViewer` | Potree | Point cloud visualization |
+| `GeoLibreMap` | GeoLibre | Full GIS web app embedded via postMessage bridge |
 
 ### Common Methods
 

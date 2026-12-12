@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Popup } from 'maplibre-gl';
-import { escapeHtml } from '../../src/utils';
+import { escapeHtml, renderSafeHtml, sanitizeHtml, sanitizeCssColor } from '../../src/utils';
 import { MapLibreRenderer } from '../../src/maplibre/MapLibreRenderer';
 import { MapboxRenderer } from '../../src/mapbox/MapboxRenderer';
 import { LeafletRenderer } from '../../src/leaflet/LeafletRenderer';
@@ -228,5 +228,35 @@ describe('KeplerGL dataset summary', () => {
     expect(el.querySelector('img')).toBeNull();
     expect(el.textContent).toContain(PAYLOAD);
     cleanup();
+  });
+});
+
+describe('renderSafeHtml, sanitizeHtml, and sanitizeCssColor', () => {
+  it('escapes HTML by default when allowHtml is false', () => {
+    expect(renderSafeHtml('<b>Hello</b><script>alert(1)</script>')).toBe(
+      '&lt;b&gt;Hello&lt;/b&gt;&lt;script&gt;alert(1)&lt;/script&gt;'
+    );
+  });
+
+  it('strips scripts, iframes, event handlers, and javascript URLs when allowHtml is true', () => {
+    const out = renderSafeHtml(
+      '<b>Hi</b><script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">x</a>',
+      true
+    );
+    expect(out).toContain('<b>Hi</b>');
+    expect(out).not.toContain('<script');
+    expect(out).not.toContain('onerror');
+    expect(out).not.toContain('javascript:');
+  });
+
+  it('sanitizeHtml removes inline event handlers cleanly', () => {
+    expect(sanitizeHtml('<div onclick="evil()">ok</div>')).toBe('<div>ok</div>');
+  });
+
+  it('sanitizeCssColor allows normal colors and rejects injection payloads', () => {
+    expect(sanitizeCssColor('#ff00aa')).toBe('#ff00aa');
+    expect(sanitizeCssColor('rgba(10, 20, 30, 0.5)')).toBe('rgba(10, 20, 30, 0.5)');
+    expect(sanitizeCssColor('red; background:url(javascript:alert(1))')).toBe('#888888');
+    expect(sanitizeCssColor('"><img src=x onerror=alert(1)>')).toBe('#888888');
   });
 });

@@ -5,8 +5,9 @@ from __future__ import annotations
 import html as html_lib
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import anywidget
 import traitlets
@@ -31,7 +32,7 @@ _SCRIPT_JSON_ESCAPES = {
 }
 
 
-def json_for_script(value: Any, indent: Optional[int] = 2) -> str:
+def json_for_script(value: Any, indent: int | None = 2) -> str:
     """Serialize a value as JSON that is safe to embed in an inline script.
 
     The output is valid JSON and a valid JavaScript expression that evaluates to
@@ -71,11 +72,11 @@ class MapWidget(anywidget.AnyWidget):
 
     # JavaScript method call replay log (Python-only; live calls go over custom
     # comm messages so large payloads are not re-serialized on every update)
-    _js_calls = traitlets.List([])
+    _js_calls: traitlets.List[Any] = traitlets.List([])
     _js_method_counter = traitlets.Int(0)
 
     # Events from JavaScript
-    _js_events = traitlets.List([]).tag(sync=True)
+    _js_events: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
 
     # State persistence for layers, sources, and controls (Python-owned)
     _layers = traitlets.Dict({}).tag(sync=True)
@@ -84,8 +85,8 @@ class MapWidget(anywidget.AnyWidget):
 
     # Interaction state
     clicked = traitlets.Dict({}).tag(sync=True)
-    current_bounds = traitlets.List([]).tag(sync=True)
-    current_center = traitlets.List([]).tag(sync=True)
+    current_bounds: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
+    current_center: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
     current_zoom = traitlets.Float(0.0).tag(sync=True)
 
     # Plugin registry: {name: {name, js_url, js_code, css_url, css_code, module, init_function, config}}
@@ -99,8 +100,8 @@ class MapWidget(anywidget.AnyWidget):
 
     def __init__(
         self,
-        use_cdn: Optional[bool] = None,
-        cdn_url: Optional[str] = None,
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
         **kwargs,
     ):
         """Initialize the MapWidget.
@@ -123,8 +124,8 @@ class MapWidget(anywidget.AnyWidget):
         )
         self._use_cdn: bool = False
         self._cdn_url: str = resolved_cdn_url
-        self._html_export_cdn: Optional[bool] = None
-        self._html_export_cdn_url: Optional[str] = None
+        self._html_export_cdn: bool | None = None
+        self._html_export_cdn_url: str | None = None
 
         if cdn_enabled:
             cdn_esm = self._build_cdn_loader(resolved_cdn_url)
@@ -138,7 +139,7 @@ class MapWidget(anywidget.AnyWidget):
                 )
 
         super().__init__(**kwargs)
-        self._event_handlers: Dict[str, List[Callable]] = {}
+        self._event_handlers: dict[str, list[Callable]] = {}
         self._id_counter: int = 0
         self.observe(self._handle_js_events, names=["_js_events"])
         self.on_msg(self._on_custom_msg)
@@ -160,7 +161,7 @@ class MapWidget(anywidget.AnyWidget):
         return None
 
     @classmethod
-    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Return relative ``(js_path, css_path, fallback_js_path)`` under CDN base URL.
 
         Subclasses can override this (for example, to point CDN mode at a
@@ -172,7 +173,7 @@ class MapWidget(anywidget.AnyWidget):
         return js_name, css_name, None
 
     @classmethod
-    def _build_cdn_loader(cls, base_url: str) -> Optional[str]:
+    def _build_cdn_loader(cls, base_url: str) -> str | None:
         """Build the tiny CDN ESM loader for this widget class, if file-backed."""
         js_path, css_path, fallback_js_path = cls._cdn_asset_paths()
         if not js_path:
@@ -222,7 +223,7 @@ class MapWidget(anywidget.AnyWidget):
             if pending or content.get("reply_if_empty"):
                 self.send({"type": "js_calls_replay", "calls": pending})
 
-    def _handle_js_events(self, change: Dict[str, Any]) -> None:
+    def _handle_js_events(self, change: dict[str, Any]) -> None:
         """Process events received from JavaScript.
 
         Args:
@@ -241,11 +242,12 @@ class MapWidget(anywidget.AnyWidget):
         self._js_events = []
 
     def _build_js_call(
-        self, method: str, args: Tuple[Any, ...], kwargs: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, method: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
         """Validate and construct a JSON-serializable JS call envelope."""
-        call = {
-            "id": self._js_method_counter + 1,
+        next_id = self._js_method_counter + 1
+        call: dict[str, Any] = {
+            "id": next_id,
             "method": method,
             "args": list(args),
             "kwargs": kwargs,
@@ -253,7 +255,7 @@ class MapWidget(anywidget.AnyWidget):
         # Validate JSON serializability upfront so one unserializable argument
         # raises immediately instead of poisoning the replay log or comm sync.
         json.dumps(call)
-        self._js_method_counter = call["id"]
+        self._js_method_counter = next_id
         return call
 
     def call_js_method(self, method: str, *args, **kwargs) -> None:
@@ -289,7 +291,7 @@ class MapWidget(anywidget.AnyWidget):
         self._event_handlers[event_type].append(handler)
 
     def off_map_event(
-        self, event_type: str, handler: Optional[Callable] = None
+        self, event_type: str, handler: Callable | None = None
     ) -> None:
         """Unregister an event handler.
 
@@ -326,7 +328,7 @@ class MapWidget(anywidget.AnyWidget):
         self,
         lng: float,
         lat: float,
-        zoom: Optional[float] = None,
+        zoom: float | None = None,
         duration: int = 2000,
     ) -> None:
         """Fly to a location with animation.
@@ -337,14 +339,14 @@ class MapWidget(anywidget.AnyWidget):
             zoom: Optional zoom level. When omitted, the current zoom is kept.
             duration: Animation duration in milliseconds
         """
-        kwargs: Dict[str, Any] = {"duration": duration}
+        kwargs: dict[str, Any] = {"duration": duration}
         if zoom is not None:
             kwargs["zoom"] = zoom
         self.call_js_method("flyTo", lng, lat, **kwargs)
 
     def fit_bounds(
         self,
-        bounds: List[float],
+        bounds: list[Any],
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
@@ -358,7 +360,7 @@ class MapWidget(anywidget.AnyWidget):
         self.call_js_method("fitBounds", bounds, padding=padding, duration=duration)
 
     @property
-    def viewstate(self) -> Dict[str, Any]:
+    def viewstate(self) -> dict[str, Any]:
         """Get current view state."""
         return {
             "center": self.current_center or self.center,
@@ -389,7 +391,7 @@ class MapWidget(anywidget.AnyWidget):
             return inst_val.read_text(encoding="utf-8")
         return str(inst_val)
 
-    def _generate_bundle_html(self, state: Dict[str, Any]) -> str:
+    def _generate_bundle_html(self, state: dict[str, Any]) -> str:
         """Build a standalone HTML page powered by this widget's built bundle.
 
         Embeds the widget's real ESM JavaScript and CSS bundles together with a
@@ -532,11 +534,11 @@ class MapWidget(anywidget.AnyWidget):
 
     def to_html(
         self,
-        filepath: Optional[Union[str, Path]] = None,
+        filepath: str | Path | None = None,
         title: str = "Interactive Map",
-        use_cdn: Optional[bool] = None,
-        cdn_url: Optional[str] = None,
-    ) -> Optional[str]:
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+    ) -> str | None:
         """Export map to standalone HTML file.
 
         Args:
@@ -557,7 +559,7 @@ class MapWidget(anywidget.AnyWidget):
         Returns:
             HTML string if filepath is None, otherwise None.
         """
-        cleaned_cdn_url: Optional[str] = None
+        cleaned_cdn_url: str | None = None
         if cdn_url is not None:
             stripped = cdn_url.strip()
             if stripped:

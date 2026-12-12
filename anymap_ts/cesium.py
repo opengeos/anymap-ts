@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import traitlets
 
@@ -56,11 +56,11 @@ class CesiumMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
-        access_token: Optional[str] = None,
+        access_token: str | None = None,
         terrain: bool = False,
         **kwargs,
     ):
@@ -123,7 +123,7 @@ class CesiumMap(MapWidget):
     def add_imagery_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         layer_type: str = "xyz",
         alpha: float = 1.0,
         **kwargs,
@@ -171,7 +171,7 @@ class CesiumMap(MapWidget):
 
     def set_terrain(
         self,
-        url: Optional[str] = None,
+        url: str | None = None,
         request_vertex_normals: bool = True,
         request_water_mask: bool = True,
     ) -> None:
@@ -201,8 +201,8 @@ class CesiumMap(MapWidget):
 
     def add_3d_tileset(
         self,
-        url: Union[str, int],
-        name: Optional[str] = None,
+        url: str | int,
+        name: str | None = None,
         maximum_screen_space_error: float = 16,
         fly_to: bool = True,
         **kwargs,
@@ -251,7 +251,7 @@ class CesiumMap(MapWidget):
     def add_geojson(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         stroke: str = "#3388ff",
         stroke_width: float = 2,
         fill: str = "rgba(51, 136, 255, 0.5)",
@@ -310,12 +310,12 @@ class CesiumMap(MapWidget):
     # Camera Methods
     # -------------------------------------------------------------------------
 
-    def fly_to(
+    def fly_to(  # type: ignore[override]
         self,
         lng: float,
         lat: float,
-        height: Optional[float] = None,
-        zoom: Optional[float] = None,
+        height: float | None = None,
+        zoom: float | None = None,
         heading: float = 0,
         pitch: float = -90,
         roll: float = 0,

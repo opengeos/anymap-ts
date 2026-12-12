@@ -12,12 +12,11 @@ type Marker = L.Marker;
 type Popup = L.Popup;
 type GeoJSON = L.GeoJSON;
 type Control = L.Control;
-type LatLngBounds = L.LatLngBounds;
-import { BaseMapRenderer, MethodHandler } from '../core/BaseMapRenderer';
+import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { escapeHtml } from '../utils/html';
+import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
-import type { ControlPosition, FlyToOptions, FitBoundsOptions } from '../types/leaflet';
+import type { ControlPosition } from '../types/leaflet';
 import type { Feature, FeatureCollection } from 'geojson';
 
 /**
@@ -202,13 +201,13 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   // Map navigation handlers
   // -------------------------------------------------------------------------
 
-  private handleSetCenter(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetCenter(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
     this.map.setView([lat, lng], this.map.getZoom());
   }
 
-  private handleSetZoom(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetZoom(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [zoom] = args as [number];
     this.map.setZoom(zoom);
@@ -264,7 +263,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveTileLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveTileLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
     const layer = this.layersMap.get(name);
@@ -419,7 +418,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveGeoJSON(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveGeoJSON(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
     const layer = this.layersMap.get(name);
@@ -445,7 +444,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   // Layer handlers
   // -------------------------------------------------------------------------
 
-  private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId] = args as [string];
 
@@ -460,7 +459,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     this.stateManager.removeLayer(layerId);
   }
 
-  private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, visible] = args as [string, boolean];
 
@@ -474,7 +473,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, opacity] = args as [string, number];
 
@@ -534,7 +533,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveControl(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [controlType] = args as [string];
 
@@ -595,8 +594,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const marker = L.marker([lat, lng], markerOptions);
 
-    if (popup) marker.bindPopup(popup);
-    if (tooltip) marker.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) marker.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) marker.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     if (draggable) {
       marker.on('dragend', () => {
@@ -635,8 +635,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       }
 
       const marker = L.marker([lat, lng], opts);
-      if (popup) marker.bindPopup(popup);
-      if (tooltip) marker.bindTooltip(tooltip);
+      const allowHtml = Boolean(item.allowHtml ?? kwargs.allowHtml);
+      if (popup) marker.bindPopup(renderSafeHtml(popup, allowHtml));
+      if (tooltip) marker.bindTooltip(renderSafeHtml(tooltip, allowHtml));
       markerGroup.addLayer(marker);
     }
 
@@ -648,7 +649,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveMarker(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [id] = args as [string];
 
@@ -680,8 +681,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       radius, color, fillColor, fillOpacity, weight, opacity,
     });
 
-    if (popup) cm.bindPopup(popup);
-    if (tooltip) cm.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) cm.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) cm.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     cm.addTo(this.map);
     this.layersMap.set(name, cm);
@@ -708,8 +710,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       radius, color, fillColor, fillOpacity, weight, opacity,
     });
 
-    if (popup) circle.bindPopup(popup);
-    if (tooltip) circle.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) circle.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) circle.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     circle.addTo(this.map);
     this.layersMap.set(name, circle);
@@ -737,8 +740,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const polyline = L.polyline(latLngs, opts);
 
-    if (popup) polyline.bindPopup(popup);
-    if (tooltip) polyline.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) polyline.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) polyline.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     polyline.addTo(this.map);
     this.layersMap.set(name, polyline);
@@ -769,8 +773,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const polygon = L.polygon(latLngs, { color, fillColor, fillOpacity, weight, opacity });
 
-    if (popup) polygon.bindPopup(popup);
-    if (tooltip) polygon.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) polygon.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) polygon.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     polygon.addTo(this.map);
     this.layersMap.set(name, polygon);
@@ -803,8 +808,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const rect = L.rectangle(leafletBounds, { color, fillColor, fillOpacity, weight, opacity });
 
-    if (popup) rect.bindPopup(popup);
-    if (tooltip) rect.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) rect.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) rect.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     rect.addTo(this.map);
     this.layersMap.set(name, rect);
@@ -1029,15 +1035,15 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       onAdd: () => {
         const div = L.DomUtil.create('div', 'anymap-legend');
 
-        let html = `<div style="font-weight:bold;margin-bottom:6px">${title}</div>`;
+        let html = `<div style="font-weight:bold;margin-bottom:6px">${escapeHtml(title)}</div>`;
         const numBins = thresholds.length + 1;
         for (let i = 0; i < numBins; i++) {
-          const color = colors[i] || colors[colors.length - 1];
+          const color = sanitizeCssColor(colors[i] || colors[colors.length - 1]);
           const label = i === 0
-            ? `< ${thresholds[0]}`
+            ? `&lt; ${escapeHtml(thresholds[0])}`
             : i < thresholds.length
-              ? `${thresholds[i - 1]} – ${thresholds[i]}`
-              : `≥ ${thresholds[thresholds.length - 1]}`;
+              ? `${escapeHtml(thresholds[i - 1])} – ${escapeHtml(thresholds[i])}`
+              : `&ge; ${escapeHtml(thresholds[thresholds.length - 1])}`;
           html += `<div style="display:flex;align-items:center;margin:2px 0"><span style="width:18px;height:12px;display:inline-block;background:${color};margin-right:6px;border-radius:2px"></span>${label}</div>`;
         }
         div.innerHTML = html;
@@ -1062,18 +1068,19 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const maxWidth = (kwargs.maxWidth as number) || 300;
     const closeButton = kwargs.closeButton !== false;
 
+    const allowHtml = Boolean(kwargs.allowHtml);
     const popup = L.popup({
       maxWidth,
       closeButton,
     })
       .setLatLng([lat, lng])
-      .setContent(content)
+      .setContent(renderSafeHtml(content, allowHtml))
       .openOn(this.map);
 
     this.popupsMap.set(id, popup);
   }
 
-  private handleRemovePopup(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemovePopup(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [id] = args as [string];
 
@@ -1100,9 +1107,10 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       onAdd: () => {
         const div = L.DomUtil.create('div', 'anymap-legend');
 
-        let html = title ? `<div style="font-weight:bold;margin-bottom:6px">${title}</div>` : '';
+        let html = title ? `<div style="font-weight:bold;margin-bottom:6px">${escapeHtml(title)}</div>` : '';
         for (const item of items) {
-          html += `<div style="display:flex;align-items:center;margin:2px 0"><span style="width:18px;height:12px;display:inline-block;background:${item.color};margin-right:6px;border-radius:2px"></span>${item.label}</div>`;
+          const safeColor = sanitizeCssColor(item.color);
+          html += `<div style="display:flex;align-items:center;margin:2px 0"><span style="width:18px;height:12px;display:inline-block;background:${safeColor};margin-right:6px;border-radius:2px"></span>${escapeHtml(item.label)}</div>`;
         }
         div.innerHTML = html;
         return div;
@@ -1114,7 +1122,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     this.controlsMap.set(`legend-${name}`, legend);
   }
 
-  private handleRemoveLegend(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLegend(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
     const key = `legend-${name}`;
