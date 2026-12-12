@@ -641,6 +641,7 @@ class GeoLibreMap(MapWidget):
             "crs": str(self.crs),
             "plugins": list(self.plugins),
             "extra_params": _redact_sensitive_mapping(dict(self.extra_params)),
+            "_initial_view": dict(self._initial_view),
         }
         return spec
 
@@ -678,6 +679,8 @@ class GeoLibreMap(MapWidget):
                 widget.plugins = list(opts["plugins"])
             if isinstance(opts.get("extra_params"), dict):
                 widget.extra_params = dict(opts["extra_params"])
+            if isinstance(opts.get("_initial_view"), dict):
+                widget._initial_view = dict(opts["_initial_view"])
         return widget
 
     # -------------------------------------------------------------------------

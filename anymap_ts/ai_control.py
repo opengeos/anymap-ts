@@ -294,21 +294,35 @@ def dispatch_choropleth(
 ) -> Any:
     """Dispatch ``add_choropleth`` across backends with differing parameter names.
 
-    Adapts ``column`` vs ``value_column`` (ECharts, Leaflet) and translates
-    ``cmap`` into ``colors`` for backends such as Leaflet that accept an
-    explicit color list instead of a colormap name.
+    Adapts ``column`` vs ``value_column`` (ECharts, Leaflet), ``name`` vs
+    ``layer_id`` (MapLibre, Mapbox), and translates ``cmap`` into ``colors``
+    for backends such as Leaflet that accept an explicit color list instead of
+    a colormap name.
     """
     params = dict(extra)
     ch_sig = inspect.signature(widget.add_choropleth)
     has_var_kw = any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in ch_sig.parameters.values()
     )
+    if (
+        "name" in params
+        and "layer_id" in ch_sig.parameters
+        and "name" not in ch_sig.parameters
+    ):
+        params.setdefault("layer_id", params.pop("name"))
     if "cmap" in params and "cmap" not in ch_sig.parameters and not has_var_kw:
         cmap_val = str(params.pop("cmap"))
         if "colors" in ch_sig.parameters and "colors" not in params:
-            params["colors"] = get_choropleth_colors(
-                cmap_val, int(params.get("n_classes", 7))
-            )
+            raw_n = params.get("n_classes", 7)
+            if (
+                isinstance(raw_n, bool)
+                or not isinstance(raw_n, int)
+                or not (1 <= raw_n <= 256)
+            ):
+                raise ValueError(
+                    f"n_classes must be an integer between 1 and 256, got {raw_n!r}"
+                )
+            params["colors"] = get_choropleth_colors(cmap_val, raw_n)
     if "value_column" in ch_sig.parameters:
         return widget.add_choropleth(data, value_column=column, **params)
     return widget.add_choropleth(data, column=column, **params)
@@ -367,16 +381,53 @@ def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
         has_var_kw = any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in lc_sig.parameters.values()
         )
-        if "position" in params and ("position" in lc_sig.parameters or has_var_kw):
-            widget.add_layer_control(position=params["position"])
+        if "position" in params:
+            if "position" in lc_sig.parameters or has_var_kw:
+                widget.add_layer_control(position=params["position"])
+            else:
+                raise ValueError(
+                    f"{type(widget).__name__}.add_layer_control() does not accept a 'position' argument."
+                )
         else:
             widget.add_layer_control()
     elif action_type == "add_choropleth":
         extra = {k: v for k, v in params.items() if k not in ("data", "column")}
         dispatch_choropleth(widget, params["data"], params["column"], **extra)
     elif action_type == "add_heatmap":
+        hm_data = params["data"]
+        if isinstance(hm_data, (list, tuple)) and type(widget).__name__ in {
+            "MapLibreMap",
+            "OpenLayersMap",
+        }:
+            features = []
+            for item in hm_data:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    props = {"weight": float(item[2])} if len(item) >= 3 else {}
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "properties": props,
+                            "geometry": {
+                                "type": "Point",
+                                "coordinates": [float(item[0]), float(item[1])],
+                            },
+                        }
+                    )
+                elif isinstance(item, dict) and "lng" in item and "lat" in item:
+                    props = {k: v for k, v in item.items() if k not in ("lng", "lat")}
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "properties": props,
+                            "geometry": {
+                                "type": "Point",
+                                "coordinates": [float(item["lng"]), float(item["lat"])],
+                            },
+                        }
+                    )
+            hm_data = {"type": "FeatureCollection", "features": features}
         widget.add_heatmap(
-            params["data"],
+            hm_data,
             **{k: v for k, v in params.items() if k != "data"},
         )
 

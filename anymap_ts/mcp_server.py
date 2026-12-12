@@ -50,6 +50,7 @@ from .base import (
 from .basemaps import BASEMAP_SHORTCUTS, MAPLIBRE_STYLES, get_basemap_names
 from .explore import explore
 from .protocols import BACKEND_CAPABILITIES, recommend_backend
+from .utils import _FETCH_URL_VALIDATOR
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -207,36 +208,71 @@ class MapMcpServer:
         if lower.startswith(("http://", "https://")):
             return _validate_remote_url(cleaned)
         if lower.startswith(("data:", "blob:")):
-            return cleaned
+            raise ValueError("data: and blob: URLs are not allowed over MCP")
         return str(self._resolve_workspace_path(cleaned))
 
+    _GEOJSON_TYPES: frozenset[str] = frozenset(
+        {
+            "FeatureCollection",
+            "Feature",
+            "Point",
+            "MultiPoint",
+            "LineString",
+            "MultiLineString",
+            "Polygon",
+            "MultiPolygon",
+            "GeometryCollection",
+        }
+    )
+
     def _sanitize_data_param(self, raw_data: Any) -> Any:
-        """Confine local file paths and validate URLs inside ``data`` (str, dict, or list)."""
+        """Confine local file paths and validate URLs inside ``data`` without mutating GeoJSON properties."""
         if isinstance(raw_data, str):
             cleaned = raw_data.strip()
             lower = cleaned.lower()
             if lower.startswith("file:"):
                 raise ValueError("file:// URLs are not allowed over MCP")
-            if lower.startswith(("javascript:", "vbscript:")):
-                raise ValueError("Script URLs are not allowed over MCP")
+            if lower.startswith(("javascript:", "vbscript:", "data:", "blob:")):
+                raise ValueError(
+                    "Script, data:, and blob: URLs are not allowed over MCP"
+                )
             if lower.startswith(("http://", "https://")):
                 return _validate_remote_url(cleaned)
-            if not lower.startswith(("{", "[")):
-                return str(self._resolve_workspace_path(cleaned))
-            return raw_data
+            if lower.startswith(("{", "[")):
+                # Only treat as inline JSON if it parses strictly as valid JSON;
+                # otherwise confine it as a workspace file path (blocks `{x}/../etc`).
+                try:
+                    parsed = json.loads(cleaned)
+                except json.JSONDecodeError:
+                    return str(self._resolve_workspace_path(cleaned))
+                return self._sanitize_data_param(parsed)
+            return str(self._resolve_workspace_path(cleaned))
         if isinstance(raw_data, list):
-            return [self._sanitize_data_param(item) for item in raw_data]
+            return [
+                (
+                    self._sanitize_data_param(item)
+                    if isinstance(item, (str, dict, list))
+                    else item
+                )
+                for item in raw_data
+            ]
         if isinstance(raw_data, dict):
+            # Preserve GeoJSON Feature / FeatureCollection / Geometry objects intact
+            # (never rewrite user attributes inside feature properties).
+            if raw_data.get("type") in self._GEOJSON_TYPES:
+                return raw_data
             url_keys = {"url", "tile_url", "project_url", "app_url", "pmtiles_url"}
-            path_keys = {"data", "file", "filepath", "path", "project"}
+            path_keys = {"file", "filepath", "path", "project"}
             out: dict[str, Any] = {}
             for k, v in raw_data.items():
                 kl = str(k).lower()
-                if kl in url_keys and isinstance(v, str) and v.strip():
+                if kl == "properties":
+                    out[k] = v
+                elif kl in url_keys and isinstance(v, str) and v.strip():
                     out[k] = self._sanitize_url_param(v)
-                elif kl in path_keys and isinstance(v, (str, dict, list)):
+                elif kl in path_keys and isinstance(v, str) and v.strip():
                     out[k] = self._sanitize_data_param(v)
-                elif isinstance(v, (dict, list)):
+                elif kl == "data" and isinstance(v, (str, dict, list)):
                     out[k] = self._sanitize_data_param(v)
                 else:
                     out[k] = v
@@ -255,10 +291,15 @@ class MapMcpServer:
             if isinstance(obj, list):
                 return [_walk(item) for item in obj]
             if isinstance(obj, dict):
+                # Do not rewrite user feature attributes inside GeoJSON objects
+                if obj.get("type") in self._GEOJSON_TYPES:
+                    return obj
                 out: dict[str, Any] = {}
                 for k, v in obj.items():
                     kl = str(k).lower()
-                    if kl in url_keys and isinstance(v, str) and v.strip():
+                    if kl == "properties":
+                        out[k] = v
+                    elif kl in url_keys and isinstance(v, str) and v.strip():
                         out[k] = self._sanitize_url_param(v)
                     elif kl == "tiles" and isinstance(v, list):
                         out[k] = [
@@ -277,8 +318,10 @@ class MapMcpServer:
                     raise ValueError(
                         "file:// URLs are not allowed in MCP project specs"
                     )
-                if low.startswith(("javascript:", "vbscript:")):
-                    raise ValueError("Script URLs are not allowed in MCP project specs")
+                if low.startswith(("javascript:", "vbscript:", "data:", "blob:")):
+                    raise ValueError(
+                        "Script, data:, and blob: URLs are not allowed in MCP project specs"
+                    )
                 if low.startswith(("http://", "https://")):
                     return _validate_remote_url(cleaned)
             return obj
@@ -397,13 +440,52 @@ class MapMcpServer:
                 )
             if opt_key in {"center", "zoom"} and opt_key not in allowed_params:
                 continue
-            if opt_key in allowed_params:
-                if norm_key in file_option_keys:
-                    opt_val = self._sanitize_data_param(opt_val)
-                elif norm_key in url_option_keys:
-                    opt_val = self._sanitize_url_param(opt_val)
-                kwargs[opt_key] = opt_val
+            if opt_key not in allowed_params:
+                raise ValueError(
+                    f"Unsupported option {opt_key!r} for backend {key!r}. "
+                    f"Allowed options: {sorted(allowed_params)}"
+                )
+            if norm_key in file_option_keys:
+                opt_val = self._sanitize_data_param(opt_val)
+            elif norm_key in url_option_keys:
+                opt_val = self._sanitize_url_param(opt_val)
+            kwargs[opt_key] = opt_val
         return cls(**kwargs)
+
+    @staticmethod
+    def _has_redacted_credentials(widget: Any) -> bool:
+        """Return True if any live widget trait contains credentials that redaction alters."""
+        trait_vals = getattr(widget, "_trait_values", None)
+        if not isinstance(trait_vals, dict):
+            return False
+        for key in (
+            "_js_calls",
+            "_layers",
+            "_sources",
+            "_controls",
+            "project_data",
+            "extra_params",
+            "initial_data",
+            "project_url",
+            "app_url",
+            "style",
+        ):
+            val = trait_vals.get(key)
+            if val is None:
+                continue
+            if key == "_js_calls" and isinstance(val, list):
+                if _redact_calls(list(val)) != val:
+                    return True
+            elif isinstance(val, dict):
+                if _redact_sensitive_mapping(dict(val)) != val:
+                    return True
+            elif isinstance(val, list):
+                if _redact_sensitive_value(list(val)) != val:
+                    return True
+            elif isinstance(val, str):
+                if _redact_url_secrets(val) != val:
+                    return True
+        return False
 
     @staticmethod
     def _export_redacted_html(widget: Any, title: str) -> str:
@@ -423,6 +505,7 @@ class MapMcpServer:
                 "extra_params",
                 "initial_data",
                 "project_url",
+                "app_url",
                 "style",
             ):
                 if key in trait_vals and trait_vals[key] is not None:
@@ -1134,11 +1217,20 @@ class MapMcpServer:
                 p.pop("basemap", None) or p.pop("name", None) or "OpenStreetMap"
             )
             if basemap.lower().startswith(
-                ("http://", "https://", "file:", "javascript:", "vbscript:")
+                (
+                    "http://",
+                    "https://",
+                    "file:",
+                    "javascript:",
+                    "vbscript:",
+                    "data:",
+                    "blob:",
+                )
             ):
                 basemap = self._sanitize_url_param(basemap)
+            explicit_name = p.get("name")
             res = widget.add_basemap(basemap, **p)
-            return {"layer_id": res or basemap}
+            return {"layer_id": res or explicit_name or basemap}
         if layer_kind == "tile":
             url = str(p.pop("url"))
             res = widget.add_tile_layer(url, **p)
@@ -1153,9 +1245,13 @@ class MapMcpServer:
             return {"layer_id": res}
         if layer_kind == "choropleth":
             data = p.pop("data", None)
-            col_raw = p.pop("column", None)
-            if col_raw is None:
-                col_raw = p.pop("value_column", None)
+            col_a = p.pop("column", None)
+            col_b = p.pop("value_column", None)
+            if col_a is not None and col_b is not None and str(col_a) != str(col_b):
+                raise ValueError(
+                    f"Conflicting choropleth column aliases: column={col_a!r} vs value_column={col_b!r}"
+                )
+            col_raw = col_a if col_a is not None else col_b
             if col_raw is None:
                 if isinstance(data, list):
                     col_raw = "value"
@@ -1221,6 +1317,15 @@ class MapMcpServer:
         self, name: str, arguments: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Dispatch a named MCP tool call and return a JSON-serializable result."""
+        token = _FETCH_URL_VALIDATOR.set(_validate_remote_url)
+        try:
+            return self._call_tool_inner(name, arguments)
+        finally:
+            _FETCH_URL_VALIDATOR.reset(token)
+
+    def _call_tool_inner(
+        self, name: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         args = dict(arguments or {})
 
         if name == "list_backends":
@@ -1353,7 +1458,14 @@ class MapMcpServer:
         if name == "apply_map_action":
             raw_action = args["action"]
             if isinstance(raw_action, dict):
-                action_payload = dict(raw_action)
+                # Normalize both flat and nested {"type": ..., "params": {...}} forms
+                if isinstance(raw_action.get("params"), dict):
+                    action_payload: dict[str, Any] = {
+                        "type": raw_action.get("type"),
+                        **raw_action["params"],
+                    }
+                else:
+                    action_payload = dict(raw_action)
                 if "url" in action_payload:
                     action_payload["url"] = self._sanitize_url_param(
                         action_payload["url"]
@@ -1362,6 +1474,22 @@ class MapMcpServer:
                     action_payload["data"] = self._sanitize_data_param(
                         action_payload["data"]
                     )
+                if "basemap" in action_payload and isinstance(
+                    action_payload["basemap"], str
+                ):
+                    bm_val = action_payload["basemap"].strip()
+                    if bm_val.lower().startswith(
+                        (
+                            "http://",
+                            "https://",
+                            "file:",
+                            "javascript:",
+                            "vbscript:",
+                            "data:",
+                            "blob:",
+                        )
+                    ):
+                        action_payload["basemap"] = self._sanitize_url_param(bm_val)
                 return apply_action(widget, action_payload)
             return apply_action(widget, raw_action)
 
@@ -1384,6 +1512,7 @@ class MapMcpServer:
         if name == "save_project":
             out_path = self._resolve_workspace_path(str(args["output_path"]))
             out_path.parent.mkdir(parents=True, exist_ok=True)
+            redacted_any = self._has_redacted_credentials(widget)
             spec = widget.to_dict()
             serialized = json.dumps(spec, indent=2)
             out_path.write_text(serialized, encoding="utf-8")
@@ -1391,7 +1520,7 @@ class MapMcpServer:
                 "map_id": map_id,
                 "output_path": str(out_path),
                 "bytes": out_path.stat().st_size,
-                "credentials_redacted": "REDACTED" in serialized,
+                "credentials_redacted": redacted_any,
             }
 
         if name == "export_map_html":

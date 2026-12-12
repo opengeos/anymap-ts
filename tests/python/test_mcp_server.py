@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -420,12 +421,17 @@ def test_mcp_http_transport_and_origin_guard(tmp_path: Path):
         httpd.shutdown()
         httpd.server_close()
 
-    # IPv6 loopback (::1) binds cleanly using AF_INET6 when IPv6 is enabled
+    # Probe IPv6 loopback first; when IPv6 is enabled, create_http_server must succeed
+    ipv6_available = False
     try:
-        httpd6 = server.create_http_server(host="::1", port=0)
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(("::1", 0))
+            ipv6_available = True
     except OSError:
-        pass
-    else:
+        ipv6_available = False
+
+    if ipv6_available:
+        httpd6 = server.create_http_server(host="::1", port=0)
         port6 = httpd6.server_address[1]
         t6 = threading.Thread(target=httpd6.serve_forever, daemon=True)
         t6.start()
@@ -549,19 +555,20 @@ def test_mcp_backend_adapters_redaction_geolibre_roundtrip_and_svg_guard(
             },
         )
 
-    # 5. GeoLibre save_project / load_project preserves startup data
+    # 5. GeoLibre save_project / load_project preserves startup data URL
+    startup_url = "https://example.com/cities.geojson"
     server.call_tool(
         "create_map",
         {
             "map_id": "gl",
             "backend": "geolibre",
-            "options": {"data": [pts_fc], "layout": "viewer"},
+            "options": {"data": [startup_url], "layout": "viewer"},
         },
     )
     server.call_tool("save_project", {"map_id": "gl", "output_path": "gl.anymap.json"})
     server.call_tool("delete_map", {"map_id": "gl"})
     server.call_tool("load_project", {"map_id": "gl2", "input_path": "gl.anymap.json"})
-    assert len(server.maps["gl2"].initial_data) == 1
+    assert server.maps["gl2"].initial_data == [startup_url]
     assert server.maps["gl2"].layout == "viewer"
 
     # 6. export_map_html redacts tile URL credentials without mutating live map
@@ -765,3 +772,127 @@ def test_mcp_backend_adapters_redaction_geolibre_roundtrip_and_svg_guard(
         "save_project", {"map_id": "ml", "output_path": "ml_redacted.anymap.json"}
     )
     assert saved_secret["credentials_redacted"] is True
+
+    # 17. GeoJSON feature properties named path/file/url are preserved untouched
+    prop_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"path": "trail-1", "file": "/etc/x", "name": "Trail"},
+                "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+            }
+        ],
+    }
+    server.call_tool(
+        "add_layer",
+        {
+            "map_id": "ml",
+            "layer_kind": "geojson",
+            "params": {"data": prop_fc, "name": "trails"},
+        },
+    )
+    trails_calls = [
+        c for c in server.maps["ml"]._js_calls if c["kwargs"].get("name") == "trails"
+    ]
+    assert trails_calls
+    saved_props = trails_calls[-1]["kwargs"]["data"]["features"][0]["properties"]
+    assert saved_props["path"] == "trail-1"
+    assert saved_props["file"] == "/etc/x"
+
+    # 18. Nested action.params URL/data sanitization + non-JSON '{...}' path confinement
+    with pytest.raises(ValueError, match="file:// URLs are not allowed"):
+        server.call_tool(
+            "apply_map_action",
+            {
+                "map_id": "ml",
+                "action": {
+                    "type": "add_geojson",
+                    "params": {"data": "file:///etc/passwd"},
+                },
+            },
+        )
+    with pytest.raises(ValueError, match="escapes configured workspace"):
+        server.call_tool(
+            "create_map",
+            {
+                "map_id": "gl-brace",
+                "backend": "geolibre",
+                "options": {"project": "{not-json}/../../etc/passwd"},
+            },
+        )
+    with pytest.raises(ValueError, match="data: and blob: URLs are not allowed"):
+        server.call_tool(
+            "create_map",
+            {
+                "map_id": "gl-data-url",
+                "backend": "geolibre",
+                "options": {"app_url": "data:text/html,<script>alert(1)</script>"},
+            },
+        )
+
+    # 19. MapLibre choropleth adapts name -> layer_id, n_classes bounded, aliases checked
+    ch_ml = server.call_tool(
+        "apply_map_action",
+        {
+            "map_id": "ml",
+            "action": {
+                "type": "add_choropleth",
+                "data": poly_fc,
+                "column": "score",
+                "name": "ml-choro",
+            },
+        },
+    )
+    assert ch_ml["ok"] is True
+    with pytest.raises(ValueError, match="Conflicting choropleth column aliases"):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "lf",
+                "layer_kind": "choropleth",
+                "params": {
+                    "data": poly_fc,
+                    "column": "score",
+                    "value_column": "other",
+                },
+            },
+        )
+    with pytest.raises(
+        ValueError, match="n_classes must be an integer between 1 and 256"
+    ):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "lf",
+                "layer_kind": "choropleth",
+                "params": {
+                    "data": poly_fc,
+                    "column": "score",
+                    "cmap": "viridis",
+                    "n_classes": 100000,
+                },
+            },
+        )
+    with pytest.raises(ValueError, match="does not accept a 'position' argument"):
+        server.call_tool(
+            "apply_map_action",
+            {
+                "map_id": "ol",
+                "action": {"type": "add_layer_control", "position": "bottom-left"},
+            },
+        )
+
+    # 20. Heatmap array input works on MapLibreMap via apply_map_action
+    hm_arr = server.call_tool(
+        "apply_map_action",
+        {
+            "map_id": "ml",
+            "action": {
+                "type": "add_heatmap",
+                "data": [[-122.4, 37.8, 1.5]],
+                "name": "hm-arr",
+            },
+        },
+    )
+    assert hm_arr["ok"] is True
