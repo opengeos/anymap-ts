@@ -11,6 +11,7 @@ from anymap_ts.cdn import (
 )
 from anymap_ts.cesium import CesiumMap
 from anymap_ts.deckgl import DeckGLMap
+from anymap_ts.explore import Encoding, Layer, MapSpec, explore
 from anymap_ts.geolibre import GeoLibreMap
 from anymap_ts.handles import LayerHandle
 from anymap_ts.keplergl import KeplerGLMap
@@ -39,6 +40,10 @@ __all__ = [
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "Encoding",
+    "Layer",
+    "MapSpec",
+    "explore",
     "link_maps",
     "set_cdn",
     "is_cdn_enabled",
