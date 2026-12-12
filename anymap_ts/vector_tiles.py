@@ -88,13 +88,16 @@ def _geometry_bbox(geom: dict[str, Any]) -> tuple[float, float, float, float] | 
 
 
 class _SpatialLayerIndex:
-    """In-memory bounding-box index for fast tile and viewport slicing."""
+    """In-memory uniform spatial grid + bounding-box index for fast tile and viewport slicing."""
+
+    _GRID_DEG: float = 1.0
 
     def __init__(
         self, features: list[dict[str, Any]], max_features_per_tile: int = 5000
     ):
         self.max_features_per_tile = max(1, int(max_features_per_tile))
         self.items: list[tuple[tuple[float, float, float, float], dict[str, Any]]] = []
+        self._grid: dict[tuple[int, int], list[int]] = {}
         min_x = float("inf")
         min_y = float("inf")
         max_x = float("-inf")
@@ -106,11 +109,23 @@ class _SpatialLayerIndex:
             bbox = _geometry_bbox(geom)
             if bbox is None:
                 continue
+            idx = len(self.items)
             self.items.append((bbox, feat))
             min_x = min(min_x, bbox[0])
             min_y = min(min_y, bbox[1])
             max_x = max(max_x, bbox[2])
             max_y = max(max_y, bbox[3])
+            gx0 = math.floor(bbox[0] / self._GRID_DEG)
+            gx1 = math.floor(bbox[2] / self._GRID_DEG)
+            gy0 = math.floor(bbox[1] / self._GRID_DEG)
+            gy1 = math.floor(bbox[3] / self._GRID_DEG)
+            # Cap cell fanout for huge global geometries
+            if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= 256:
+                for gx in range(gx0, gx1 + 1):
+                    for gy in range(gy0, gy1 + 1):
+                        self._grid.setdefault((gx, gy), []).append(idx)
+            else:
+                self._grid.setdefault((999999, 999999), []).append(idx)
         self.bounds: list[float] | None = (
             [min_x, min_y, max_x, max_y] if self.items else None
         )
@@ -129,11 +144,35 @@ class _SpatialLayerIndex:
             else min(self.max_features_per_tile, max(1, int(limit)))
         )
         matched: list[dict[str, Any]] = []
-        for (fx0, fy0, fx1, fy1), feat in self.items:
-            if fx1 >= west and fx0 <= east and fy1 >= south and fy0 <= north:
-                matched.append(feat)
-                if len(matched) >= cap:
-                    break
+        gx0 = math.floor(west / self._GRID_DEG)
+        gx1 = math.floor(east / self._GRID_DEG)
+        gy0 = math.floor(south / self._GRID_DEG)
+        gy1 = math.floor(north / self._GRID_DEG)
+        if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= 512:
+            seen: set[int] = set()
+            candidates: list[int] = []
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    for idx in self._grid.get((gx, gy), ()):
+                        if idx not in seen:
+                            seen.add(idx)
+                            candidates.append(idx)
+            for idx in self._grid.get((999999, 999999), ()):
+                if idx not in seen:
+                    seen.add(idx)
+                    candidates.append(idx)
+            for idx in candidates:
+                (fx0, fy0, fx1, fy1), feat = self.items[idx]
+                if fx1 >= west and fx0 <= east and fy1 >= south and fy0 <= north:
+                    matched.append(feat)
+                    if len(matched) >= cap:
+                        break
+        else:
+            for (fx0, fy0, fx1, fy1), feat in self.items:
+                if fx1 >= west and fx0 <= east and fy1 >= south and fy0 <= north:
+                    matched.append(feat)
+                    if len(matched) >= cap:
+                        break
         return {"type": "FeatureCollection", "features": matched}
 
 
@@ -150,8 +189,6 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
             return None
-        if origin == "null":
-            return "null"
         parsed = urlsplit(origin)
         host = (parsed.hostname or "").lower()
         if host in ("127.0.0.1", "localhost", "::1"):

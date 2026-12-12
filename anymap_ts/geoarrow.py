@@ -498,6 +498,32 @@ def pack_geoarrow_points(
                     color_vals.append(props.get(color_column))
                 if collect_props:
                     props_out.append(props)
+    elif (
+        isinstance(data, list)
+        and data
+        and isinstance(data[0], dict)
+        and data[0].get("type") == "Feature"
+    ):
+        for feat in data:
+            geom = feat.get("geometry") or {}
+            gtype = geom.get("type")
+            pts: list[list[float]] = []
+            if gtype == "Point":
+                c = geom.get("coordinates") or []
+                if len(c) >= 2:
+                    pts.append(c)
+            elif gtype == "MultiPoint":
+                pts = [c for c in (geom.get("coordinates") or []) if len(c) >= 2]
+            props = feat.get("properties") or {}
+            rv = props.get(radius_column) if radius_column else None
+            for coords in pts:
+                lngs.append(float(coords[0]))
+                lats.append(float(coords[1]))
+                radii.append(float(rv) if rv is not None else float(radius))
+                if color_column:
+                    color_vals.append(props.get(color_column))
+                if collect_props:
+                    props_out.append(props)
     elif isinstance(data, list):
         for item in data:
             if isinstance(item, dict):
@@ -874,18 +900,38 @@ def _infer_geometry_family(data: Any) -> str:
                 return "LineString"
             if gtype:
                 return "Point"
-    # Inspect Arrow / DuckDB / DataFrame tables that carry a geometry column
-    if is_arrow_object(data) or is_duckdb_relation(data):
+    # Inspect ONLY a 1-row sample for Arrow / DuckDB tables (avoids full GeoJSON conversion)
+    if is_arrow_object(data):
         try:
-            feats = _normalize_to_features(data)
-            for feat in feats:
-                gtype = str((feat.get("geometry") or {}).get("type") or "")
-                if "Polygon" in gtype:
-                    return "Polygon"
-                if "LineString" in gtype:
-                    return "LineString"
-                if gtype:
-                    return "Point"
+            sample = data.slice(0, 1) if hasattr(data, "slice") else None
+            if sample is not None:
+                cols = [c.lower() for c in getattr(sample, "column_names", [])]
+                if any(c in ("geometry", "geom", "wkb_geometry", "wkt") for c in cols):
+                    feats = _normalize_to_features(sample)
+                    for feat in feats:
+                        gtype = str((feat.get("geometry") or {}).get("type") or "")
+                        if "Polygon" in gtype:
+                            return "Polygon"
+                        if "LineString" in gtype:
+                            return "LineString"
+                        if gtype:
+                            return "Point"
+        except Exception:
+            pass
+    elif is_duckdb_relation(data):
+        try:
+            cols = [c.lower() for c in getattr(data, "columns", [])]
+            if any(c in ("geometry", "geom", "wkb_geometry", "wkt") for c in cols):
+                sample_df = data.limit(1).df()
+                feats = _normalize_to_features(sample_df)
+                for feat in feats:
+                    gtype = str((feat.get("geometry") or {}).get("type") or "")
+                    if "Polygon" in gtype:
+                        return "Polygon"
+                    if "LineString" in gtype:
+                        return "LineString"
+                    if gtype:
+                        return "Point"
         except Exception:
             pass
     return "Point"

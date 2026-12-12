@@ -69,7 +69,7 @@ m.add_geoarrow(
 
 ## Local Spatial Vector Tile Server (`add_local_vector_tiles`)
 
-For oversized local GeoDataFrames or GeoJSON datasets that should not be serialized into notebook widget state, `add_local_vector_tiles()` indexes features by bounding box in memory and serves tile slices (`/tiles/{layer_id}/{z}/{x}/{y}.geojson`) and viewport bbox slices (`/bbox/{layer_id}?bbox=w,s,e,n`) over a loopback-only HTTP server (`127.0.0.1` / `::1` with strict Host validation):
+For oversized local GeoDataFrames or GeoJSON datasets that should not be serialized into notebook widget state, `add_local_vector_tiles()` indexes features in an in-memory spatial grid and serves tile slices (`/tiles/{layer_id}/{z}/{x}/{y}.geojson`) and viewport bbox slices (`/bbox/{layer_id}?bbox=w,s,e,n`) over a loopback-only HTTP server (`127.0.0.1` / `::1` with strict Host and loopback-only Origin validation). Because the server binds strictly to loopback, it is intended for local notebooks where the Python kernel and browser share a host (not remote JupyterHub or Colab instances). The initial map layer loads the `bbox_url` capped at `max_features_per_tile`, and both `tile_url` and `bbox_url` are stored on `m._layers[layer_id]` for custom tile/viewport queries:
 
 ```python
 from anymap_ts import MapLibreMap, stop_vector_tile_server
