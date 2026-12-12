@@ -13,10 +13,11 @@ const PYTHON_BIN =
   process.env.ANYMAP_TEST_PYTHON ||
   (fs.existsSync(VENV_PYTHON) ? VENV_PYTHON : 'python3');
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anymap-d3geo-e2e-'));
+let tmpDir = '';
 
 test.describe('D3GeoMap Backend E2E', () => {
   test.beforeAll(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anymap-d3geo-e2e-'));
     const pyScript = `
 import pathlib
 from anymap_ts import D3GeoMap
@@ -47,7 +48,9 @@ m.to_html(out / "d3geo_e2e.html", title="D3Geo E2E")
   });
 
   test.afterAll(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   test('renders 100% offline SVG sphere, graticule, choropleth, markers, controls, and legend in Chromium', async ({

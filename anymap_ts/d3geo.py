@@ -177,7 +177,13 @@ class D3GeoMap(MapWidget):
         self.graticule = bool(visible)
         kwargs: dict[str, Any] = {"visible": bool(visible)}
         if step is not None:
-            kwargs["step"] = [float(step[0]), float(step[1])]
+            lon_s, lat_s = float(step[0]), float(step[1])
+            if lon_s <= 0 or lat_s <= 0:
+                raise ValueError("Graticule step values must be positive numbers")
+            kwargs["step"] = [
+                max(1.0, min(90.0, lon_s)),
+                max(1.0, min(90.0, lat_s)),
+            ]
         self.call_js_method("setGraticule", bool(visible), **kwargs)
 
     def set_sphere(
@@ -325,11 +331,17 @@ class D3GeoMap(MapWidget):
         if legend:
             self._controls = {
                 **self._controls,
-                f"legend-choropleth-{layer_id}": {
+                f"legend-__choropleth-{layer_id}": {
                     "type": "legend",
                     "position": legend_position,
                 },
             }
+        else:
+            legend_key = f"legend-__choropleth-{layer_id}"
+            if legend_key in self._controls:
+                updated_controls = dict(self._controls)
+                del updated_controls[legend_key]
+                self._controls = updated_controls
         return layer_id
 
     def add_bubbles(
@@ -414,17 +426,19 @@ class D3GeoMap(MapWidget):
         self.call_js_method("setOpacity", layer_id, max(0.0, min(1.0, float(opacity))))
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer by ID (and any associated choropleth legend)."""
+        """Remove a layer by ID (and any auto-generated choropleth legend)."""
         self.call_js_method("removeLayer", layer_id)
+        layer_meta = self._layers.get(layer_id)
         if layer_id in self._layers:
             updated = dict(self._layers)
             del updated[layer_id]
             self._layers = updated
-        legend_key = f"legend-choropleth-{layer_id}"
-        if legend_key in self._controls:
-            updated_controls = dict(self._controls)
-            del updated_controls[legend_key]
-            self._controls = updated_controls
+        if layer_meta and layer_meta.get("type") == "choropleth":
+            legend_key = f"legend-__choropleth-{layer_id}"
+            if legend_key in self._controls:
+                updated_controls = dict(self._controls)
+                del updated_controls[legend_key]
+                self._controls = updated_controls
 
     def add_layer_control(self, position: str = "top-right") -> None:
         """Add a floating layer visibility toggle control."""

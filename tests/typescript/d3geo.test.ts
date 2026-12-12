@@ -190,4 +190,34 @@ describe('D3GeoRenderer', () => {
 
     renderer.destroy();
   });
+
+  it('clips back-of-globe markers on orthographic projection and handles single-point fitBounds', async () => {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const { model } = createMockModel({
+      projection: 'orthographic',
+      rotate: [0, 0, 0],
+      _js_calls: [
+        {
+          id: 1,
+          method: 'addGeoJSON',
+          args: [],
+          kwargs: {
+            name: 'single-pt',
+            data: { type: 'Point', coordinates: [0, 0] },
+            fitBounds: true,
+          },
+        },
+        { id: 2, method: 'addMarker', args: [], kwargs: { id: 'front', lng: 0, lat: 0, title: 'Front' } },
+        { id: 3, method: 'addMarker', args: [], kwargs: { id: 'back', lng: 180, lat: 0, title: 'Back' } },
+      ],
+    });
+    const renderer = new D3GeoRenderer(model, el);
+    await renderer.initialize();
+
+    // Only the front-hemisphere marker should render; [180, 0] is behind the globe horizon
+    expect(el.querySelectorAll('g[data-layer="__markers"] circle').length).toBe(1);
+    expect(el.querySelectorAll('g[data-layer="single-pt"] path').length).toBe(1);
+    renderer.destroy();
+  });
 });

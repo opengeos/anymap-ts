@@ -110,6 +110,6 @@ def test_d3geo_projection_validation_and_choropleth_legend_cleanup():
         m.set_projection("bogusProj")
 
     m.add_choropleth(_sample_fc(), column="val", name="demo", legend=True)
-    assert "legend-choropleth-demo" in m._controls
+    assert "legend-__choropleth-demo" in m._controls
     m.remove_layer("demo")
-    assert "legend-choropleth-demo" not in m._controls
+    assert "legend-__choropleth-demo" not in m._controls

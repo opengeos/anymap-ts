@@ -47,6 +47,8 @@
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   padding: 8px 12px;
   font-size: 12px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
 }
 
 .anymap-d3geo-panel-title {

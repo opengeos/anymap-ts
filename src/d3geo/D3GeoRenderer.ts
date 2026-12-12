@@ -141,11 +141,14 @@ export function rewindFeatureCollectionForD3(fc: FeatureCollection): FeatureColl
 }
 
 function toFiniteNumber(value: unknown): number {
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
-    return NaN;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : NaN;
   }
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) ? n : NaN;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  return NaN;
 }
 
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
@@ -178,6 +181,7 @@ interface VectorLayerRecord {
   minRadius?: number;
   maxRadius?: number;
   tooltipFields?: string[] | boolean;
+  autoLegendId?: string;
 }
 
 interface MarkerRecord {
@@ -211,6 +215,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private sphereStroke = '#94a3b8';
   private fitFeatureCollection: FeatureCollection | null = null;
   private fitLayerId: string | null = null;
+  private fitPadding = 16;
   private isDragging = false;
   private hasCapturedPointer = false;
   private dragPointerId: number | null = null;
@@ -237,6 +242,10 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const rot = this.model.get('rotate') as number[] | undefined;
     if (Array.isArray(rot) && rot.length >= 2) {
       this.rotation = [Number(rot[0] ?? 0), Number(rot[1] ?? 0), Number(rot[2] ?? 0)];
+    }
+    const initZoom = Number(this.model.get('zoom') ?? 1);
+    if (Number.isFinite(initZoom) && initZoom !== 1) {
+      this.zoomScale = Math.max(0.5, Math.min(20, Math.pow(1.4, initZoom - 1)));
     }
     this.showGraticule = this.model.get('graticule') !== false;
     this.showSphere = this.model.get('sphere') !== false;
@@ -327,6 +336,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const svg = this.map;
 
     svg.addEventListener('pointerdown', (e) => {
+      if (this.isDragging) return;
       this.isDragging = true;
       this.hasCapturedPointer = false;
       this.dragPointerId = e.pointerId;
@@ -336,7 +346,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     });
 
     svg.addEventListener('pointermove', (e) => {
-      if (!this.isDragging) return;
+      if (!this.isDragging || e.pointerId !== this.dragPointerId) return;
       const dx = e.clientX - this.dragStart[0];
       const dy = e.clientY - this.dragStart[1];
       if (!this.hasCapturedPointer) {
@@ -362,7 +372,8 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       this.scheduleInteractiveRedraw();
     });
 
-    const stopDrag = (): void => {
+    const stopDrag = (e: PointerEvent): void => {
+      if (!this.isDragging || e.pointerId !== this.dragPointerId) return;
       const wasDragging = this.hasCapturedPointer;
       this.isDragging = false;
       this.hasCapturedPointer = false;
@@ -391,24 +402,27 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   private buildActiveProjection(width: number, height: number): GeoProjection {
     const proj = createD3Projection(this.projectionName);
-    const pad = 16;
+    const maxPad = Math.max(0, Math.floor(Math.min(width, height) / 2) - 10);
+    const pad = Math.max(0, Math.min(maxPad, this.fitPadding));
     const key = this.projectionName.toLowerCase().replace(/[\s_-]+/g, '');
     if (key !== 'albersusa' && typeof proj.rotate === 'function') {
       proj.rotate(this.rotation);
     }
 
+    const extent: [[number, number], [number, number]] = [
+      [pad, pad],
+      [Math.max(pad + 10, width - pad), Math.max(pad + 10, height - pad)],
+    ];
     const fitObj: GeoPermissibleObjects =
       this.fitFeatureCollection && this.fitFeatureCollection.features.length > 0
         ? this.fitFeatureCollection
         : ({ type: 'Sphere' } as GeoPermissibleObjects);
 
-    proj.fitExtent(
-      [
-        [pad, pad],
-        [Math.max(pad + 10, width - pad), Math.max(pad + 10, height - pad)],
-      ],
-      fitObj,
-    );
+    proj.fitExtent(extent, fitObj);
+    // Guard against zero-area fits (e.g. a single Point) which yield Infinite/NaN scale
+    if (!Number.isFinite(proj.scale()) || proj.scale() <= 0) {
+      proj.fitExtent(extent, { type: 'Sphere' } as GeoPermissibleObjects);
+    }
 
     if (this.zoomScale !== 1.0) {
       proj.scale(proj.scale() * this.zoomScale);
@@ -465,6 +479,11 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const svg = this.map;
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     svg.textContent = '';
+    this.hideTooltip();
+    if (this.lastHoveredFeature !== null) {
+      this.lastHoveredFeature = null;
+      this.setHoveredFeature(null);
+    }
 
     const bg = document.createElementNS(SVG_NS, 'rect');
     bg.setAttribute('width', String(width));
@@ -569,6 +588,8 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       const mg = document.createElementNS(SVG_NS, 'g');
       mg.setAttribute('data-layer', '__markers');
       for (const m of this.markers.values()) {
+        // Use geoPath clipping so markers on the back hemisphere of orthographic globes are omitted
+        if (!pathGen({ type: 'Point', coordinates: [m.lng, m.lat] })) continue;
         const pt = proj([m.lng, m.lat]);
         if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
         const c = document.createElementNS(SVG_NS, 'circle');
@@ -670,6 +691,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const c = this.model.get('center') as [number, number] | undefined;
     if (Array.isArray(c) && c.length >= 2) {
       this.rotation = [-Number(c[0]), -Number(c[1]), this.rotation[2]];
+      this.panOffset = [0, 0];
       this.redraw();
     }
   }
@@ -744,7 +766,14 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private handleSetGraticule(args: unknown[], kwargs: Record<string, unknown>): void {
     this.showGraticule = Boolean(args[0] ?? kwargs.visible ?? true);
     if (Array.isArray(kwargs.step) && kwargs.step.length >= 2) {
-      this.graticuleStep = [Number(kwargs.step[0]), Number(kwargs.step[1])];
+      const lonStep = toFiniteNumber(kwargs.step[0]);
+      const latStep = toFiniteNumber(kwargs.step[1]);
+      if (Number.isFinite(lonStep) && Number.isFinite(latStep)) {
+        this.graticuleStep = [
+          Math.max(1, Math.min(90, lonStep)),
+          Math.max(1, Math.min(90, latStep)),
+        ];
+      }
     }
     this.redraw();
   }
@@ -760,6 +789,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const lng = Number(args[0] ?? kwargs.lng ?? 0);
     const lat = Number(args[1] ?? kwargs.lat ?? 0);
     this.rotation = [-lng, -lat, this.rotation[2]];
+    this.panOffset = [0, 0];
     this.redraw();
   }
 
@@ -773,6 +803,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const lng = Number(args[0] ?? kwargs.lng ?? 0);
     const lat = Number(args[1] ?? kwargs.lat ?? 0);
     this.rotation = [-lng, -lat, this.rotation[2]];
+    this.panOffset = [0, 0];
     if (kwargs.zoom !== undefined && kwargs.zoom !== null) {
       this.zoomScale = Math.max(0.5, Math.min(20, Math.pow(1.4, Number(kwargs.zoom) - 1)));
     }
@@ -783,6 +814,9 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const b = (args[0] || kwargs.bounds) as number[] | undefined;
     if (!Array.isArray(b) || b.length < 4) return;
     const [w, s, e, n] = b.map(Number);
+    const pad = toFiniteNumber(kwargs.padding);
+    this.fitPadding = Number.isFinite(pad) && pad >= 0 ? pad : 16;
+    this.fitLayerId = null;
     this.fitFeatureCollection = {
       type: 'FeatureCollection',
       features: [
@@ -893,6 +927,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       maxVal = 1;
     }
 
+    const autoLegendId = kwargs.legend !== false ? `__choropleth-${id}` : undefined;
     this.layers.set(id, {
       id,
       kind: 'choropleth',
@@ -908,12 +943,16 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       minVal,
       maxVal,
       tooltipFields: kwargs.tooltipProperties as string[] | boolean | undefined,
+      autoLegendId,
     });
     if (kwargs.fitBounds) {
       this.fitFeatureCollection = fc;
       this.fitLayerId = id;
+      this.fitPadding = 16;
+      this.zoomScale = 1.0;
+      this.panOffset = [0, 0];
     }
-    if (kwargs.legend !== false) {
+    if (autoLegendId) {
       const span = Math.abs(maxVal - minVal);
       const decimals = span === 0 ? 1 : span < 0.1 ? 3 : span < 1 ? 2 : 1;
       const items = colors.map((c, i) => {
@@ -922,11 +961,13 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
         return { label: `${lo.toFixed(decimals)} - ${hi.toFixed(decimals)}`, color: c };
       });
       this.handleAddLegend([], {
-        id: `choropleth-${id}`,
+        id: autoLegendId,
         title: String(kwargs.legendTitle || column || id),
         items,
         position: kwargs.legendPosition || 'bottom-right',
       });
+    } else {
+      this.handleRemoveLegend([], { id: `__choropleth-${id}` });
     }
     this.refreshLayerControl();
     this.redraw();
@@ -1012,12 +1053,15 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
+    const existing = this.layers.get(id);
     this.layers.delete(id);
     if (this.fitLayerId === id) {
       this.fitFeatureCollection = null;
       this.fitLayerId = null;
     }
-    this.handleRemoveLegend([], { id: `choropleth-${id}` });
+    if (existing?.autoLegendId) {
+      this.handleRemoveLegend([], { id: existing.autoLegendId });
+    }
     this.refreshLayerControl();
     this.redraw();
   }
