@@ -59,14 +59,14 @@ const PROJECTION_FACTORIES: Record<string, ProjectionFactory> = {
   albers: geoAlbers,
   albersusa: geoAlbersUsa,
   transversemercator: geoTransverseMercator,
-  robinson: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoRobinson,
-  winkel3: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoWinkel3,
-  mollweide: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoMollweide,
-  eckert4: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoEckert4,
-  sinusoidal: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoSinusoidal,
-  kavrayskiy7: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoKavrayskiy7,
-  hammer: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoHammer,
-  homolosine: (d3GeoProj as unknown as Record<string, ProjectionFactory>).geoInterruptedHomolosine,
+  robinson: d3GeoProj.geoRobinson,
+  winkel3: d3GeoProj.geoWinkel3,
+  mollweide: d3GeoProj.geoMollweide,
+  eckert4: d3GeoProj.geoEckert4,
+  sinusoidal: d3GeoProj.geoSinusoidal,
+  kavrayskiy7: d3GeoProj.geoKavrayskiy7,
+  hammer: d3GeoProj.geoHammer,
+  homolosine: d3GeoProj.geoInterruptedHomolosine,
 };
 
 export const SUPPORTED_D3GEO_PROJECTIONS = Object.keys(PROJECTION_FACTORIES);
@@ -219,6 +219,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private rafId: number | null = null;
   private svgSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private lastHoveredFeature: Feature | null = null;
+  private isInitializing = false;
   private isDestroyed = false;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
@@ -246,12 +247,17 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     this.setupModelListeners();
     this.isMapReady = true;
 
-    this.processJsCalls();
-    this.processPendingCalls();
-    await this.flushCallQueue();
+    this.isInitializing = true;
+    try {
+      this.processJsCalls();
+      this.processPendingCalls();
+      await this.flushCallQueue();
+    } finally {
+      this.isInitializing = false;
+    }
     if (this.isDestroyed || !this.map) return;
 
-    this.redraw();
+    this.redraw(true);
     this.sendEvent('load', { projection: this.projectionName });
   }
 
@@ -361,6 +367,9 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       this.hasCapturedPointer = false;
       this.dragPointerId = null;
       if (wasDragging) {
+        if (this.isGlobeProjection()) {
+          this.model.set('rotate', [...this.rotation]);
+        }
         this.syncSvgToModel();
       }
     };
@@ -447,6 +456,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   public redraw(syncSvg = true): void {
     if (!this.map || !this.mapContainer || this.isDestroyed) return;
+    if (this.isInitializing && !syncSvg) return;
     const rect = this.mapContainer.getBoundingClientRect();
     const width = Math.max(320, Math.round(rect.width || 800));
     const height = Math.max(240, Math.round(rect.height || 500));
@@ -576,8 +586,8 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       svg.appendChild(mg);
     }
 
-    // Persist rendered SVG markup for Python `to_svg()` export when not in an interactive frame
-    if (syncSvg) {
+    // Persist rendered SVG markup for Python `to_svg()` export when not in an interactive/init frame
+    if (syncSvg && !this.isInitializing) {
       this.syncSvgToModel();
     }
   }
@@ -621,12 +631,38 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   protected override setupModelListeners(): void {
     super.setupModelListeners();
-    const onProj = (): void => {
+    const bind = (event: string, fn: () => void): void => {
+      this.model.on(event, fn);
+      this.modelListeners.push(() => this.model.off(event, fn));
+    };
+    bind('change:projection', () => {
       this.projectionName = String(this.model.get('projection') || 'naturalEarth1');
       this.redraw();
-    };
-    this.model.on('change:projection', onProj);
-    this.modelListeners.push(() => this.model.off('change:projection', onProj));
+    });
+    bind('change:rotate', () => {
+      const rot = this.model.get('rotate') as number[] | undefined;
+      if (Array.isArray(rot) && rot.length >= 2) {
+        this.rotation = [Number(rot[0] ?? 0), Number(rot[1] ?? 0), Number(rot[2] ?? 0)];
+        this.redraw();
+      }
+    });
+    bind('change:graticule', () => {
+      this.showGraticule = this.model.get('graticule') !== false;
+      this.redraw();
+    });
+    bind('change:sphere', () => {
+      this.showSphere = this.model.get('sphere') !== false;
+      this.redraw();
+    });
+    bind('change:background', () => {
+      this.backgroundColor = sanitizeCssColor(String(this.model.get('background') || '#f8fafc'));
+      if (this.mapContainer) this.mapContainer.style.background = this.backgroundColor;
+      this.redraw();
+    });
+    bind('change:ocean_color', () => {
+      this.oceanColor = sanitizeCssColor(String(this.model.get('ocean_color') || '#dbeafe'));
+      this.redraw();
+    });
   }
 
   protected onCenterChange(): void {
@@ -687,6 +723,10 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
         Number(kwargs.rotate[1] ?? 0),
         Number(kwargs.rotate[2] ?? 0),
       ];
+    } else {
+      const c = this.model.get('center') as [number, number] | undefined;
+      this.rotation =
+        Array.isArray(c) && c.length >= 2 ? [-Number(c[0]), -Number(c[1]), 0] : [0, 0, 0];
     }
     this.panOffset = [0, 0];
     this.redraw();
