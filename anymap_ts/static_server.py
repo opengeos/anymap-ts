@@ -43,12 +43,14 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 _server_lock = threading.Lock()
 _server_instance: _ThreadingTCPServer | None = None
 _server_url: str | None = None
+_server_config: tuple[str, str, int] | None = None
 
 
 def start_static_server(
     static_dir: Path | str | None = None,
     host: str = "127.0.0.1",
     port: int = 0,
+    restart: bool = False,
 ) -> str:
     """Start (or return the URL of) the background localhost static asset server.
 
@@ -56,16 +58,40 @@ def start_static_server(
         static_dir: Directory to serve (defaults to ``anymap_ts/static``).
         host: Bind address (default ``127.0.0.1``).
         port: TCP port (``0`` picks an available ephemeral port).
+        restart: If ``True`` and a server is already running with different
+            parameters, restart it with the new configuration.
 
     Returns:
         Base URL such as ``http://127.0.0.1:54321``.
+
+    Raises:
+        ValueError: If the server is already running with different parameters
+            and ``restart=False``.
     """
-    global _server_instance, _server_url
+    global _server_instance, _server_url, _server_config
+    directory = str(
+        (Path(static_dir) if static_dir is not None else STATIC_DIR).resolve()
+    )
     with _server_lock:
         if _server_instance is not None and _server_url is not None:
-            return _server_url
+            same_dir = _server_config is not None and _server_config[0] == directory
+            same_host = _server_config is not None and _server_config[1] == host
+            same_port = port == 0 or (
+                _server_config is not None and _server_config[2] == port
+            )
+            if same_dir and same_host and same_port:
+                return _server_url
+            if not restart:
+                raise ValueError(
+                    "Static server is already running with a different configuration. "
+                    "Pass restart=True or call stop_static_server() first."
+                )
+            _server_instance.shutdown()
+            _server_instance.server_close()
+            _server_instance = None
+            _server_url = None
+            _server_config = None
 
-        directory = str(Path(static_dir) if static_dir is not None else STATIC_DIR)
         handler = functools.partial(_CORSStaticHandler, directory=directory)
         server = _ThreadingTCPServer((host, port), handler)
         bound_port = server.server_address[1]
@@ -77,6 +103,7 @@ def start_static_server(
         thread.start()
         _server_instance = server
         _server_url = f"http://{host}:{bound_port}"
+        _server_config = (directory, host, bound_port)
         return _server_url
 
 
@@ -87,13 +114,14 @@ def get_static_server_url() -> str | None:
 
 def stop_static_server() -> None:
     """Stop the background localhost static asset server if running."""
-    global _server_instance, _server_url
+    global _server_instance, _server_url, _server_config
     with _server_lock:
         if _server_instance is not None:
             _server_instance.shutdown()
             _server_instance.server_close()
             _server_instance = None
             _server_url = None
+            _server_config = None
 
 
 def enable_local_static_server(

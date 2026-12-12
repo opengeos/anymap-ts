@@ -57,6 +57,55 @@ def json_for_script(value: Any, indent: int | None = 2) -> str:
     return text.replace("{{", "{\\u007b")
 
 
+_SENSITIVE_QUERY_RE = re.compile(
+    r"([?&](?:key|api_key|apikey|access_token|token)=)[^&#\s]+",
+    flags=re.IGNORECASE,
+)
+
+
+def _redact_url_secrets(value: Any) -> Any:
+    """Redact API keys and tokens embedded in URL query parameters."""
+    if isinstance(value, str):
+        return _SENSITIVE_QUERY_RE.sub(r"\1REDACTED", value)
+    if isinstance(value, list):
+        return [_redact_url_secrets(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_url_secrets(v) for k, v in value.items()}
+    return value
+
+
+def _redact_sensitive_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a kwargs/control dict without credentials or URL keys."""
+    redacted: dict[str, Any] = {}
+    for k, v in mapping.items():
+        if k in ("apiKeys", "access_token", "accessToken", "mapbox_token"):
+            continue
+        if k == "earthEngine" and isinstance(v, dict):
+            redacted[k] = {
+                ek: ev
+                for ek, ev in v.items()
+                if ek not in ("accessToken", "tokenType", "tokenExpiresIn")
+            }
+        elif isinstance(v, dict):
+            redacted[k] = _redact_sensitive_mapping(v)
+        else:
+            redacted[k] = _redact_url_secrets(v)
+    return redacted
+
+
+def _redact_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip secrets from serialized JS call logs before persisting to disk."""
+    out: list[dict[str, Any]] = []
+    for call in calls:
+        item = dict(call)
+        if isinstance(item.get("args"), list):
+            item["args"] = _redact_url_secrets(item["args"])
+        if isinstance(item.get("kwargs"), dict):
+            item["kwargs"] = _redact_sensitive_mapping(item["kwargs"])
+        out.append(item)
+    return out
+
+
 class MapWidget(anywidget.AnyWidget):
     """Base class for interactive map widgets.
 
@@ -1047,6 +1096,9 @@ class MapWidget(anywidget.AnyWidget):
     def to_dict(self, include_calls: bool = True) -> dict[str, Any]:
         """Serialize the map widget to a versioned declarative specification.
 
+        Credentials such as GeoAgent ``apiKeys``, Earth Engine tokens, and API
+        keys embedded in tile URLs are redacted before serialization.
+
         Args:
             include_calls: Include compacted replay calls so backend-specific
                 overlays and plugins round-trip faithfully.
@@ -1061,9 +1113,9 @@ class MapWidget(anywidget.AnyWidget):
             "zoom": float(self.current_zoom or self.zoom),
             "width": str(self.width),
             "height": str(self.height),
-            "layers": dict(self._layers),
-            "sources": dict(self._sources),
-            "controls": dict(self._controls),
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
         }
         if self.style:
             spec["style"] = self.style
@@ -1072,7 +1124,7 @@ class MapWidget(anywidget.AnyWidget):
         if hasattr(self, "pitch"):
             spec["pitch"] = float(getattr(self, "pitch", 0.0))
         if include_calls:
-            spec["js_calls"] = [dict(c) for c in self._get_compacted_js_calls()]
+            spec["js_calls"] = _redact_calls(self._get_compacted_js_calls())
         return spec
 
     @classmethod

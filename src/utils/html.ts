@@ -10,6 +10,24 @@ const HTML_ESCAPES: Record<string, string> = {
   "'": '&#39;',
 };
 
+const FORBIDDEN_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'style',
+  'link',
+  'meta',
+  'base',
+  'form',
+  'svg',
+  'math',
+  'template',
+  'noscript',
+]);
+
+const URL_ATTRIBUTES = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster']);
+
 /**
  * Escape a value for safe insertion into HTML text or a quoted attribute.
  *
@@ -24,16 +42,56 @@ export function escapeHtml(value: unknown): string {
   return String(value).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
 }
 
+function isUnsafeUrl(value: string): boolean {
+  // Strip ASCII control characters and whitespace before scheme inspection
+  const normalized = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:image/svg+xml')
+  );
+}
+
 /**
- * Strip dangerous script tags, inline event handlers, and javascript: URLs
- * from opt-in HTML content.
+ * DOM-based HTML sanitizer for opt-in rich HTML content (`allowHtml = true`).
+ *
+ * Parses markup with `DOMParser` (so HTML entities and slash-separated
+ * attributes such as `<img/src=x/onerror=alert(1)>` or
+ * `<a href="&#106;avascript:alert(1)">` are decoded by the real HTML parser),
+ * removes forbidden elements, strips all `on*` event handler attributes and
+ * unsafe URL schemes, and falls back to full escaping if DOMParser is absent.
  */
 export function sanitizeHtml(html: string): string {
-  return String(html)
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+  const input = String(html);
+  if (typeof DOMParser === 'undefined') {
+    return escapeHtml(input);
+  }
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(input, 'text/html');
+  const root = doc.body;
+
+  const walk = (node: Element): void => {
+    for (const child of Array.from(node.children)) {
+      const tag = child.tagName.toLowerCase();
+      if (FORBIDDEN_TAGS.has(tag)) {
+        child.remove();
+        continue;
+      }
+      for (const attr of Array.from(child.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith('on') || name === 'srcdoc') {
+          child.removeAttribute(attr.name);
+        } else if (URL_ATTRIBUTES.has(name) && isUnsafeUrl(attr.value)) {
+          child.removeAttribute(attr.name);
+        }
+      }
+      walk(child);
+    }
+  };
+
+  walk(root);
+  return root.innerHTML;
 }
 
 /**
@@ -41,7 +99,8 @@ export function sanitizeHtml(html: string): string {
  *
  * Escapes HTML by default (`allowHtml = false`) so plain text cannot inject
  * arbitrary markup. When callers explicitly opt in (`allowHtml = true`),
- * dangerous script tags and event handlers are still stripped.
+ * dangerous elements, event handlers, and unsafe URLs are stripped using a
+ * DOM-based sanitizer.
  */
 export function renderSafeHtml(value: unknown, allowHtml: boolean = false): string {
   if (value === null || value === undefined) return '';

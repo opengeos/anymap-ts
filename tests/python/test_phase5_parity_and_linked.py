@@ -124,8 +124,21 @@ class TestKeplerGLParity:
     """Tests for KeplerGL bidirectional sync traits and custom asset base URL."""
 
     def test_keplergl_traits(self) -> None:
-        m = KeplerGLMap(asset_base_url="http://localhost:8080/kepler")
+        with pytest.raises(ValueError, match="allow_custom_assets=True"):
+            KeplerGLMap(asset_base_url="http://localhost:8080/kepler")
+
+        with pytest.raises(ValueError, match="https://"):
+            KeplerGLMap(
+                asset_base_url="http://untrusted.example.com/kepler",
+                allow_custom_assets=True,
+            )
+
+        m = KeplerGLMap(
+            asset_base_url="http://localhost:8080/kepler",
+            allow_custom_assets=True,
+        )
         assert m.asset_base_url == "http://localhost:8080/kepler"
+        assert m.allow_custom_assets is True
         assert m.active_filters == []
         assert m.selected_features == []
 

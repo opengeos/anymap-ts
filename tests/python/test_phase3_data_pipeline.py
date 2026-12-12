@@ -6,9 +6,7 @@ import struct
 
 import numpy as np
 import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
-import xarray as xr
+import pytest
 
 from anymap_ts import DeckGLMap, MapLibreMap
 from anymap_ts.adapters import (
@@ -53,6 +51,7 @@ class TestScientificAdapters:
         assert abs(fc["features"][0]["geometry"]["coordinates"][0] - (-97.7431)) < 1e-4
 
     def test_pyarrow_table_to_geojson(self) -> None:
+        pa = pytest.importorskip("pyarrow")
         tbl = pa.table(
             {
                 "lng": [-122.4, -118.2],
@@ -66,7 +65,7 @@ class TestScientificAdapters:
         assert len(arrow_to_geojson(tbl)["features"]) == 2
 
     def test_duckdb_relation_to_geojson(self) -> None:
-        import duckdb
+        duckdb = pytest.importorskip("duckdb")
 
         rel = duckdb.sql(
             "SELECT 'Denver' AS city, -104.99 AS lng, 39.74 AS lat "
@@ -84,6 +83,8 @@ class TestScientificAdapters:
         )
 
     def test_local_parquet_to_geojson_and_sql(self, tmp_path) -> None:
+        pa = pytest.importorskip("pyarrow")
+        pq = pytest.importorskip("pyarrow.parquet")
         tbl = pa.table(
             {
                 "name": ["A", "B", "C"],
@@ -103,6 +104,7 @@ class TestScientificAdapters:
         assert fc_filtered["features"][0]["properties"]["score"] >= 50
 
     def test_xarray_dataarray_overlay_and_maplibre(self) -> None:
+        xr = pytest.importorskip("xarray")
         da = xr.DataArray(
             np.linspace(0, 100, 16).reshape(4, 4),
             coords={
@@ -124,14 +126,14 @@ class TestGeoArrowAndGeoParquetWidgetMethods:
     """Tests for binary GeoArrow, remote/local GeoParquet, and DuckDB SQL methods."""
 
     def test_pack_geoarrow_points_and_arrow_ipc(self) -> None:
-        tbl = pa.table(
+        df = pd.DataFrame(
             {
                 "lng": [-122.4, -74.0],
                 "lat": [37.8, 40.7],
                 "size": [4.0, 12.0],
             }
         )
-        meta, buffers = pack_geoarrow_points(tbl, color="#ff0000", radius_column="size")
+        meta, buffers = pack_geoarrow_points(df, color="#ff0000", radius_column="size")
         assert meta["length"] == 2
         assert meta["bounds"] == [-122.4, 37.8, -74.0, 40.7]
         assert len(buffers) == 3
@@ -140,7 +142,8 @@ class TestGeoArrowAndGeoParquetWidgetMethods:
         radii = struct.unpack("<2f", buffers[2])
         assert radii == (4.0, 12.0)
 
-        ipc_bytes = table_to_arrow_ipc(tbl)
+        pa = pytest.importorskip("pyarrow")
+        ipc_bytes = table_to_arrow_ipc(pa.Table.from_pandas(df))
         assert len(ipc_bytes) > 0
 
     def test_deckgl_and_maplibre_add_geoarrow(self) -> None:
@@ -160,7 +163,7 @@ class TestGeoArrowAndGeoParquetWidgetMethods:
             assert len(sent_buffers[0]) == 3
             assert widget._js_calls[-1]["method"] == "addGeoArrowLayer"
 
-    def test_remote_geoparquet_and_local_sql(self, tmp_path) -> None:
+    def test_remote_geoparquet_and_local_sql(self) -> None:
         m = MapLibreMap(controls={})
         lid = m.add_geoparquet(
             "https://example.com/buildings.parquet",
@@ -172,7 +175,7 @@ class TestGeoArrowAndGeoParquetWidgetMethods:
         assert m._js_calls[-1]["method"] == "addGeoParquetLayer"
         assert m._js_calls[-1]["kwargs"]["where"] == "height > 20"
 
-        # Local DuckDB SQL execution
+        pytest.importorskip("duckdb")
         lid2 = m.query_sql(
             "SELECT -122.4 AS lng, 37.8 AS lat, 'SF' AS city",
             name="local-sql",

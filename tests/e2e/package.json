@@ -6,6 +6,7 @@
   "scripts": {
     "start": "uv run jupyter lab --port=8888 --no-browser --ServerApp.token='' --ServerApp.disable_check_xsrf=true",
     "test": "npx playwright test",
+    "test:standalone": "npx playwright test --config=playwright.standalone.config.js",
     "test:headed": "npx playwright test --headed",
     "test:debug": "npx playwright test --debug"
   },

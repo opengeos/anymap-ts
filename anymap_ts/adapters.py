@@ -66,27 +66,42 @@ def _find_col(columns: list[str], candidates: tuple[str, ...]) -> str | None:
 
 
 def _parse_wkt_or_wkb(value: Any) -> dict[str, Any] | None:
-    """Parse a WKT string or WKB bytes into a GeoJSON geometry dict."""
+    """Parse a WKT string, WKB bytes, or JSON geometry string into GeoJSON."""
     if value is None:
         return None
     if isinstance(value, dict) and "type" in value and "coordinates" in value:
         return value
-    try:
-        import shapely.wkb
-        import shapely.wkt
 
-        if isinstance(value, str):
-            trimmed = value.strip()
-            if trimmed.startswith("{"):
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        if trimmed.startswith("{"):
+            try:
                 parsed = json.loads(trimmed)
                 if isinstance(parsed, dict) and "type" in parsed:
                     return parsed
-            geom = shapely.wkt.loads(trimmed)
+            except json.JSONDecodeError:
+                return None
+
+    try:
+        import shapely.errors
+        import shapely.wkb
+        import shapely.wkt
+    except ImportError as exc:
+        raise ImportError(
+            "shapely is required to parse WKT/WKB geometries. "
+            "Install with: pip install anymap-ts[vector]"
+        ) from exc
+
+    try:
+        if isinstance(value, str):
+            geom = shapely.wkt.loads(value.strip())
             return dict(geom.__geo_interface__)
         if isinstance(value, (bytes, bytearray, memoryview)):
             geom = shapely.wkb.loads(bytes(value))
             return dict(geom.__geo_interface__)
-    except Exception:
+    except (shapely.errors.GEOSException, ValueError, TypeError):
         return None
     return None
 

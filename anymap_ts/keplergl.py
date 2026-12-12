@@ -55,6 +55,7 @@ class KeplerGLMap(MapWidget):
     show_data_table = traitlets.Bool(True).tag(sync=True)
     active_filters: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
     asset_base_url = traitlets.Unicode("").tag(sync=True)
+    allow_custom_assets = traitlets.Bool(False).tag(sync=True)
 
     # Mapbox token for basemaps
     mapbox_token = traitlets.Unicode("").tag(sync=True)
@@ -70,6 +71,7 @@ class KeplerGLMap(MapWidget):
         show_data_table: bool = True,
         mapbox_token: str | None = None,
         asset_base_url: str = "",
+        allow_custom_assets: bool = False,
         **kwargs,
     ):
         """Initialize a KeplerGL map.
@@ -91,6 +93,22 @@ class KeplerGLMap(MapWidget):
         if mapbox_token is None:
             mapbox_token = os.environ.get("MAPBOX_TOKEN", "")
 
+        if asset_base_url:
+            if not allow_custom_assets:
+                raise ValueError(
+                    "Passing a custom asset_base_url requires explicit opt-in "
+                    "with allow_custom_assets=True. Custom mirrors must serve "
+                    "the exact pinned files matching KeplerGL's SHA-384 SRI hashes."
+                )
+            if not (
+                asset_base_url.startswith("https://")
+                or asset_base_url.startswith("http://localhost")
+                or asset_base_url.startswith("http://127.0.0.1")
+            ):
+                raise ValueError(
+                    "asset_base_url must use https:// (or http://localhost / 127.0.0.1)."
+                )
+
         super().__init__(
             center=list(center),
             zoom=zoom,
@@ -101,6 +119,7 @@ class KeplerGLMap(MapWidget):
             show_data_table=show_data_table,
             mapbox_token=mapbox_token,
             asset_base_url=asset_base_url,
+            allow_custom_assets=allow_custom_assets,
             **kwargs,
         )
         self.datasets = {}

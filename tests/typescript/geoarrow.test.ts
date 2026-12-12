@@ -4,6 +4,7 @@ import {
   toDeckBinaryScatterData,
   binaryPointsToGeoJSON,
 } from '../../src/core/geoarrow';
+import { rowsToFeatureCollection } from '../../src/core/duckdbGeoParquet';
 
 describe('GeoArrow binary unpacking', () => {
   it('unpacks DataView binary buffers into zero-copy DeckGL attributes and GeoJSON', () => {
@@ -52,5 +53,46 @@ describe('GeoArrow binary unpacking', () => {
     expect(payload.length).toBe(1);
     expect(payload.positions[0]).toBeCloseTo(-104.99);
     expect(payload.positions[1]).toBeCloseTo(39.74);
+  });
+
+  it('validates buffer lengths and rejects truncated payloads', () => {
+    const pos = new Float64Array([-122.4, 37.8]);
+    const colors = new Uint8Array([255, 0, 0, 255]);
+    const radii = new Float32Array([6]);
+    const buffers = [
+      new DataView(pos.buffer),
+      new DataView(colors.buffer),
+      new DataView(radii.buffer),
+    ];
+
+    expect(() => unpackGeoArrowPoints({ length: 5 }, buffers)).toThrow(RangeError);
+    expect(() => unpackGeoArrowPoints({ length: -1 }, buffers)).toThrow(RangeError);
+  });
+
+  it('uses zero-copy views when DataView byteOffset is aligned', () => {
+    const pos = new Float64Array([-122.4, 37.8]);
+    const colors = new Uint8Array([255, 0, 0, 255]);
+    const radii = new Float32Array([6]);
+    const payload = unpackGeoArrowPoints(
+      { length: 1 },
+      [new DataView(pos.buffer), new DataView(colors.buffer), new DataView(radii.buffer)],
+    );
+    expect(payload.positions.buffer).toBe(pos.buffer);
+    expect(payload.colors.buffer).toBe(colors.buffer);
+    expect(payload.radii.buffer).toBe(radii.buffer);
+  });
+});
+
+describe('DuckDB rowsToFeatureCollection', () => {
+  it('skips rows with null, undefined, or empty coordinates instead of plotting [0, 0]', () => {
+    const fc = rowsToFeatureCollection([
+      { lng: -122.4, lat: 37.8, name: 'SF' },
+      { lng: null, lat: 37.8, name: 'NullLng' },
+      { lng: -122.4, lat: null, name: 'NullLat' },
+      { lng: '', lat: '', name: 'Empty' },
+      { lng: 0, lat: 0, name: 'NullIslandValid' },
+    ]);
+    expect(fc.features).toHaveLength(2);
+    expect(fc.features.map((f) => f.properties?.name)).toEqual(['SF', 'NullIslandValid']);
   });
 });

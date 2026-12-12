@@ -18,24 +18,40 @@ body.hide-table .show-data-table{display:none}</style>
 <script src="https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.js" crossorigin="anonymous" integrity="sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B"></script>
 </body></html>`;
 
-function buildRuntime(assetBaseUrl?: string): string {
+function isAllowedAssetBaseUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function buildRuntime(assetBaseUrl?: string, allowUnverified?: boolean): string {
   const base = (assetBaseUrl || '').trim().replace(/\/+$/, '');
-  if (!base) {
+  if (!base || !allowUnverified || !isAllowedAssetBaseUrl(base)) {
     return runtime;
   }
   const safeBase = base.replace(/"/g, '&quot;');
   return `<!doctype html><html><head>
 <style>body{margin:0;overflow:hidden;font:14px sans-serif}
 body.hide-table .show-data-table{display:none}</style>
-<link rel="stylesheet" href="${safeBase}/keplergl.min.css">
+<link rel="stylesheet" href="${safeBase}/keplergl.min.css" crossorigin="anonymous" integrity="sha384-u8qEnz9ltEEh5MmHMTKZ2g+/pjPg1fI4Jgnmpu/UocZD3zCuGfldxCPCNdA6N9LS">
 </head><body><div id="app" role="status">Loading Kepler.gl…</div>
-<script src="${safeBase}/react.production.min.js"></script>
-<script src="${safeBase}/react-dom.production.min.js"></script>
-<script src="${safeBase}/redux.min.js"></script>
-<script src="${safeBase}/react-redux.min.js"></script>
-<script src="${safeBase}/react-is.production.min.js"></script>
-<script src="${safeBase}/styled-components.min.js"></script>
-<script src="${safeBase}/keplergl.min.js"></script>
+<script src="${safeBase}/react.production.min.js" crossorigin="anonymous" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script>
+<script src="${safeBase}/react-dom.production.min.js" crossorigin="anonymous" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script>
+<script src="${safeBase}/redux.min.js" crossorigin="anonymous" integrity="sha384-rG4GKxh/ojcHqPD0zvAWGoTbdtGOR9jTH1oeTQ5pnRNDgts3oclAi9EI63TxXfMb"></script>
+<script src="${safeBase}/react-redux.min.js" crossorigin="anonymous" integrity="sha384-SolceUhVnIawRDbgCOJYlDOxNY288CfgrFwenvmpC4S9ucmE/Sd+rBLIKeoI/3u1"></script>
+<script src="${safeBase}/react-is.production.min.js" crossorigin="anonymous" integrity="sha384-XYVQ7LtYqgha4ByzNRLR6NHo9p0yVDvmTNuQkiIweU0U8WqLWBkH1L771VlP6fYx"></script>
+<script src="${safeBase}/styled-components.min.js" crossorigin="anonymous" integrity="sha384-kVzFUnoDFb5otuQ40F8HfY1/VWy+z4vDBuws9bxMLWv60gu1KlsJb49KJqwnqJvI"></script>
+<script src="${safeBase}/keplergl.min.js" crossorigin="anonymous" integrity="sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B"></script>
 </body></html>`;
 }
 
@@ -476,7 +492,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     ...(buffered && { reply_if_empty: true }),
   });
   frame.onload = mount;
-  frame.srcdoc = buildRuntime(model.get('asset_base_url') as string | undefined);
+  frame.srcdoc = buildRuntime(
+    model.get('asset_base_url') as string | undefined,
+    Boolean(model.get('allow_custom_assets')),
+  );
   el.append(description, frame);
   return () => {
     frame.onload = null;

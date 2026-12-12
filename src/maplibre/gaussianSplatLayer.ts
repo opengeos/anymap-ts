@@ -79,11 +79,20 @@ export async function createGaussianSplatLayer(
   );
   const meterScale = mercator.meterInMercatorCoordinateUnits() * (options.scale ?? 1.0);
 
-  let camera: InstanceType<typeof THREE.Camera>;
-  let scene: InstanceType<typeof THREE.Scene>;
-  let renderer: InstanceType<typeof THREE.WebGLRenderer>;
+  let camera: InstanceType<typeof THREE.Camera> | null = null;
+  let scene: InstanceType<typeof THREE.Scene> | null = null;
+  let renderer: InstanceType<typeof THREE.WebGLRenderer> | null = null;
+  let geometry: InstanceType<typeof THREE.BufferGeometry> | null = null;
+  let material: InstanceType<typeof THREE.ShaderMaterial> | null = null;
+  let points: InstanceType<typeof THREE.Points> | null = null;
   let mapRef: maplibregl.Map | null = null;
   let disposed = false;
+
+  // Hoist transform matrices out of render() to avoid per-frame allocations
+  const projMatrix = new THREE.Matrix4();
+  const modelMatrix = new THREE.Matrix4()
+    .makeTranslation(mercator.x, mercator.y, mercator.z)
+    .scale(new THREE.Vector3(meterScale, -meterScale, meterScale));
 
   const customLayer: maplibregl.CustomLayerInterface = {
     id: options.id,
@@ -108,14 +117,14 @@ export async function createGaussianSplatLayer(
           return resp.arrayBuffer();
         })
         .then((buf) => {
-          if (disposed) return;
+          if (disposed || !scene) return;
           const parsed = parseSplatBuffer(buf, options.maxSplats ?? 500_000);
-          const geom = new THREE.BufferGeometry();
-          geom.setAttribute('position', new THREE.BufferAttribute(parsed.positions, 3));
-          geom.setAttribute('color', new THREE.BufferAttribute(parsed.colors, 4));
-          geom.setAttribute('aSize', new THREE.BufferAttribute(parsed.sizes, 1));
+          geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position', new THREE.BufferAttribute(parsed.positions, 3));
+          geometry.setAttribute('color', new THREE.BufferAttribute(parsed.colors, 4));
+          geometry.setAttribute('aSize', new THREE.BufferAttribute(parsed.sizes, 1));
 
-          const material = new THREE.ShaderMaterial({
+          material = new THREE.ShaderMaterial({
             transparent: true,
             depthWrite: false,
             uniforms: {
@@ -148,7 +157,7 @@ export async function createGaussianSplatLayer(
             `,
           });
 
-          const points = new THREE.Points(geom, material);
+          points = new THREE.Points(geometry, material);
           scene.add(points);
           mapRef?.triggerRepaint();
         })
@@ -159,17 +168,27 @@ export async function createGaussianSplatLayer(
 
     render(_gl: WebGLRenderingContext, args: { defaultProjectionData: { mainMatrix: ArrayLike<number> } }) {
       if (!renderer || !scene || !camera) return;
-      const m = new THREE.Matrix4().fromArray(Array.from(args.defaultProjectionData.mainMatrix));
-      const l = new THREE.Matrix4()
-        .makeTranslation(mercator.x, mercator.y, mercator.z)
-        .scale(new THREE.Vector3(meterScale, -meterScale, meterScale));
-      camera.projectionMatrix = m.multiply(l);
+      projMatrix.fromArray(Array.from(args.defaultProjectionData.mainMatrix));
+      camera.projectionMatrix.copy(projMatrix).multiply(modelMatrix);
       renderer.resetState();
       renderer.render(scene, camera);
     },
 
     onRemove() {
       disposed = true;
+      if (scene && points) {
+        scene.remove(points);
+      }
+      geometry?.dispose();
+      material?.dispose();
+      // Do not call forceContextLoss() because the WebGL context is shared with MapLibre
+      renderer?.dispose();
+      geometry = null;
+      material = null;
+      points = null;
+      renderer = null;
+      scene = null;
+      camera = null;
       mapRef = null;
     },
   };

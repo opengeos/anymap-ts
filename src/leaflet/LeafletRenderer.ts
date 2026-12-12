@@ -1168,6 +1168,8 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   private drawnFeatures: Feature[] = [];
   private minimapInstance: LeafletMap | null = null;
   private clusterHandlers: Array<() => void> = [];
+  private drawCleanup: (() => void) | null = null;
+  private measureCleanup: (() => void) | null = null;
 
   private handleAddClusterLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
@@ -1251,6 +1253,16 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
   private handleAddDrawControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
+    // Remove any previously registered draw listeners/control before re-adding
+    if (this.drawCleanup) {
+      this.drawCleanup();
+      this.drawCleanup = null;
+    }
+    const existingCtrl = this.controlsMap.get('draw');
+    if (existingCtrl) {
+      this.map.removeControl(existingCtrl);
+      this.controlsMap.delete('draw');
+    }
     const position = (kwargs.position as string) || 'topleft';
     if (!this.drawLayerGroup) {
       this.drawLayerGroup = L.layerGroup().addTo(this.map);
@@ -1280,7 +1292,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       this.syncDrawnFeatures();
     };
 
-    this.map.on('click', (e: L.LeafletMouseEvent) => {
+    const onClick = (e: L.LeafletMouseEvent) => {
       if (activeMode === 'none' || !this.drawLayerGroup) return;
       const coord: [number, number] = [e.latlng.lng, e.latlng.lat];
       if (activeMode === 'point') {
@@ -1294,13 +1306,22 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       } else {
         draftCoords.push(coord);
       }
-    });
+    };
 
-    this.map.on('dblclick', () => {
+    const onDblClick = () => {
       if (activeMode === 'polyline' || activeMode === 'polygon') {
         flushDraft();
       }
-    });
+    };
+
+    this.map.on('click', onClick);
+    this.map.on('dblclick', onDblClick);
+    this.drawCleanup = () => {
+      activeMode = 'none';
+      draftCoords = [];
+      this.map?.off('click', onClick);
+      this.map?.off('dblclick', onDblClick);
+    };
 
     const DrawCtrl = L.Control.extend({
       options: { position: this.convertPosition(position) },
@@ -1329,6 +1350,12 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
         }
         return div;
       },
+      onRemove: () => {
+        if (this.drawCleanup) {
+          this.drawCleanup();
+          this.drawCleanup = null;
+        }
+      },
     });
     const ctrl = new DrawCtrl();
     ctrl.addTo(this.map);
@@ -1353,6 +1380,15 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
   private handleAddMeasureControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
+    if (this.measureCleanup) {
+      this.measureCleanup();
+      this.measureCleanup = null;
+    }
+    const existingCtrl = this.controlsMap.get('measure');
+    if (existingCtrl) {
+      this.map.removeControl(existingCtrl);
+      this.controlsMap.delete('measure');
+    }
     const position = (kwargs.position as string) || 'topleft';
     const unit = String(kwargs.unit || 'metric');
     let measuring = false;
@@ -1360,7 +1396,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const measureGroup = L.layerGroup().addTo(this.map);
     let labelEl: HTMLSpanElement | null = null;
 
-    this.map.on('click', (e: L.LeafletMouseEvent) => {
+    const onMeasureClick = (e: L.LeafletMouseEvent) => {
       if (!measuring || !this.map) return;
       points.push(e.latlng);
       L.circleMarker(e.latlng, { radius: 4, color: '#0ea5e9', fillOpacity: 1 }).addTo(measureGroup);
@@ -1379,7 +1415,16 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
                 : `${Math.round(meters)} m`;
         }
       }
-    });
+    };
+
+    this.map.on('click', onMeasureClick);
+    this.measureCleanup = () => {
+      measuring = false;
+      points = [];
+      this.map?.off('click', onMeasureClick);
+      measureGroup.clearLayers();
+      this.map?.removeLayer(measureGroup);
+    };
 
     const MeasureCtrl = L.Control.extend({
       options: { position: this.convertPosition(position) },
@@ -1406,6 +1451,12 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
         div.appendChild(btn);
         div.appendChild(labelEl);
         return div;
+      },
+      onRemove: () => {
+        if (this.measureCleanup) {
+          this.measureCleanup();
+          this.measureCleanup = null;
+        }
       },
     });
     const ctrl = new MeasureCtrl();
@@ -1555,6 +1606,14 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       this.resizeObserver = null;
     }
 
+    if (this.drawCleanup) {
+      this.drawCleanup();
+      this.drawCleanup = null;
+    }
+    if (this.measureCleanup) {
+      this.measureCleanup();
+      this.measureCleanup = null;
+    }
     this.clusterHandlers.forEach((off) => off());
     this.clusterHandlers = [];
     if (this.minimapInstance) {

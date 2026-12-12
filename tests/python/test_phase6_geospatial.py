@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-import xarray as xr
-from PIL import Image
+import pytest
 
 from anymap_ts import CesiumMap, DeckGLMap, MapLibreMap
 from anymap_ts.analysis import (
@@ -162,6 +161,7 @@ class TestSpatialAnalysis:
         assert len(vs["features"]) == 32
         assert all(f["properties"]["visible"] is True for f in vs["features"])
 
+        xr = pytest.importorskip("xarray")
         da = xr.DataArray(
             np.array([[10.0, 20.0], [30.0, 40.0]]),
             coords={"lat": [37.0, 38.0], "lon": [-123.0, -122.0]},
@@ -257,10 +257,11 @@ class TestTimelineAndGaussianSplat:
         assert any(call["method"] == "setTripsTime" for call in d._js_calls)
 
         # GIF assembly
+        pil_image = pytest.importorskip("PIL.Image")
         f1 = tmp_path / "f1.png"
         f2 = tmp_path / "f2.png"
-        Image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(f1)
-        Image.new("RGBA", (32, 32), (0, 0, 255, 255)).save(f2)
+        pil_image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(f1)
+        pil_image.new("RGBA", (32, 32), (0, 0, 255, 255)).save(f2)
         gif = export_animation([f1, f2], tmp_path / "anim.gif", fps=5)
         assert gif.exists() and gif.stat().st_size > 0
 

@@ -75,6 +75,10 @@ class TestWebAppHelpers:
         iframe = to_iframe_html(m, height="500px", use_cdn=True)
         assert "<iframe" in iframe
         assert "500px" in iframe
+        assert 'sandbox="allow-scripts allow-same-origin"' in iframe
+
+        unsandboxed = to_iframe_html(m, height="500px", use_cdn=True, sandbox=None)
+        assert "sandbox=" not in unsandboxed
 
         gradio_out = to_gradio(m, height="500px", use_cdn=True)
         assert gradio_out is not None

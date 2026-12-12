@@ -201,6 +201,28 @@ class TestProjectSpecSerialization:
         assert proj["view"]["center"] == [-122.4, 37.8]
         assert len(proj["layers"]) >= 1
 
+    def test_to_dict_and_save_redact_secrets(self, tmp_path) -> None:
+        m = MapLibreMap(controls={})
+        m.call_js_method(
+            "addGoogle3DTiles",
+            url="https://tile.googleapis.com/v1/3dtiles/root.json?key=SECRET_GMAPS_KEY",
+            apiKeys={"mapbox": "pk.secret_token"},
+            earthEngine={"accessToken": "ya29.secret_ee_token", "tokenType": "Bearer"},
+        )
+        spec = m.to_dict()
+        dumped = json.dumps(spec)
+        assert "SECRET_GMAPS_KEY" not in dumped
+        assert "pk.secret_token" not in dumped
+        assert "ya29.secret_ee_token" not in dumped
+        assert "REDACTED" in dumped
+
+        out = tmp_path / "redacted.json"
+        m.save(out)
+        saved_text = out.read_text(encoding="utf-8")
+        assert "SECRET_GMAPS_KEY" not in saved_text
+        assert "pk.secret_token" not in saved_text
+        assert "ya29.secret_ee_token" not in saved_text
+
 
 class TestProtocolsAndCapabilities:
     """Tests for MapProtocol and backend capability matrix."""

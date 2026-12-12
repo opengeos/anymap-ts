@@ -18,15 +18,25 @@ def to_iframe_html(
     title: str = "anymap-ts Map",
     use_cdn: bool | None = None,
     cdn_url: str | None = None,
+    sandbox: str | None = "allow-scripts allow-same-origin",
 ) -> str:
-    """Wrap a widget's standalone HTML inside a responsive sandboxed ``<iframe>``."""
+    """Wrap a widget's standalone HTML inside a responsive ``<iframe>``.
+
+    Sets ``sandbox="allow-scripts allow-same-origin"`` by default (required for
+    ES module ``blob:`` imports inside ``srcdoc``) while still restricting
+    top-level navigation, popups, and forms. Pass ``sandbox=None`` to omit the
+    attribute.
+    """
     doc = widget.to_html(title=title, use_cdn=use_cdn, cdn_url=cdn_url) or ""
     srcdoc = html_lib.escape(doc, quote=True)
     safe_w = html_lib.escape(str(width), quote=True)
     safe_h = html_lib.escape(str(height), quote=True)
     safe_title = html_lib.escape(title, quote=True)
+    sandbox_attr = (
+        f' sandbox="{html_lib.escape(sandbox, quote=True)}"' if sandbox else ""
+    )
     return (
-        f'<iframe srcdoc="{srcdoc}" title="{safe_title}" '
+        f'<iframe srcdoc="{srcdoc}" title="{safe_title}"{sandbox_attr} '
         f'style="width:{safe_w};height:{safe_h};border:0;display:block;" '
         f"allowfullscreen></iframe>"
     )

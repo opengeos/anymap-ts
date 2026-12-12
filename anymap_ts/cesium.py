@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import traitlets
 
@@ -574,10 +575,26 @@ class CesiumMap(MapWidget):
         name: str = "google-3d-tiles",
         **kwargs: Any,
     ) -> str:
-        """Load Google Photorealistic 3D Tiles via Google Maps API key or Cesium Ion."""
-        if api_key:
-            url = f"https://tile.googleapis.com/v1/3dtiles/root.json?key={api_key}"
+        """Load Google Photorealistic 3D Tiles via Google Maps API key or Cesium Ion.
+
+        If ``api_key`` is omitted, checks ``GOOGLE_MAPS_API_KEY`` before falling
+        back to Cesium Ion asset ``ion_asset_id``. Note that API keys embedded
+        in tile URLs are redacted by ``to_dict()`` and ``save()``.
+        """
+        resolved_key = (
+            api_key if api_key is not None else os.environ.get("GOOGLE_MAPS_API_KEY")
+        )
+        if resolved_key:
+            encoded_key = quote(resolved_key, safe="")
+            url = f"https://tile.googleapis.com/v1/3dtiles/root.json?key={encoded_key}"
             self.add_3d_tileset(url=url, name=name, **kwargs)
+            # Redact the key in synced _layers metadata while keeping live call working
+            if name in self._layers and isinstance(self._layers[name], dict):
+                safe_layer = {
+                    **self._layers[name],
+                    "url": "https://tile.googleapis.com/v1/3dtiles/root.json?key=REDACTED",
+                }
+                self._layers = {**self._layers, name: safe_layer}
         else:
             self.add_3d_tileset(ion_asset_id=ion_asset_id, name=name, **kwargs)
         return name

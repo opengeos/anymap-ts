@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from urllib.request import urlopen
 
+import pytest
+
 from anymap_ts import MapboxMap, MapLibreMap
 from anymap_ts.cdn import get_cdn_config, set_cdn
 from anymap_ts.mixins import (
@@ -77,3 +79,19 @@ class TestLocalStaticServer:
         finally:
             stop_static_server()
             set_cdn(prev["enabled"], base_url="")
+
+    def test_mismatched_config_raises_unless_restart(self, tmp_path) -> None:
+        stop_static_server()
+        dir_a = tmp_path / "a"
+        dir_b = tmp_path / "b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        try:
+            url_a = start_static_server(static_dir=dir_a)
+            assert start_static_server(static_dir=dir_a) == url_a
+            with pytest.raises(ValueError, match="already running"):
+                start_static_server(static_dir=dir_b)
+            url_b = start_static_server(static_dir=dir_b, restart=True)
+            assert url_b.startswith("http://127.0.0.1:")
+        finally:
+            stop_static_server()

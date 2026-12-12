@@ -253,6 +253,29 @@ describe('renderSafeHtml, sanitizeHtml, and sanitizeCssColor', () => {
     expect(sanitizeHtml('<div onclick="evil()">ok</div>')).toBe('<div>ok</div>');
   });
 
+  it('sanitizeHtml blocks slash-separated attributes, entity-encoded javascript URLs, and iframes', () => {
+    const slashImg = sanitizeHtml('<img/src="x"/onerror=alert(1)>');
+    expect(slashImg).not.toContain('onerror');
+
+    const slashUnquoted = sanitizeHtml('<img/src=x/onerror=alert(1)>');
+    const parsed = new DOMParser().parseFromString(slashUnquoted, 'text/html');
+    expect(parsed.querySelector('img')?.hasAttribute('onerror')).toBe(false);
+
+    const unquotedJs = sanitizeHtml('<a href=javascript:alert(1)>click</a>');
+    expect(unquotedJs).not.toContain('javascript:');
+
+    const entityJs = sanitizeHtml('<a href="&#106;avascript:alert(1)">click</a>');
+    expect(entityJs).not.toContain('javascript:');
+    expect(entityJs).not.toContain('href=');
+
+    const iframe = sanitizeHtml('<p>ok</p><iframe src="https://evil.example"></iframe>');
+    expect(iframe).toContain('<p>ok</p>');
+    expect(iframe).not.toContain('<iframe');
+
+    const dataHtml = sanitizeHtml('<a href="data:text/html,<script>alert(1)</script>">bad</a>');
+    expect(dataHtml).not.toContain('href=');
+  });
+
   it('sanitizeCssColor allows normal colors and rejects injection payloads', () => {
     expect(sanitizeCssColor('#ff00aa')).toBe('#ff00aa');
     expect(sanitizeCssColor('rgba(10, 20, 30, 0.5)')).toBe('rgba(10, 20, 30, 0.5)');

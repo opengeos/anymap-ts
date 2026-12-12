@@ -2,7 +2,9 @@
  * Browser-side GeoParquet & spatial SQL execution via lazy-loaded DuckDB-Wasm.
  *
  * Dynamically imports `@duckdb/duckdb-wasm` only on first use so maps that do
- * not load remote GeoParquet pay zero startup cost.
+ * not load remote GeoParquet pay zero startup cost. Note: default bundles and
+ * the DuckDB worker are loaded from jsDelivr at runtime, so network access is
+ * required when querying remote URLs in the browser.
  */
 
 import type { Feature, FeatureCollection, Geometry } from 'geojson';
@@ -39,7 +41,11 @@ async function getDuckDB(): Promise<DuckDBInstance> {
         // Spatial extension may already be loaded or unavailable offline
       }
       return { db, conn };
-    })();
+    })().catch((err) => {
+      // Clear cached promise so subsequent calls can retry after transient/offline failure
+      cachedDuckDB = null;
+      throw err;
+    });
   }
   return cachedDuckDB;
 }
@@ -48,7 +54,11 @@ function escapeSqlString(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-function rowsToFeatureCollection(rows: Array<Record<string, unknown>>): FeatureCollection {
+function quoteIdent(identifier: string): string {
+  return `"${identifier.replace(/"/g, '""')}"`;
+}
+
+export function rowsToFeatureCollection(rows: Array<Record<string, unknown>>): FeatureCollection {
   const features: Feature[] = [];
   for (const row of rows) {
     let geometry: Geometry | null = null;
@@ -71,10 +81,14 @@ function rowsToFeatureCollection(rows: Array<Record<string, unknown>>): FeatureC
     }
 
     if (!geometry) {
-      const lng = Number(row.lng ?? row.lon ?? row.longitude ?? row.x);
-      const lat = Number(row.lat ?? row.latitude ?? row.y);
-      if (Number.isFinite(lng) && Number.isFinite(lat)) {
-        geometry = { type: 'Point', coordinates: [lng, lat] };
+      const rawLng = row.lng ?? row.lon ?? row.longitude ?? row.x;
+      const rawLat = row.lat ?? row.latitude ?? row.y;
+      if (rawLng != null && rawLat != null && rawLng !== '' && rawLat !== '') {
+        const lng = Number(rawLng);
+        const lat = Number(rawLat);
+        if (Number.isFinite(lng) && Number.isFinite(lat)) {
+          geometry = { type: 'Point', coordinates: [lng, lat] };
+        }
       }
     }
 
@@ -91,7 +105,9 @@ function rowsToFeatureCollection(rows: Array<Record<string, unknown>>): FeatureC
 
 export interface RemoteGeoParquetOptions {
   url: string;
+  /** Trusted SQL statement executed directly in the browser DuckDB-Wasm session. */
   sql?: string;
+  /** Trusted SQL WHERE predicate clause. */
   where?: string;
   limit?: number;
   geometryColumn?: string;
@@ -134,12 +150,13 @@ export async function queryRemoteGeoParquet(
   const selectCols: string[] = [];
   for (const r of descRows) {
     const colName = String(r.column_name);
+    const quoted = quoteIdent(colName);
     if (geomCol && colName === geomCol) {
       selectCols.push(
-        `ST_AsGeoJSON(CASE WHEN typeof("${colName}") = 'BLOB' THEN ST_GeomFromWKB("${colName}") ELSE "${colName}" END) AS __anymap_geom_json`,
+        `ST_AsGeoJSON(CASE WHEN typeof(${quoted}) = 'BLOB' THEN ST_GeomFromWKB(${quoted}) ELSE ${quoted} END) AS __anymap_geom_json`,
       );
     } else {
-      selectCols.push(`"${colName}"`);
+      selectCols.push(quoted);
     }
   }
 
@@ -160,7 +177,7 @@ export async function queryRemoteGeoParquet(
 }
 
 /**
- * Execute an arbitrary DuckDB spatial SQL query in the browser and convert to GeoJSON.
+ * Execute an arbitrary trusted DuckDB spatial SQL query in the browser and convert to GeoJSON.
  */
 export async function executeDuckDBSpatialSql(sql: string): Promise<FeatureCollection> {
   const { conn } = await getDuckDB();

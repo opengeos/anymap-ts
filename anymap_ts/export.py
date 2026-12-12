@@ -158,11 +158,15 @@ def _render_via_playwright_cli(
     height: int,
     wait_ms: int,
     as_pdf: bool,
-) -> bool:
-    """Fallback headless rendering via system ``playwright`` CLI."""
+) -> tuple[bool, str]:
+    """Fallback headless rendering via system ``playwright`` CLI.
+
+    Returns:
+        Tuple of ``(success, error_detail)``.
+    """
     pw_bin = shutil.which("playwright")
     if not pw_bin:
-        return False
+        return False, "playwright CLI not found on PATH"
 
     cmd = [
         pw_bin,
@@ -175,7 +179,10 @@ def _render_via_playwright_cli(
         str(out_path.resolve()),
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-    return res.returncode == 0 and out_path.exists()
+    if res.returncode == 0 and out_path.exists():
+        return True, ""
+    detail = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
+    return False, detail
 
 
 def export_map_image(
@@ -220,14 +227,15 @@ def export_map_image(
         ok = _render_via_playwright_python(
             html_path, out, width, height, scale, wait_ms, as_pdf=False
         )
+        cli_err = ""
         if not ok:
-            ok = _render_via_playwright_cli(
+            ok, cli_err = _render_via_playwright_cli(
                 html_path, out, width, height, wait_ms, as_pdf=False
             )
         if not ok:
             raise RuntimeError(
                 "Static image export requires Playwright (Python `pip install playwright && "
-                "playwright install chromium` or system `playwright` CLI)."
+                f"playwright install chromium` or system `playwright` CLI). Details: {cli_err}"
             )
     return out
 
@@ -274,30 +282,22 @@ def export_map_pdf(
         ok = _render_via_playwright_python(
             html_path, out, width, height, scale, wait_ms, as_pdf=True
         )
+        pdf_err = ""
         if not ok:
-            ok = _render_via_playwright_cli(
+            ok, pdf_err = _render_via_playwright_cli(
                 html_path, out, width, height, wait_ms, as_pdf=True
             )
         if not ok:
-            # Fallback: capture PNG then wrap in PDF via Pillow if available
+            # Explicit fallback: capture PNG via CLI and wrap in PDF via Pillow
             png_path = Path(tmpdir) / "fallback.png"
-            export_map_image(
-                widget,
-                png_path,
-                width=width,
-                height=height,
-                dpi=dpi,
-                title=title,
-                subtitle=subtitle,
-                legend_items=legend_items,
-                legend_title=legend_title,
-                north_arrow=north_arrow,
-                scale_bar=scale_bar,
-                attribution=attribution,
-                wait_ms=wait_ms,
-                use_cdn=use_cdn,
-                cdn_url=cdn_url,
+            png_ok, png_err = _render_via_playwright_cli(
+                html_path, png_path, width, height, wait_ms, as_pdf=False
             )
+            if not png_ok:
+                raise RuntimeError(
+                    "PDF export failed via Playwright "
+                    f"(pdf error: {pdf_err}; screenshot fallback error: {png_err})"
+                )
             from PIL import Image
 
             with Image.open(png_path) as img:
