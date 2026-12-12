@@ -737,6 +737,44 @@ export class DeckGLUI {
     appendSection('Basemaps', basemaps);
   }
 
+  private clearTooltipStyleOverrides(): void {
+    for (const prevKey of this.appliedTooltipStyleKeys) {
+      this.tooltipEl.style.removeProperty(prevKey);
+    }
+    this.appliedTooltipStyleKeys = [];
+  }
+
+  private positionTooltip(x: number, y: number): void {
+    this.tooltipEl.style.display = 'block';
+    const rootRect = this.root.getBoundingClientRect();
+    const tipWidth = this.tooltipEl.offsetWidth || 160;
+    const tipHeight = this.tooltipEl.offsetHeight || 60;
+    const maxW = rootRect.width || 800;
+    const maxH = rootRect.height || 600;
+
+    let left = x + 12;
+    let top = y + 12;
+    if (left + tipWidth > maxW - 8) {
+      left = Math.max(8, x - tipWidth - 12);
+    }
+    if (top + tipHeight > maxH - 8) {
+      top = Math.max(8, y - tipHeight - 12);
+    }
+
+    this.tooltipEl.style.left = `${left}px`;
+    this.tooltipEl.style.top = `${top}px`;
+  }
+
+  showTextTooltip(text: string, x: number, y: number): void {
+    if (!text || x < 0 || y < 0) {
+      this.tooltipEl.style.display = 'none';
+      return;
+    }
+    this.clearTooltipStyleOverrides();
+    this.tooltipEl.textContent = text;
+    this.positionTooltip(x, y);
+  }
+
   updateTooltip(
     info: PickingInfo,
     tooltipConfig: boolean | string | DeckTooltipConfig,
@@ -747,11 +785,7 @@ export class DeckGLUI {
       return;
     }
 
-    // Clear any previously configured tooltip style overrides before applying current ones
-    for (const prevKey of this.appliedTooltipStyleKeys) {
-      this.tooltipEl.style.removeProperty(prevKey);
-    }
-    this.appliedTooltipStyleKeys = [];
+    this.clearTooltipStyleOverrides();
 
     if (formatted.isHtml) {
       this.tooltipEl.innerHTML = formatted.content;
@@ -770,24 +804,7 @@ export class DeckGLUI {
       }
     }
 
-    this.tooltipEl.style.display = 'block';
-    const rootRect = this.root.getBoundingClientRect();
-    const tipWidth = this.tooltipEl.offsetWidth || 160;
-    const tipHeight = this.tooltipEl.offsetHeight || 60;
-    const maxW = rootRect.width || 800;
-    const maxH = rootRect.height || 600;
-
-    let left = info.x + 12;
-    let top = info.y + 12;
-    if (left + tipWidth > maxW - 8) {
-      left = Math.max(8, info.x - tipWidth - 12);
-    }
-    if (top + tipHeight > maxH - 8) {
-      top = Math.max(8, info.y - tipHeight - 12);
-    }
-
-    this.tooltipEl.style.left = `${left}px`;
-    this.tooltipEl.style.top = `${top}px`;
+    this.positionTooltip(info.x, info.y);
   }
 
   hideTooltip(): void {

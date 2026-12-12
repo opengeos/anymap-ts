@@ -17,8 +17,11 @@ export interface DeckViewState {
   minPitch?: number;
   maxPitch?: number;
   target?: [number, number, number];
+  position?: [number, number, number];
   rotationX?: number;
   rotationOrbit?: number;
+  fovy?: number;
+  focalDistance?: number;
   transitionDuration?: number;
   transitionInterpolator?: unknown;
 }

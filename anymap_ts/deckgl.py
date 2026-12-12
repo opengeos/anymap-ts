@@ -96,7 +96,7 @@ def _resolve_style_basemap(style: Union[str, Dict[str, Any], None]) -> Optional[
     try:
         get_basemap_url(cleaned)
         return cleaned
-    except (ValueError, KeyError):
+    except (ValueError, KeyError, AttributeError):
         warnings.warn(
             f"Unrecognized DeckGLMap style {style!r} was ignored. DeckGLMap renders "
             "natively with deck.gl and does not load MapLibre style JSON; pass "
@@ -271,7 +271,7 @@ class DeckGLMap(MapWidget):
         """
         try:
             url, default_attribution = get_basemap_url(basemap)
-        except (ValueError, KeyError):
+        except (ValueError, KeyError, AttributeError):
             url = basemap
             default_attribution = ""
 
@@ -2447,7 +2447,6 @@ class DeckGLMap(MapWidget):
                 ``"orthographic"``, or ``"first-person"``.
         """
         self.view_type = view_type
-        self.call_js_method("setView", view_type)
 
     def set_lighting(
         self,
@@ -2473,7 +2472,6 @@ class DeckGLMap(MapWidget):
     def set_background_color(self, color: str) -> None:
         """Set the canvas background color (CSS color string)."""
         self.background_color = color
-        self.call_js_method("setBackgroundColor", color)
 
     def set_tooltip(
         self,
@@ -2487,7 +2485,6 @@ class DeckGLMap(MapWidget):
                 ``enabled``, ``html``, ``text``, ``fields``, ``style``.
         """
         self.hover_tooltip = tooltip
-        self.call_js_method("setTooltip", tooltip)
 
     # -------------------------------------------------------------------------
     # Controls & UI Overlays

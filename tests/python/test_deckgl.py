@@ -286,6 +286,14 @@ class TestDeckGLControlsAndCamera:
         with pytest.warns(UserWarning, match="MapLibre style dicts"):
             DeckGLMap(style={"version": 8, "sources": {}, "layers": []}, controls={})
 
+        # Non-provider attributes on xyzservices.providers (e.g. "flatten") warn cleanly
+        with pytest.warns(UserWarning, match="Unrecognized DeckGLMap style"):
+            DeckGLMap(style="flatten", controls={})
+
+        m2 = DeckGLMap(controls={})
+        m2.add_basemap("flatten")
+        assert "basemap-flatten" in m2._layers
+
     def test_remove_basemap_with_basemap_prefix(self):
         m = DeckGLMap(controls={})
         m.add_basemap(

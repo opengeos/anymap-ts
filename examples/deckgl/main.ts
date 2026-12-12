@@ -329,6 +329,8 @@ function buildActiveDataLayer(): Layer {
   }
 }
 
+let cachedBasemapLayer: Layer | null = null;
+
 function updateAttribution(): void {
   const el = document.getElementById('attribution');
   if (el) {
@@ -336,9 +338,16 @@ function updateAttribution(): void {
   }
 }
 
-function updateLayers(): void {
+function refreshBasemap(): void {
+  cachedBasemapLayer = createBasemapLayer();
   updateAttribution();
-  deck.setProps({ layers: [createBasemapLayer(), buildActiveDataLayer()] });
+}
+
+function updateLayers(): void {
+  if (!cachedBasemapLayer) {
+    refreshBasemap();
+  }
+  deck.setProps({ layers: [cachedBasemapLayer!, buildActiveDataLayer()] });
 }
 
 function setMapViewMode(enableGlobe: boolean): void {
@@ -411,6 +420,7 @@ document.getElementById('btn-globe')?.addEventListener('click', () => {
 
 document.getElementById('btn-basemap')?.addEventListener('click', () => {
   basemapIndex = (basemapIndex + 1) % BASEMAPS.length;
+  refreshBasemap();
   updateLayers();
 });
 

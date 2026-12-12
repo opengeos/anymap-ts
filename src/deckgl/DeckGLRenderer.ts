@@ -419,11 +419,19 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       effects: this.lightingEffect ? [this.lightingEffect] : [],
       onViewStateChange: ({ viewState }) => {
         if (this.isDestroyed) return;
-        const next = viewState as Partial<DeckViewState>;
+        const {
+          transitionDuration: _td,
+          transitionInterpolator: _ti,
+          transitionEasing: _te,
+          transitionInterruption: _tint,
+          ...cleanNext
+        } = viewState as Partial<DeckViewState> & Record<string, unknown>;
         this.viewState = {
           ...this.viewState,
-          ...next,
+          ...(cleanNext as Partial<DeckViewState>),
         };
+        delete this.viewState.transitionDuration;
+        delete this.viewState.transitionInterpolator;
         if (this.map) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           this.map.setProps({ viewState: this.buildDeckViewState() as any });
@@ -434,6 +442,15 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       onHover: (info: PickingInfo) => {
         if (this.isDestroyed) return;
         this.isHoveringPickable = Boolean(info.picked);
+        if (info.picked && info.layer?.id === MARKERS_LAYER_ID && info.object) {
+          const marker = info.object as DeckMarkerItem;
+          if (marker.tooltip) {
+            this.ui?.showTextTooltip(marker.tooltip, info.x, info.y);
+          } else {
+            this.ui?.hideTooltip();
+          }
+          return;
+        }
         this.ui?.updateTooltip(info, this.tooltipConfig);
       },
       onClick: (info: PickingInfo) => {
@@ -463,12 +480,6 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         rotationOrbit: this.viewState.rotationOrbit ?? this.viewState.bearing ?? 0,
         minZoom: this.viewState.minZoom,
         maxZoom: this.viewState.maxZoom,
-        ...(this.viewState.transitionDuration !== undefined
-          ? {
-              transitionDuration: this.viewState.transitionDuration,
-              transitionInterpolator: this.viewState.transitionInterpolator,
-            }
-          : {}),
       };
     }
     if (this.viewType === 'orthographic') {
@@ -479,6 +490,24 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         maxZoom: this.viewState.maxZoom,
       };
     }
+    if (this.viewType === 'first-person') {
+      const fpState: Record<string, unknown> = {
+        longitude: this.viewState.longitude,
+        latitude: this.viewState.latitude,
+        position: this.viewState.position ?? [0, 0, 0],
+        pitch: this.viewState.pitch,
+        bearing: this.viewState.bearing,
+        minPitch: this.viewState.minPitch,
+        maxPitch: this.viewState.maxPitch,
+      };
+      if (this.viewState.fovy !== undefined) {
+        fpState.fovy = this.viewState.fovy;
+      }
+      if (this.viewState.focalDistance !== undefined) {
+        fpState.focalDistance = this.viewState.focalDistance;
+      }
+      return fpState;
+    }
     if (this.viewType === 'globe') {
       return {
         longitude: this.viewState.longitude,
@@ -486,12 +515,6 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         zoom: this.viewState.zoom,
         minZoom: this.viewState.minZoom,
         maxZoom: this.viewState.maxZoom,
-        ...(this.viewState.transitionDuration !== undefined
-          ? {
-              transitionDuration: this.viewState.transitionDuration,
-              transitionInterpolator: this.viewState.transitionInterpolator,
-            }
-          : {}),
       };
     }
     return {
@@ -504,12 +527,6 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       maxZoom: this.viewState.maxZoom,
       minPitch: this.viewState.minPitch,
       maxPitch: this.viewState.maxPitch,
-      ...(this.viewState.transitionDuration !== undefined
-        ? {
-            transitionDuration: this.viewState.transitionDuration,
-            transitionInterpolator: this.viewState.transitionInterpolator,
-          }
-        : {}),
     };
   }
 
@@ -517,11 +534,13 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const onBearingChange = () => {
       if (this.isSyncingFromView) return;
       const bearing = (this.model.get('bearing') as number | undefined) ?? 0;
+      if (bearing === this.viewState.bearing) return;
       this.applyViewState({ bearing }, undefined, false);
     };
     const onPitchChange = () => {
       if (this.isSyncingFromView) return;
       const pitch = (this.model.get('pitch') as number | undefined) ?? 0;
+      if (pitch === this.viewState.pitch) return;
       this.applyViewState({ pitch }, undefined, false);
     };
     const onViewTypeChange = () => {
@@ -625,22 +644,25 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       zoom: clampedZoom,
       pitch: clampedPitch,
     };
-
-    if (options?.duration && options.duration > 0) {
-      next.transitionDuration = options.duration;
-      next.transitionInterpolator =
-        options.interpolator === 'fly'
-          ? new FlyToInterpolator()
-          : new LinearInterpolator(['longitude', 'latitude', 'zoom', 'pitch', 'bearing']);
-    } else {
-      delete next.transitionDuration;
-      delete next.transitionInterpolator;
-    }
+    delete next.transitionDuration;
+    delete next.transitionInterpolator;
 
     this.viewState = next;
     if (this.map) {
+      const deckViewState = this.buildDeckViewState();
+      if (
+        options?.duration &&
+        options.duration > 0 &&
+        this.viewType !== 'orthographic'
+      ) {
+        deckViewState.transitionDuration = options.duration;
+        deckViewState.transitionInterpolator =
+          options.interpolator === 'fly'
+            ? new FlyToInterpolator()
+            : new LinearInterpolator(['longitude', 'latitude', 'zoom', 'pitch', 'bearing']);
+      }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.map.setProps({ viewState: this.buildDeckViewState() as any });
+      this.map.setProps({ viewState: deckViewState as any });
     }
     this.ui?.updateViewState(this.viewState);
     this.syncBoundsToModel();
@@ -1436,11 +1458,13 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
 
   private handleSetPitch(args: unknown[], kwargs: Record<string, unknown>): void {
     const pitch = Number(args[0] ?? kwargs.pitch ?? 0);
+    if (pitch === this.viewState.pitch) return;
     this.applyViewState({ pitch });
   }
 
   private handleSetBearing(args: unknown[], kwargs: Record<string, unknown>): void {
     const bearing = Number(args[0] ?? kwargs.bearing ?? 0);
+    if (bearing === this.viewState.bearing) return;
     this.applyViewState({ bearing });
   }
 
@@ -1454,8 +1478,13 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (Array.isArray(kwargs.target) && kwargs.target.length === 3) {
       patch.target = kwargs.target as [number, number, number];
     }
+    if (Array.isArray(kwargs.position) && kwargs.position.length === 3) {
+      patch.position = kwargs.position as [number, number, number];
+    }
     if (typeof kwargs.rotationX === 'number') patch.rotationX = kwargs.rotationX;
     if (typeof kwargs.rotationOrbit === 'number') patch.rotationOrbit = kwargs.rotationOrbit;
+    if (typeof kwargs.fovy === 'number') patch.fovy = kwargs.fovy;
+    if (typeof kwargs.focalDistance === 'number') patch.focalDistance = kwargs.focalDistance;
     const duration = (kwargs.transitionDuration as number) ?? (kwargs.duration as number) ?? 0;
     this.applyViewState(
       patch,
@@ -1561,8 +1590,11 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       {
         ...this.initialViewState,
         target: this.initialViewState.target,
+        position: this.initialViewState.position,
         rotationX: this.initialViewState.rotationX,
         rotationOrbit: this.initialViewState.rotationOrbit,
+        fovy: this.initialViewState.fovy,
+        focalDistance: this.initialViewState.focalDistance,
       },
       { duration, interpolator: 'fly' },
     );
@@ -1571,6 +1603,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private handleSetView(args: unknown[], kwargs: Record<string, unknown>): void {
     const rawType = (args[0] as string) || (kwargs.viewType as string) || 'map';
     const nextType = this.normalizeViewType(rawType);
+    if (nextType === this.viewType) return;
     this.viewType = nextType;
     if (this.map) {
       this.map.setProps({

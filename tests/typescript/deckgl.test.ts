@@ -535,4 +535,116 @@ describe('DeckGLRenderer standalone integration', () => {
 
     renderer.destroy();
   });
+
+  it('handles marker tooltips, first-person view navigation, and transition cleanup', async () => {
+    const model = createMockModel({ center: [-122.4, 37.8], zoom: 10 });
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    const deck = deckInstances[0];
+    const onHover = deck.props.onHover as (info: unknown) => void;
+    const onViewStateChange = deck.props.onViewStateChange as (args: {
+      viewState: Record<string, unknown>;
+    }) => void;
+    const tipEl = container.querySelector('.anymap-deckgl-tooltip') as HTMLDivElement;
+
+    // 1. Marker hover shows marker.tooltip as plain text and hides tooltip when marker has none
+    sendCall(model, 1, 'addMarker', [-122.4, 37.8], {
+      id: 'mk-tip',
+      tooltip: '<b>Station A</b>',
+    });
+    sendCall(model, 2, 'addMarker', [-122.5, 37.7], {
+      id: 'mk-notip',
+    });
+
+    onHover({
+      picked: true,
+      x: 80,
+      y: 80,
+      layer: { id: '__anymap_deckgl_markers__' },
+      object: {
+        id: 'mk-tip',
+        coordinates: [-122.4, 37.8],
+        color: [51, 136, 255, 240],
+        radius: 8,
+        tooltip: '<b>Station A</b>',
+      },
+    });
+    expect(tipEl.style.display).toBe('block');
+    expect(tipEl.textContent).toBe('<b>Station A</b>');
+    expect(tipEl.querySelector('b')).toBeNull();
+
+    onHover({
+      picked: true,
+      x: 90,
+      y: 90,
+      layer: { id: '__anymap_deckgl_markers__' },
+      object: {
+        id: 'mk-notip',
+        coordinates: [-122.5, 37.7],
+        color: [51, 136, 255, 240],
+        radius: 8,
+      },
+    });
+    expect(tipEl.style.display).toBe('none');
+
+    // 2. First-person view preserves position, fovy, focalDistance across interactions
+    sendCall(model, 3, 'setView', ['first-person']);
+    sendCall(model, 4, 'setViewState', [], {
+      position: [10, 20, 5],
+      fovy: 60,
+      focalDistance: 2,
+      pitch: 15,
+      bearing: 90,
+    });
+    const lastFpProps = deck.setProps.mock.calls.at(-1)?.[0] as {
+      viewState: Record<string, unknown>;
+    };
+    expect(lastFpProps.viewState.position).toEqual([10, 20, 5]);
+    expect(lastFpProps.viewState.fovy).toBe(60);
+    expect(lastFpProps.viewState.focalDistance).toBe(2);
+
+    onViewStateChange({
+      viewState: {
+        longitude: -122.4,
+        latitude: 37.8,
+        position: [12, 24, 5],
+        pitch: 18,
+        bearing: 95,
+      },
+    });
+    const afterDragProps = deck.setProps.mock.calls.at(-1)?.[0] as {
+      viewState: Record<string, unknown>;
+    };
+    expect(afterDragProps.viewState.position).toEqual([12, 24, 5]);
+    expect(renderer.getViewState().position).toEqual([12, 24, 5]);
+
+    // 3. Transition props from flyTo are not persisted into subsequent pointer interactions
+    sendCall(model, 5, 'setView', ['map']);
+    sendCall(model, 6, 'flyTo', [-122.3, 37.7], { zoom: 12, duration: 1000 });
+    const flyProps = deck.setProps.mock.calls.at(-1)?.[0] as {
+      viewState: Record<string, unknown>;
+    };
+    expect(flyProps.viewState.transitionDuration).toBe(1000);
+    expect(flyProps.viewState.transitionInterpolator).toBeDefined();
+
+    onViewStateChange({
+      viewState: {
+        longitude: -122.31,
+        latitude: 37.71,
+        zoom: 12,
+        pitch: 0,
+        bearing: 0,
+        transitionDuration: 1000,
+        transitionInterpolator: flyProps.viewState.transitionInterpolator,
+      },
+    });
+    const dragProps = deck.setProps.mock.calls.at(-1)?.[0] as {
+      viewState: Record<string, unknown>;
+    };
+    expect(dragProps.viewState.transitionDuration).toBeUndefined();
+    expect(dragProps.viewState.transitionInterpolator).toBeUndefined();
+
+    renderer.destroy();
+  });
 });
