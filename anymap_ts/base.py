@@ -423,6 +423,8 @@ class MapWidget(anywidget.AnyWidget):
         if method in cls._REMOVE_METHOD_NAMESPACES:
             return cls._REMOVE_METHOD_NAMESPACES[method]
         lower = method.lower()
+        if method == "registerMap" or "registermap" in lower:
+            return "map_registration"
         if "marker" in lower:
             return "marker"
         if "legend" in lower:
@@ -1388,6 +1390,7 @@ class MapWidget(anywidget.AnyWidget):
                 CesiumMap,
                 D3GeoMap,
                 DeckGLMap,
+                EChartsMap,
                 GeoLibreMap,
                 GlobeGLMap,
                 GoogleMapsMap,
@@ -1416,6 +1419,7 @@ class MapWidget(anywidget.AnyWidget):
                 "d3geo": D3GeoMap,
                 "globegl": GlobeGLMap,
                 "azuremaps": AzureMapsMap,
+                "echarts": EChartsMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")

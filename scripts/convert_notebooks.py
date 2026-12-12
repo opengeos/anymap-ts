@@ -29,6 +29,7 @@ NOTEBOOK_DIRS = [
     "cesium",
     "d3geo",
     "azuremaps",
+    "echarts",
     "deckgl",
     "globegl",
     "googlemaps",

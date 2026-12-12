@@ -1,0 +1,85 @@
+.anymap-echarts-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 300px;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.anymap-echarts-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.anymap-echarts-panel {
+  position: absolute;
+  z-index: 20;
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(8px);
+  max-width: 240px;
+}
+
+.anymap-echarts-root[data-theme='light'] .anymap-echarts-panel {
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+
+.anymap-echarts-pos-top-left {
+  top: 12px;
+  left: 12px;
+}
+
+.anymap-echarts-pos-top-right {
+  top: 12px;
+  right: 12px;
+}
+
+.anymap-echarts-pos-bottom-left {
+  bottom: 12px;
+  left: 12px;
+}
+
+.anymap-echarts-pos-bottom-right {
+  bottom: 12px;
+  right: 12px;
+}
+
+.anymap-echarts-panel-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.anymap-echarts-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.anymap-echarts-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+}
+
+.anymap-echarts-legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}

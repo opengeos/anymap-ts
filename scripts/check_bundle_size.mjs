@@ -26,6 +26,7 @@ const BUDGETS_MB = {
   'leaflet.js': 0.35,
   'd3geo.js': 0.25,
   'azuremaps.js': 0.10,
+  'echarts.js': 1.0,
   'geolibre.js': 0.1,
   'googlemaps.js': 0.1,
   'rustgis.js': 0.1,

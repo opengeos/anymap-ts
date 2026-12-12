@@ -85,6 +85,7 @@ export default defineConfig({
         d3geo: resolve(__dirname, 'examples/d3geo/index.html'),
         globegl: resolve(__dirname, 'examples/globegl/index.html'),
         azuremaps: resolve(__dirname, 'examples/azuremaps/index.html'),
+        echarts: resolve(__dirname, 'examples/echarts/index.html'),
         googlemaps: resolve(__dirname, 'examples/googlemaps/index.html'),
         rustgis: resolve(__dirname, 'examples/rustgis/index.html'),
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),

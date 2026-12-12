@@ -25,6 +25,7 @@ This document provides essential information for AI coding agents working on the
 | D3-Geo | `D3GeoMap` | Offline pure-SVG multi-projection thematic cartography (`d3-geo`) |
 | Globe.gl | `GlobeGLMap` | Token-free Three.js 3D storytelling globe (`globe.gl`) with arcs, rings, hex-bins, and extruded polygons |
 | Azure Maps | `AzureMapsMap` | Microsoft Azure Maps Web SDK v3 (CDN), traffic, weather radar, heatmaps, 3D pitch |
+| Apache ECharts | `EChartsMap` | Offline thematic choropleths, animated flow lines, pulsing hubs, and custom SVG maps (`echarts/core`) |
 
 ### Architecture
 
@@ -154,6 +155,7 @@ npm run build:arcgis
 npm run build:d3geo
 npm run build:globegl
 npm run build:azuremaps
+npm run build:echarts
 
 # Build all including examples
 npm run build:all

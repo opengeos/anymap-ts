@@ -47,6 +47,7 @@
 | **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG |
 | **Globe.gl** | `GlobeGLMap` | Three.js 3D storytelling globe | Token-free 3D animated arcs, pulsing rings, hex-bins, extruded choropleths, paths, and labels |
 | **Azure Maps** | `AzureMapsMap` | Microsoft Azure Maps Web SDK v3 (CDN) | Road/night/satellite styles, traffic, weather radar/infrared, heatmaps, custom XYZ tiles |
+| **Apache ECharts** | `EChartsMap` | Offline thematic & SVG maps | Interactive `visualMap` choropleths, animated flow lines, pulsing hubs, heatmaps, custom SVG maps |
 
 See [Choosing a Backend](backend_comparison.md) for the full capability matrix and programmatic discovery (`recommend_backend`).
 

@@ -173,6 +173,9 @@ nav = [
     { "AzureMaps" = [
       { "azuremaps" = "azuremaps/azuremaps.md" },
     ] },
+    { "ECharts" = [
+      { "echarts" = "echarts/echarts.md" },
+    ] },
   ] },
   { "TypeScript" = [
     { "Overview" = "typescript/index.md" },
@@ -217,6 +220,7 @@ nav = [
       { "d3geo" = "d3geo.md" },
       { "globegl" = "globegl.md" },
       { "azuremaps" = "azuremaps.md" },
+      { "echarts" = "echarts.md" },
     ] },
     { "Data & Analytics" = [
       { "adapters" = "adapters.md" },

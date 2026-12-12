@@ -19,6 +19,7 @@
 | `D3GeoMap` | D3-Geo (`d3-geo`) | Offline pure-SVG cartography, 20+ projections, TopoJSON, choropleths, bubbles, native SVG export |
 | `GlobeGLMap` | Globe.gl (Three.js) | Token-free 3D storytelling globe, animated arcs, pulsing rings, hex-bins, extruded polygons |
 | `AzureMapsMap` | Azure Maps Web SDK v3 | Road/night/satellite styles, live traffic, weather radar, heatmaps, custom XYZ tiles |
+| `EChartsMap` | Apache ECharts | Offline thematic choropleths with `visualMap`, animated flow lines, `effectScatter` hubs, custom SVG floorplans |
 
 ## MapLibre GL JS (Default)
 
@@ -204,6 +205,18 @@ m = AzureMapsMap(center=[-122.33, 47.61], zoom=11, style="road")
 m.set_traffic(incidents=True, flow="relative")
 m.add_marker(-122.33, 47.61, title="Seattle", popup="Azure Maps Web SDK v3")
 m.add_control("zoom", position="top-left")
+m
+```
+
+## Apache ECharts
+
+```python
+from anymap_ts import EChartsMap
+
+m = EChartsMap(theme="dark", title="Global Network Flows")
+m.add_choropleth(world_geojson, value_column="gdp", cmap="teal")
+m.add_flow_lines(routes, color="#38bdf8", effect=True)
+m.add_effect_scatter(hubs, color="#f472b6")
 m
 ```
 
