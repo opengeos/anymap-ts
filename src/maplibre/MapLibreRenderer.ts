@@ -3423,6 +3423,13 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       }
 
       popup.setLngLat(e.lngLat).setHTML(html).addTo(this.map!);
+      if (typeof this.setHoveredFeature === 'function' && this.model) {
+        this.setHoveredFeature({
+          layerId,
+          id: feature.id ?? null,
+          properties: props,
+        });
+      }
     };
 
     this.map.on('mousemove', layerId, handler);

@@ -34,12 +34,17 @@ function isAllowedAssetBaseUrl(raw: string): boolean {
   }
 }
 
-function buildRuntime(assetBaseUrl?: string, allowUnverified?: boolean): string {
+function buildRuntime(assetBaseUrl?: string, allowCustomBase?: boolean): string {
   const base = (assetBaseUrl || '').trim().replace(/\/+$/, '');
-  if (!base || !allowUnverified || !isAllowedAssetBaseUrl(base)) {
+  if (!base || !allowCustomBase || !isAllowedAssetBaseUrl(base)) {
     return runtime;
   }
-  const safeBase = base.replace(/"/g, '&quot;');
+  const safeBase = base
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
   return `<!doctype html><html><head>
 <style>body{margin:0;overflow:hidden;font:14px sans-serif}
 body.hide-table .show-data-table{display:none}</style>

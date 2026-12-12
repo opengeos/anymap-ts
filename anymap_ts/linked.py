@@ -59,7 +59,14 @@ class MapLink:
                 if trait in ("center", "current_center"):
                     if isinstance(value, (list, tuple)) and len(value) >= 2:
                         coords = [float(value[0]), float(value[1])]
-                        if target.center != coords:
+                        cur = target.center
+                        center_changed = (
+                            not isinstance(cur, (list, tuple))
+                            or len(cur) < 2
+                            or abs(float(cur[0]) - coords[0]) > 1e-6
+                            or abs(float(cur[1]) - coords[1]) > 1e-6
+                        )
+                        if center_changed:
                             with target.hold_sync():
                                 target.center = coords
                                 if self._sync_zoom and hasattr(source, "zoom"):

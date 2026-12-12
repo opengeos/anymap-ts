@@ -24,6 +24,12 @@ const FORBIDDEN_TAGS = new Set([
   'math',
   'template',
   'noscript',
+  'xmp',
+  'title',
+  'textarea',
+  'noembed',
+  'noframes',
+  'plaintext',
 ]);
 
 const URL_ATTRIBUTES = new Set([

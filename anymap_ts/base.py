@@ -564,6 +564,22 @@ class MapWidget(anywidget.AnyWidget):
         call = self._build_js_call(method, args, kwargs)
         if self._auto_compact:
             self._compact_for_incoming_call(call)
+        elif method in self._REMOVE_METHODS and self._binary_replay_buffers:
+            # Release superseded binary buffers immediately on removal even when
+            # auto_compact is False so removed binary layers do not leak memory.
+            target = self._extract_call_target(call)
+            if target:
+                ns = self._method_namespace(method)
+                for prev in self._js_calls:
+                    prev_id = prev.get("id")
+                    if (
+                        isinstance(prev_id, int)
+                        and prev_id in self._binary_replay_buffers
+                        and self._extract_call_target(prev) == target
+                        and self._method_namespace(prev.get("method", "")) == ns
+                    ):
+                        self._binary_replay_buffers.pop(prev_id, None)
+                        self._no_html_fallback_call_ids.discard(prev_id)
         self._js_calls.append(call)
         self.send({"type": "js_call", "call": call})
 

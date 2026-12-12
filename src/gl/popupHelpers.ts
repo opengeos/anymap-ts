@@ -5,8 +5,12 @@
 import { escapeHtml, renderSafeHtml } from '../utils/html';
 
 /**
- * Wrap popup/tooltip HTML with dark-text-on-light-background inline styles
+ * Wrap popup/tooltip content with dark-text-on-light-background inline styles
  * so content stays legible across both light and dark JupyterLab themes.
+ *
+ * Escapes HTML by default (`allowHtml = false`). When composing with
+ * `buildFeaturePopupHtml()` (which already returns pre-escaped table markup),
+ * pass `allowHtml = true` or render the returned table directly.
  */
 export function wrapWithContrastStyle(content: string, allowHtml: boolean = false): string {
   const safe = renderSafeHtml(content, allowHtml);
