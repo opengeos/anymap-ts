@@ -125,17 +125,18 @@ def _render_via_playwright_python(
     device_scale_factor: float,
     wait_ms: int,
     as_pdf: bool,
-) -> bool:
+) -> tuple[bool, str]:
     """Attempt headless rendering via Python ``playwright.sync_api``.
 
     Runs inside a dedicated worker thread when an asyncio event loop is already
-    active (such as inside a Jupyter notebook cell), and returns ``False`` on
-    runtime failures so the caller can fall back to the Playwright CLI.
+    active (such as inside a Jupyter notebook cell), and returns ``(False, err)``
+    on runtime failures so the caller can fall back to the Playwright CLI while
+    preserving diagnostic details.
     """
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        return False
+        return False, "python playwright package not installed"
 
     def _run_sync() -> bool:
         with sync_playwright() as pw:
@@ -184,10 +185,10 @@ def _render_via_playwright_python(
     try:
         if has_running_loop:
             with ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(_run_sync).result()
-        return _run_sync()
-    except Exception:
-        return False
+                return pool.submit(_run_sync).result(), ""
+        return _run_sync(), ""
+    except Exception as exc:
+        return False, f"python playwright failed: {exc}"
 
 
 def _render_via_playwright_cli(
@@ -266,7 +267,7 @@ def export_map_image(
     with tempfile.TemporaryDirectory(prefix="anymap_export_") as tmpdir:
         html_path = Path(tmpdir) / "export.html"
         html_path.write_text(html_doc, encoding="utf-8")
-        ok = _render_via_playwright_python(
+        ok, py_err = _render_via_playwright_python(
             html_path, out, width, height, scale, wait_ms, as_pdf=False
         )
         cli_err = ""
@@ -275,9 +276,10 @@ def export_map_image(
                 html_path, out, width, height, wait_ms, as_pdf=False
             )
         if not ok:
+            details = "; ".join(d for d in (py_err, cli_err) if d)
             raise RuntimeError(
                 "Static image export requires Playwright (Python `pip install playwright && "
-                f"playwright install chromium` or system `playwright` CLI). Details: {cli_err}"
+                f"playwright install chromium` or system `playwright` CLI). Details: {details}"
             )
     return out
 
@@ -321,7 +323,7 @@ def export_map_pdf(
     with tempfile.TemporaryDirectory(prefix="anymap_export_") as tmpdir:
         html_path = Path(tmpdir) / "export.html"
         html_path.write_text(html_doc, encoding="utf-8")
-        ok = _render_via_playwright_python(
+        ok, py_err = _render_via_playwright_python(
             html_path, out, width, height, scale, wait_ms, as_pdf=True
         )
         pdf_err = ""
@@ -338,7 +340,8 @@ def export_map_pdf(
             if not png_ok:
                 raise RuntimeError(
                     "PDF export failed via Playwright "
-                    f"(pdf error: {pdf_err}; screenshot fallback error: {png_err})"
+                    f"(python error: {py_err}; pdf error: {pdf_err}; "
+                    f"screenshot fallback error: {png_err})"
                 )
             from PIL import Image
 

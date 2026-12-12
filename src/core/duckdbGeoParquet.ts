@@ -28,7 +28,7 @@ async function getDuckDB(): Promise<DuckDBInstance> {
       const bundles = duckdb.getJsDelivrBundles();
       const bundle = await duckdb.selectBundle(bundles);
       const workerUrl = URL.createObjectURL(
-        new Blob([`importScripts("${bundle.mainWorker}");`], {
+        new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {
           type: 'text/javascript',
         }),
       );
@@ -132,7 +132,11 @@ export function rowsToFeatureCollection(rows: Array<Record<string, unknown>>): F
 
 export interface RemoteGeoParquetOptions {
   url: string;
-  /** Trusted SQL statement executed directly in the browser DuckDB-Wasm session. */
+  /**
+   * Optional full trusted SQL statement executed directly in the browser
+   * DuckDB-Wasm session. When provided, overrides `url`, `where`, `columns`,
+   * and `geometryColumn`.
+   */
   sql?: string;
   /** Trusted SQL WHERE predicate clause. */
   where?: string;

@@ -26,7 +26,18 @@ const FORBIDDEN_TAGS = new Set([
   'noscript',
 ]);
 
-const URL_ATTRIBUTES = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster']);
+const URL_ATTRIBUTES = new Set([
+  'href',
+  'src',
+  'srcset',
+  'background',
+  'lowsrc',
+  'dynsrc',
+  'xlink:href',
+  'action',
+  'formaction',
+  'poster',
+]);
 
 /**
  * Escape a value for safe insertion into HTML text or a quoted attribute.

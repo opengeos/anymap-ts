@@ -363,7 +363,10 @@ def geoparquet_to_geojson(
         if limit is not None:
             gdf = gdf.iloc[: int(limit)]
         return gdf_to_geojson(gdf)
-    except Exception:
+    except OSError:
+        raise
+    except (ImportError, ValueError):
+        # Fall back to plain PyArrow for tabular Parquet files without GeoParquet metadata
         pass
 
     # Fallback to PyArrow

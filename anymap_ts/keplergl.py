@@ -100,11 +100,16 @@ class KeplerGLMap(MapWidget):
                     "with allow_custom_assets=True. Custom mirrors must serve "
                     "the exact pinned files matching KeplerGL's SHA-384 SRI hashes."
                 )
-            if not (
-                asset_base_url.startswith("https://")
-                or asset_base_url.startswith("http://localhost")
-                or asset_base_url.startswith("http://127.0.0.1")
-            ):
+            from urllib.parse import urlsplit
+
+            parsed_asset = urlsplit(asset_base_url)
+            is_allowed_url = (
+                parsed_asset.scheme == "https" and bool(parsed_asset.netloc)
+            ) or (
+                parsed_asset.scheme == "http"
+                and parsed_asset.hostname in ("localhost", "127.0.0.1", "::1")
+            )
+            if not is_allowed_url:
                 raise ValueError(
                     "asset_base_url must use https:// (or http://localhost / 127.0.0.1)."
                 )
