@@ -164,15 +164,48 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
         });
     };
 
-    if (typeof page.require === 'function') {
+    // Never trust an arbitrary global `require` (e.g. Classic Jupyter's RequireJS).
+    // Only reuse `page.require` if the Esri ArcGIS script itself has already loaded.
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[data-anymap-arcgis-sdk], script[src^="https://js.arcgis.com/"]',
+    );
+    if (existingScript && existingScript.dataset.loaded === '1' && typeof page.require === 'function') {
       finish();
+      return;
+    }
+
+    if (existingScript) {
+      existingScript.addEventListener(
+        'load',
+        () => {
+          existingScript.dataset.loaded = '1';
+          finish();
+        },
+        { once: true },
+      );
+      existingScript.addEventListener(
+        'error',
+        () => {
+          delete page[LOAD_KEY];
+          reject(new Error(`Could not load ArcGIS Maps SDK from ${scriptUrl}.`));
+        },
+        { once: true },
+      );
       return;
     }
 
     const script = document.createElement('script');
     script.src = scriptUrl;
     script.async = true;
-    script.addEventListener('load', finish, { once: true });
+    script.setAttribute('data-anymap-arcgis-sdk', '1');
+    script.addEventListener(
+      'load',
+      () => {
+        script.dataset.loaded = '1';
+        finish();
+      },
+      { once: true },
+    );
     script.addEventListener(
       'error',
       () => {

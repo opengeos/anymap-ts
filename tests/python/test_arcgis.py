@@ -134,8 +134,21 @@ def test_arcgis_capabilities_and_explore():
     caps = get_backend_capabilities("arcgis")
     assert caps["globe_3d"] is True
     assert caps["ogc_enterprise"] is True
+    assert caps["vector_tiles_pmtiles"] is False
     assert caps["offline_bundle"] is False
 
     m = explore(_sample_fc(), backend="arcgis", basemap="osm")
     assert isinstance(m, ArcGISMap)
     assert any(c["method"] == "addGeoJSON" for c in m._js_calls)
+
+    # ai_control-compatible legend and marker signatures
+    m.add_legend(
+        title="Land Cover", labels=["Forest", "Water"], colors=["#228b22", "#1e90ff"]
+    )
+    m.add_legend("bottom-left")
+    m.add_marker(-122.4, 37.8, tooltip="Bay Area", popup="SF")
+    legend_calls = [c for c in m._js_calls if c["method"] == "addLegend"]
+    assert legend_calls[-2]["kwargs"]["title"] == "Land Cover"
+    assert legend_calls[-1]["kwargs"]["position"] == "bottom-left"
+    marker_call = [c for c in m._js_calls if c["method"] == "addMarker"][-1]
+    assert marker_call["kwargs"]["title"] == "Bay Area"

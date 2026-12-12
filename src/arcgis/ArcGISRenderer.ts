@@ -357,14 +357,21 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     const url = String(args[0] ?? kwargs.url ?? '');
     if (!url) return;
     const id = String(kwargs.name || kwargs.id || `tile-${Date.now()}`);
-    const layer = new this.esri.WebTileLayer({
+    const urlTemplate = xyzToArcGISTemplate(url);
+    const layerProps: Record<string, unknown> = {
       id,
       title: id,
-      urlTemplate: xyzToArcGISTemplate(url),
+      urlTemplate,
       opacity: kwargs.opacity !== undefined ? Number(kwargs.opacity) : 1.0,
       visible: kwargs.visible !== false,
       copyright: String(kwargs.attribution || ''),
-    });
+    };
+    if (urlTemplate.includes('{subDomain}')) {
+      layerProps.subDomains = Array.isArray(kwargs.subDomains)
+        ? kwargs.subDomains.map(String)
+        : ['a', 'b', 'c'];
+    }
+    const layer = new this.esri.WebTileLayer(layerProps);
     this.registerLayer(id, layer);
   }
 
@@ -476,9 +483,20 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
       props.renderer = kwargs.renderer;
     }
     if (kwargs.popupProperties !== false) {
+      const content =
+        Array.isArray(kwargs.popupProperties) && kwargs.popupProperties.length > 0
+          ? [
+              {
+                type: 'fields',
+                fieldInfos: kwargs.popupProperties.map((fieldName) => ({
+                  fieldName: String(fieldName),
+                })),
+              },
+            ]
+          : [{ type: 'fields' }];
       props.popupTemplate = {
         title: escapeHtml(id),
-        content: [{ type: 'fields' }],
+        content,
       };
     }
 

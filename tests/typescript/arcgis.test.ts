@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ArcGISRenderer, xyzToArcGISTemplate } from '../../src/arcgis/ArcGISRenderer';
-import { buildArcGISAssetUrls, resetArcGISLoaderCache } from '../../src/arcgis/arcgisLoader';
+import { buildArcGISAssetUrls, loadArcGIS, resetArcGISLoaderCache } from '../../src/arcgis/arcgisLoader';
 import type { MapWidgetModel } from '../../src/types/anywidget';
 import type { ArcGISModules } from '../../src/types/arcgis';
 
@@ -217,9 +217,9 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
     const { model, state } = createMockModel({
       api_key: 'AAPK_TEST_KEY',
       _js_calls: [
-        { id: 1, method: 'addTileLayer', args: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], kwargs: { name: 'osm-xyz', opacity: 0.7 } },
+        { id: 1, method: 'addTileLayer', args: ['https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'], kwargs: { name: 'osm-xyz', opacity: 0.7 } },
         { id: 2, method: 'addFeatureLayer', args: ['https://services.arcgis.com/demo/FeatureServer/0'], kwargs: { name: 'parcels', definitionExpression: 'POP > 1000' } },
-        { id: 3, method: 'addGeoJSON', args: [], kwargs: { name: 'cities', data: { type: 'FeatureCollection', features: [] }, fitBounds: false } },
+        { id: 3, method: 'addGeoJSON', args: [], kwargs: { name: 'cities', data: { type: 'FeatureCollection', features: [] }, fitBounds: false, popupProperties: ['name', 'population'] } },
         { id: 4, method: 'addMarker', args: [], kwargs: { id: 'm1', lng: -122.4, lat: 37.78, title: '<b>SF</b>', popup: '<img src=x onerror=alert(1)>' } },
         { id: 5, method: 'addLayerControl', args: [], kwargs: { position: 'top-right' } },
         { id: 6, method: 'addLegend', args: [], kwargs: { position: 'bottom-right' } },
@@ -233,6 +233,14 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
 
     expect(mocks.esriConfig.apiKey).toBe('AAPK_TEST_KEY');
     expect(mocks.addedLayers.length).toBe(4); // osm-xyz, parcels, cities, __anymap_markers
+    const osmTile = mocks.addedLayers.find((l) => l.id === 'osm-xyz');
+    expect(osmTile?.props.urlTemplate).toBe('https://{subDomain}.tile.openstreetmap.org/{level}/{col}/{row}.png');
+    expect(osmTile?.props.subDomains).toEqual(['a', 'b', 'c']);
+    const cities = mocks.addedLayers.find((l) => l.id === 'cities');
+    expect(cities?.props.popupTemplate).toEqual({
+      title: 'cities',
+      content: [{ type: 'fields', fieldInfos: [{ fieldName: 'name' }, { fieldName: 'population' }] }],
+    });
     const parcels = mocks.addedLayers.find((l) => l.id === 'parcels');
     expect(parcels?.opacity).toBeCloseTo(0.4);
     expect(parcels?.visible).toBe(false);
@@ -251,5 +259,32 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
     renderer.destroy();
     expect(mocks.isDestroyed()).toBe(true);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-geojson');
+  });
+
+  it('injects the Esri script even when a non-Esri global require already exists', async () => {
+    const foreignRequire = vi.fn();
+    (globalThis as unknown as Record<string, unknown>).require = foreignRequire;
+    try {
+      const promise = loadArcGIS({ version: '4.32', theme: 'light' });
+      const script = document.head.querySelector<HTMLScriptElement>('script[data-anymap-arcgis-sdk="1"]');
+      expect(script).not.toBeNull();
+      expect(script?.src).toBe('https://js.arcgis.com/4.32/');
+      // Foreign RequireJS must not have been invoked before the Esri script loads
+      expect(foreignRequire).not.toHaveBeenCalled();
+
+      // Simulate Esri script replacing global require and firing load
+      const esriRequire = vi.fn((_deps: string[], cb: (...mods: unknown[]) => void) => {
+        cb(...Array(20).fill({}));
+      });
+      (globalThis as unknown as Record<string, unknown>).require = esriRequire;
+      script?.dispatchEvent(new Event('load'));
+
+      const loaded = await promise;
+      expect(esriRequire).toHaveBeenCalledTimes(1);
+      expect(loaded).toBeDefined();
+      script?.remove();
+    } finally {
+      delete (globalThis as unknown as Record<string, unknown>).require;
+    }
   });
 });

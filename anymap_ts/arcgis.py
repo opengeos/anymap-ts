@@ -396,22 +396,24 @@ class ArcGISMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        *,
         popup: str | None = None,
-        title: str = "Marker",
+        title: str | None = None,
         color: str = "#ef4444",
         size: float = 10.0,
         marker_id: str | None = None,
+        tooltip: str | None = None,
+        **kwargs: Any,
     ) -> str:
         """Add a point marker on the Esri ``GraphicsLayer``."""
         mid = marker_id or self._next_id("marker")
+        resolved_title = title or tooltip or "Marker"
         self.call_js_method(
             "addMarker",
             id=mid,
             lng=float(lng),
             lat=float(lat),
             popup=popup,
-            title=title,
+            title=resolved_title,
             color=color,
             size=float(size),
         )
@@ -461,17 +463,53 @@ class ArcGISMap(MapWidget):
 
     def add_legend(
         self,
+        title: str | None = None,
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
         position: str = "bottom-right",
         collapsed: bool = False,
         name: str = "legend",
+        items: dict[str, str] | list[dict[str, str]] | None = None,
+        **kwargs: Any,
     ) -> None:
-        """Add the Esri ``Legend`` widget."""
+        """Add the Esri ``Legend`` widget.
+
+        Accepts ``title``, ``labels``, ``colors``, and ``items`` for API
+        compatibility with ``MapWidget`` and ``ai_control``. Passing a corner
+        name positionally (e.g. ``add_legend("bottom-left")``) is treated as
+        ``position``.
+        """
+        valid_corners = {
+            "top-left",
+            "top-right",
+            "bottom-left",
+            "bottom-right",
+            "manual",
+        }
+        resolved_position = position
+        resolved_title = title
+        if (
+            title is not None
+            and labels is None
+            and colors is None
+            and items is None
+            and title.strip().lower() in valid_corners
+        ):
+            resolved_position = title.strip().lower()
+            resolved_title = None
         self.call_js_method(
-            "addLegend", id=name, position=position, collapsed=bool(collapsed)
+            "addLegend",
+            id=name,
+            position=resolved_position,
+            collapsed=bool(collapsed),
+            title=resolved_title,
+            labels=labels,
+            colors=colors,
+            items=items,
         )
         self._controls = {
             **self._controls,
-            f"legend-{name}": {"type": "legend", "position": position},
+            f"legend-{name}": {"type": "legend", "position": resolved_position},
         }
 
     def add_basemap_gallery(
