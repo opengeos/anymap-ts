@@ -1,0 +1,355 @@
+"""Air-gapped offline asset management CLI for anymap-ts."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+STATIC_DIR = Path(__file__).parent / "static"
+DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB per remote file
+
+OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
+    "static": {
+        "description": "Bundled anymap-ts JS/CSS widget bundles and split CDN chunks (copied locally).",
+        "source": "local",
+    },
+    "duckdb": {
+        "description": "DuckDB-Wasm package.json metadata only; the Wasm runtime is not bundled.",
+        "source": "remote",
+        "files": {
+            "duckdb/package.json": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
+                "sha256": "e5815bbbf2c99425e06b4ed7085a33ebf28f23ec65ade403eed5cdb835dbcd76",
+            },
+        },
+    },
+    "cesium": {
+        "description": "CesiumJS package.json metadata only; the full CesiumJS runtime is not bundled.",
+        "source": "remote",
+        "files": {
+            "cesium/package.json": {
+                "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/package.json",
+                "sha256": "938b270aab8a10327a0d8600655ce74efeb948ba2e825433611e8ba2fcbfc842",
+            },
+        },
+    },
+}
+
+
+def sha256_file(path: Path) -> str:
+    """Compute hex SHA-256 digest of a file."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_safe_relative_path(root: Path, rel: str) -> tuple[bool, Path | None]:
+    """Ensure ``rel`` is a relative path that resolves strictly inside ``root``."""
+    if not isinstance(rel, str) or not rel:
+        return False, None
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        return False, None
+    try:
+        resolved = (root / rel_path).resolve()
+    except OSError:
+        return False, None
+    if not resolved.is_relative_to(root):
+        return False, None
+    return True, resolved
+
+
+def _read_url_bounded(
+    url: str,
+    *,
+    timeout: float = 30.0,
+    max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+) -> bytes:
+    """Read a remote URL into bytes while enforcing a hard size cap."""
+    chunks: list[bytes] = []
+    total = 0
+    with urllib.request.urlopen(url, timeout=timeout) as resp:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Remote asset {url!r} exceeded maximum allowed size of {max_bytes} bytes."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def generate_manifest(asset_dir: str | Path) -> dict[str, Any]:
+    """Generate and persist a SHA-256 ``manifest.json`` for all files in ``asset_dir``."""
+    root = Path(asset_dir).resolve()
+    files: dict[str, dict[str, Any]] = {}
+    for file_path in sorted(root.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel = file_path.relative_to(root).as_posix()
+        if rel == "manifest.json":
+            continue
+        files[rel] = {
+            "sha256": sha256_file(file_path),
+            "bytes": file_path.stat().st_size,
+        }
+    manifest = {"version": "1.0", "file_count": len(files), "files": files}
+    (root / "manifest.json").write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8"
+    )
+    return manifest
+
+
+def verify_assets(asset_dir: str | Path) -> tuple[bool, dict[str, Any]]:
+    """Verify every file in ``asset_dir/manifest.json`` matches its SHA-256 hash.
+
+    Rejects manifest entries that escape ``asset_dir`` (absolute paths, ``..``,
+    or symlinks outside the root) and reports any unexpected files present on
+    disk that are not listed in ``manifest.json``.
+
+    Note: ``manifest.json`` is stored inside ``asset_dir`` itself, so for
+    adversarial threat models verify ``manifest.json`` against an out-of-band
+    checksum or signature before trusting its contents.
+    """
+    root = Path(asset_dir).resolve()
+    manifest_path = root / "manifest.json"
+    if not manifest_path.exists():
+        return False, {
+            "error": f"Missing manifest.json in {root}",
+            "missing": [],
+            "corrupted": [],
+            "invalid_paths": [],
+            "unexpected": [],
+        }
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries: dict[str, dict[str, Any]] = manifest.get("files") or {}
+    missing: list[str] = []
+    corrupted: list[str] = []
+    invalid_paths: list[str] = []
+    verified_rels: set[str] = set()
+
+    for rel, meta in entries.items():
+        safe, target = _is_safe_relative_path(root, rel)
+        if not safe or target is None:
+            invalid_paths.append(str(rel))
+            continue
+        normalized_rel = target.relative_to(root).as_posix()
+        verified_rels.add(normalized_rel)
+        if not target.is_file():
+            missing.append(rel)
+            continue
+        actual = sha256_file(target)
+        if actual != meta.get("sha256"):
+            corrupted.append(rel)
+
+    unexpected: list[str] = []
+    for file_path in sorted(root.rglob("*")):
+        if not file_path.is_file():
+            continue
+        disk_rel = file_path.relative_to(root).as_posix()
+        if disk_rel == "manifest.json":
+            continue
+        if disk_rel not in verified_rels:
+            unexpected.append(disk_rel)
+
+    ok = (
+        len(missing) == 0
+        and len(corrupted) == 0
+        and len(invalid_paths) == 0
+        and len(unexpected) == 0
+    )
+    return ok, {
+        "verified": len(entries) - len(missing) - len(corrupted) - len(invalid_paths),
+        "total": len(entries),
+        "missing": missing,
+        "corrupted": corrupted,
+        "invalid_paths": invalid_paths,
+        "unexpected": unexpected,
+    }
+
+
+def download_assets(
+    asset_dir: str | Path,
+    packs: list[str] | tuple[str, ...] = ("static",),
+    dry_run: bool = False,
+    timeout: float = 30.0,
+    max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+) -> dict[str, Any]:
+    """Populate an offline asset directory with local static bundles and/or remote packs.
+
+    Remote catalog entries with a pinned ``sha256`` digest are verified in
+    memory before being written to disk.
+    """
+    root = Path(asset_dir).resolve()
+    copied: list[str] = []
+    if not dry_run:
+        root.mkdir(parents=True, exist_ok=True)
+
+    for pack in packs:
+        key = pack.strip().lower()
+        if key not in OFFLINE_ASSET_CATALOG:
+            raise ValueError(
+                f"Unknown asset pack {pack!r}. Choose from {sorted(OFFLINE_ASSET_CATALOG)}"
+            )
+        entry = OFFLINE_ASSET_CATALOG[key]
+        if entry["source"] == "local":
+            if STATIC_DIR.exists():
+                for src in sorted(STATIC_DIR.rglob("*")):
+                    if not src.is_file():
+                        continue
+                    rel = src.relative_to(STATIC_DIR).as_posix()
+                    copied.append(rel)
+                    if not dry_run:
+                        dest = root / rel
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dest)
+        else:
+            for rel, spec in (entry.get("files") or {}).items():
+                url = spec["url"] if isinstance(spec, dict) else str(spec)
+                expected_sha = spec.get("sha256") if isinstance(spec, dict) else None
+                copied.append(rel)
+                if not dry_run:
+                    payload = _read_url_bounded(
+                        url, timeout=timeout, max_bytes=max_bytes
+                    )
+                    if expected_sha:
+                        actual_sha = hashlib.sha256(payload).hexdigest()
+                        if actual_sha != expected_sha:
+                            raise ValueError(
+                                f"SHA-256 mismatch for {rel!r} from {url!r}: "
+                                f"expected {expected_sha}, got {actual_sha}."
+                            )
+                    safe, remote_dest = _is_safe_relative_path(root, rel)
+                    if not safe or remote_dest is None:
+                        raise ValueError(
+                            f"Unsafe target path {rel!r} in asset catalog."
+                        )
+                    remote_dest.parent.mkdir(parents=True, exist_ok=True)
+                    remote_dest.write_bytes(payload)
+
+    manifest = (
+        generate_manifest(root)
+        if not dry_run
+        else {"version": "1.0", "file_count": len(copied), "files": {}}
+    )
+    return {
+        "asset_dir": str(root),
+        "packs": list(packs),
+        "files": copied,
+        "manifest": manifest,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the ``anymap-ts`` CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="anymap-ts",
+        description="Offline asset bundler, verifier, and loopback static server for anymap-ts.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("list-assets", help="List available offline asset packs.")
+
+    dl = sub.add_parser(
+        "download-assets",
+        help="Prepare an offline asset directory with SHA-256 manifest.",
+    )
+    dl.add_argument("target_dir", help="Destination directory for offline assets.")
+    dl.add_argument(
+        "--packs",
+        nargs="+",
+        default=["static"],
+        help="Asset packs to include (default: static).",
+    )
+    dl.add_argument(
+        "--dry-run", action="store_true", help="List files without writing to disk."
+    )
+
+    ver = sub.add_parser(
+        "verify-assets", help="Verify SHA-256 integrity of an offline asset directory."
+    )
+    ver.add_argument("target_dir", help="Directory containing manifest.json.")
+
+    srv = sub.add_parser(
+        "serve", help="Serve an offline asset directory over loopback HTTP."
+    )
+    srv.add_argument("target_dir", help="Directory to serve.")
+    srv.add_argument(
+        "--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1)."
+    )
+    srv.add_argument(
+        "--port", type=int, default=8765, help="Port to bind (default: 8765)."
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point for the ``anymap-ts`` console script."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "list-assets":
+        for name, meta in OFFLINE_ASSET_CATALOG.items():
+            print(f"{name:10s} [{meta['source']}] {meta['description']}")
+        return 0
+
+    if args.command == "download-assets":
+        res = download_assets(args.target_dir, packs=args.packs, dry_run=args.dry_run)
+        print(f"Prepared {len(res['files'])} file(s) in {res['asset_dir']}")
+        return 0
+
+    if args.command == "verify-assets":
+        ok, report = verify_assets(args.target_dir)
+        print(json.dumps(report, indent=2))
+        return 0 if ok else 1
+
+    if args.command == "serve":
+        import time
+
+        from .static_server import start_static_server, stop_static_server
+
+        url = start_static_server(
+            args.target_dir,
+            host=args.host,
+            port=args.port,
+            allow_custom_dir=True,
+        )
+        print(f"Serving offline assets at {url}")
+        print("  export ANYMAP_USE_CDN=1")
+        print(f"  export ANYMAP_CDN_URL={url}")
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            stop_static_server()
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+__all__ = [
+    "DEFAULT_MAX_DOWNLOAD_BYTES",
+    "OFFLINE_ASSET_CATALOG",
+    "build_parser",
+    "download_assets",
+    "generate_manifest",
+    "main",
+    "sha256_file",
+    "verify_assets",
+]

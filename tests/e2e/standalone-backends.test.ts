@@ -22,7 +22,7 @@ test.describe('anymap-ts End-to-End Real Browser Verification (#206)', () => {
     const pyScript = `
 import pathlib
 from anymap_ts import (
-    MapLibreMap, DeckGLMap, LeafletMap, OpenLayersMap, CesiumMap, GridMap, StoryMap, PrintLayout
+    MapLibreMap, DeckGLMap, LeafletMap, OpenLayersMap, CesiumMap, GridMap, StoryMap, PrintLayout, explore
 )
 from anymap_ts.export import build_cartographic_html
 
@@ -188,6 +188,10 @@ grid = GridMap([lf, ml], columns=2, titles=["Leaflet Clusters", "MapLibre GeoArr
 grid.to_html(out / "grid.html", title="GridMap E2E")
 grid.unlink()
 
+# Pillar 6: One-line explore() map
+exp_map = explore(cities_fc, tooltip=["name", "pop"], basemap=None, center=[-98.5, 39.8], zoom=3.5)
+exp_map.to_html(out / "explore.html", title="Explore E2E")
+
 # Pillar 5: StoryMap scrollytelling & PrintLayout cartographic composer
 story = (
     StoryMap(ml, title="San Francisco Story", subtitle="E2E Scrollytelling", theme="dark")
@@ -318,6 +322,15 @@ wb.to_html(out / "workbench.html", title="Workbench E2E")
     await expect(page.locator('.anymap-print-scale')).toBeVisible();
     const shot = await page.screenshot();
     expect(shot.byteLength).toBeGreaterThan(2000);
+  });
+
+  test('One-line explore() renders cleanly in real Chromium', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'explore.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('#map canvas').first()).toBeVisible({ timeout: 20000 });
+    expect(errors).toEqual([]);
   });
 
   test('StoryMap scrollytelling navigation and PrintLayout composer render cleanly', async ({ page }) => {

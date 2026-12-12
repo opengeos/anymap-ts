@@ -18,6 +18,7 @@ from anymap_ts.cdn import (
 )
 from anymap_ts.cesium import CesiumMap
 from anymap_ts.deckgl import DeckGLMap
+from anymap_ts.explore import Encoding, Layer, MapSpec, explore
 from anymap_ts.geoarrow import (
     pack_geoarrow,
     pack_geoarrow_lines,
@@ -75,13 +76,17 @@ __all__ = [
     "MapWidget",
     "ACTION_SCHEMAS",
     "BrushLink",
+    "Encoding",
+    "Layer",
     "MapMcpServer",
+    "MapSpec",
     "PrintLayout",
     "StoryChapter",
     "StoryMap",
     "apply_action",
     "compute_scale_bar",
     "describe_state",
+    "explore",
     "link_brushing",
     "validate_action",
     "link_maps",
