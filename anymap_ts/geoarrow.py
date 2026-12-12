@@ -469,54 +469,36 @@ def pack_geoarrow_points(
             color_values=color_vals if color_column else None,
             props_out=props_out if collect_props else None,
         )
-    elif isinstance(data, dict) and data.get("type") in (
-        "FeatureCollection",
-        "Feature",
-    ):
-        feats = (
-            data.get("features", [])
-            if data.get("type") == "FeatureCollection"
-            else [data]
-        )
-        for feat in feats:
-            geom = feat.get("geometry") or {}
-            gtype = geom.get("type")
-            pts: list[list[float]] = []
-            if gtype == "Point":
-                c = geom.get("coordinates") or []
-                if len(c) >= 2:
-                    pts.append(c)
-            elif gtype == "MultiPoint":
-                pts = [c for c in (geom.get("coordinates") or []) if len(c) >= 2]
-            props = feat.get("properties") or {}
-            rv = props.get(radius_column) if radius_column else None
-            for coords in pts:
-                lngs.append(float(coords[0]))
-                lats.append(float(coords[1]))
-                radii.append(float(rv) if rv is not None else float(radius))
-                if color_column:
-                    color_vals.append(props.get(color_column))
-                if collect_props:
-                    props_out.append(props)
     elif (
+        isinstance(data, dict) and data.get("type") in ("FeatureCollection", "Feature")
+    ) or (
         isinstance(data, list)
         and data
         and isinstance(data[0], dict)
         and data[0].get("type") == "Feature"
     ):
-        for feat in data:
+        feats = (
+            data
+            if isinstance(data, list)
+            else (
+                data.get("features", [])
+                if data.get("type") == "FeatureCollection"
+                else [data]
+            )
+        )
+        for feat in feats:
             geom = feat.get("geometry") or {}
             gtype = geom.get("type")
-            pts: list[list[float]] = []
+            feat_pts: list[list[float]] = []
             if gtype == "Point":
                 c = geom.get("coordinates") or []
                 if len(c) >= 2:
-                    pts.append(c)
+                    feat_pts.append(c)
             elif gtype == "MultiPoint":
-                pts = [c for c in (geom.get("coordinates") or []) if len(c) >= 2]
+                feat_pts = [c for c in (geom.get("coordinates") or []) if len(c) >= 2]
             props = feat.get("properties") or {}
             rv = props.get(radius_column) if radius_column else None
-            for coords in pts:
+            for coords in feat_pts:
                 lngs.append(float(coords[0]))
                 lats.append(float(coords[1]))
                 radii.append(float(rv) if rv is not None else float(radius))
