@@ -36,12 +36,16 @@ export function createGeoArrowDeckLayer(
 
   const pickProps: Record<string, unknown> = {};
   if (callbacks?.onHover) {
-    pickProps.onHover = (info: { index?: number }) => {
+    pickProps.onHover = (info: { index?: number; object?: unknown }) => {
       if (typeof info.index === 'number' && info.index >= 0) {
+        const props = getPickedBinaryProperties(payload.properties, info.index);
+        if (info.object === undefined) {
+          info.object = props;
+        }
         callbacks.onHover!({
           layerId: id,
           id: info.index,
-          properties: getPickedBinaryProperties(payload.properties, info.index),
+          properties: props,
         });
       } else {
         callbacks.onHover!(null);
@@ -49,14 +53,20 @@ export function createGeoArrowDeckLayer(
     };
   }
   if (callbacks?.onClick) {
-    pickProps.onClick = (info: { index?: number }) => {
+    pickProps.onClick = (info: { index?: number; object?: unknown }) => {
       if (typeof info.index === 'number' && info.index >= 0) {
+        const props = getPickedBinaryProperties(payload.properties, info.index);
+        if (info.object === undefined) {
+          info.object = props;
+        }
         callbacks.onClick!({
           layerId: id,
           id: info.index,
-          properties: getPickedBinaryProperties(payload.properties, info.index),
+          properties: props,
         });
+        return true;
       }
+      return false;
     };
   }
 

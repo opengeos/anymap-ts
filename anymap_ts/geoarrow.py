@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import array
 import base64
+import json
 import math
+import warnings
 from typing import Any
 
 from .adapters import (
@@ -181,25 +183,53 @@ def _resolve_feature_colors(
                 out.append(_sample_ramp((num_val - vmin) / span, ramp, alpha=alpha))
         return out
 
-    # Categorical mapping
+    # Categorical mapping (coerce unhashable values like list/dict safely)
     cat_map: dict[Any, tuple[int, int, int, int]] = {}
     out_cat: list[tuple[int, int, int, int]] = []
     for v in values[:count]:
         if v is None:
             out_cat.append(default_rgba)
             continue
-        if v not in cat_map:
+        try:
+            hash(v)
+            key: Any = v
+        except TypeError:
+            key = json.dumps(v, sort_keys=True, default=str)
+        if key not in cat_map:
             rgb = _CATEGORICAL_PALETTE[len(cat_map) % len(_CATEGORICAL_PALETTE)]
-            cat_map[v] = (rgb[0], rgb[1], rgb[2], alpha)
-        out_cat.append(cat_map[v])
+            cat_map[key] = (rgb[0], rgb[1], rgb[2], alpha)
+        out_cat.append(cat_map[key])
     return out_cat
+
+
+def _to_json_scalar(val: Any) -> Any:
+    """Normalize NumPy scalars, dates, and other objects to JSON-safe Python scalars."""
+    if val is None or isinstance(val, (str, bool, int)):
+        return val
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if hasattr(val, "item") and callable(val.item):
+        try:
+            return _to_json_scalar(val.item())
+        except Exception:
+            pass
+    if hasattr(val, "isoformat") and callable(val.isoformat):
+        try:
+            return str(val.isoformat())
+        except Exception:
+            pass
+    if isinstance(val, (list, tuple)):
+        return [_to_json_scalar(v) for v in val]
+    if isinstance(val, dict):
+        return {str(k): _to_json_scalar(v) for k, v in val.items()}
+    return str(val)
 
 
 def _extract_columnar_properties(
     props_list: list[dict[str, Any]],
     tooltip_properties: list[str] | bool | None,
 ) -> dict[str, list[Any]] | None:
-    """Build a compact columnar property dictionary for binary picking/tooltips."""
+    """Build a compact JSON-safe columnar property dictionary for binary picking/tooltips."""
     if not tooltip_properties or not props_list:
         return None
     if tooltip_properties is True:
@@ -217,10 +247,7 @@ def _extract_columnar_properties(
     cols: dict[str, list[Any]] = {k: [] for k in keys}
     for row in props_list:
         for k in keys:
-            val = row.get(k)
-            if isinstance(val, float) and not math.isfinite(val):
-                val = None
-            cols[k].append(val)
+            cols[k].append(_to_json_scalar(row.get(k)))
     return cols
 
 
@@ -233,6 +260,13 @@ def _normalize_to_features(data: Any) -> list[dict[str, Any]]:
             return list(data.get("features") or [])
         if data.get("type") == "Feature":
             return [data]
+    if isinstance(data, list):
+        if not data:
+            return []
+        if all(
+            isinstance(item, dict) and item.get("type") == "Feature" for item in data
+        ):
+            return list(data)
     from .utils import to_geojson
 
     fc = to_geojson(data)
@@ -319,7 +353,16 @@ def pack_geoarrow_points(
         gdf = to_wgs84(data)
         has_rad = radius_column is not None and radius_column in gdf.columns
         has_col = color_column is not None and color_column in gdf.columns
-        non_geom_cols = [c for c in gdf.columns if c != gdf.geometry.name]
+        rad_col_list = gdf[radius_column].tolist() if has_rad else None
+        col_val_list = gdf[color_column].tolist() if has_col else None
+        prop_records: list[dict[str, Any]] | None = None
+        if collect_props:
+            non_geom_cols = [c for c in gdf.columns if c != gdf.geometry.name]
+            prop_records = (
+                gdf[non_geom_cols].to_dict(orient="records")
+                if non_geom_cols
+                else [{} for _ in range(len(gdf))]
+            )
         for idx, geom in enumerate(gdf.geometry):
             if geom is None or geom.is_empty:
                 continue
@@ -328,13 +371,12 @@ def pack_geoarrow_points(
             if math.isfinite(fx) and math.isfinite(fy):
                 lngs.append(fx)
                 lats.append(fy)
-                radii.append(
-                    float(gdf[radius_column].iloc[idx]) if has_rad else float(radius)
-                )
-                if has_col:
-                    color_vals.append(gdf[color_column].iloc[idx])
-                if collect_props:
-                    props_out.append({c: gdf[c].iloc[idx] for c in non_geom_cols})
+                rv = rad_col_list[idx] if rad_col_list is not None else None
+                radii.append(float(rv) if rv is not None else float(radius))
+                if col_val_list is not None:
+                    color_vals.append(col_val_list[idx])
+                if prop_records is not None:
+                    props_out.append(prop_records[idx])
     elif is_polars_dataframe(data) or is_pandas_dataframe(data):
         records = (
             data.to_dicts()
@@ -427,8 +469,16 @@ def pack_geoarrow_points(
             color_values=color_vals if color_column else None,
             props_out=props_out if collect_props else None,
         )
-    elif isinstance(data, dict) and data.get("type") == "FeatureCollection":
-        for feat in data.get("features", []):
+    elif isinstance(data, dict) and data.get("type") in (
+        "FeatureCollection",
+        "Feature",
+    ):
+        feats = (
+            data.get("features", [])
+            if data.get("type") == "FeatureCollection"
+            else [data]
+        )
+        for feat in feats:
             geom = feat.get("geometry") or {}
             gtype = geom.get("type")
             pts: list[list[float]] = []
@@ -470,6 +520,10 @@ def pack_geoarrow_points(
                 lngs.append(float(item[0]))
                 lats.append(float(item[1]))
                 radii.append(float(radius))
+                if color_column:
+                    color_vals.append(None)
+                if collect_props:
+                    props_out.append({})
 
     n = len(lngs)
     pos_arr = array.array("d")
@@ -565,15 +619,16 @@ def pack_geoarrow_lines(
                     fx, fy = float(coord[0]), float(coord[1])
                     if math.isfinite(fx) and math.isfinite(fy):
                         pts.append((fx, fy))
-                        if fx < min_x:
-                            min_x = fx
-                        if fy < min_y:
-                            min_y = fy
-                        if fx > max_x:
-                            max_x = fx
-                        if fy > max_y:
-                            max_y = fy
             if len(pts) >= 2:
+                for fx, fy in pts:
+                    if fx < min_x:
+                        min_x = fx
+                    if fy < min_y:
+                        min_y = fy
+                    if fx > max_x:
+                        max_x = fx
+                    if fy > max_y:
+                        max_y = fy
                 path_coords.append(pts)
                 path_widths.append(resolved_w)
                 if color_column:
@@ -682,9 +737,18 @@ def pack_geoarrow_polygons(
         ev = props.get(elevation_column) if elevation_column else None
         resolved_e = float(ev) if ev is not None else float(elevation)
 
+        warned_holes = False
         for poly in raw_polys:
             if not poly:
                 continue
+            if len(poly) > 1 and not warned_holes:
+                warnings.warn(
+                    "pack_geoarrow_polygons currently packs exterior rings only; "
+                    "interior polygon holes are omitted in binary SolidPolygonLayer buffers.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                warned_holes = True
             exterior = poly[0]
             pts: list[tuple[float, float]] = []
             for coord in exterior:
@@ -692,15 +756,16 @@ def pack_geoarrow_polygons(
                     fx, fy = float(coord[0]), float(coord[1])
                     if math.isfinite(fx) and math.isfinite(fy):
                         pts.append((fx, fy))
-                        if fx < min_x:
-                            min_x = fx
-                        if fy < min_y:
-                            min_y = fy
-                        if fx > max_x:
-                            max_x = fx
-                        if fy > max_y:
-                            max_y = fy
             if len(pts) >= 3:
+                for fx, fy in pts:
+                    if fx < min_x:
+                        min_x = fx
+                    if fy < min_y:
+                        min_y = fy
+                    if fx > max_x:
+                        max_x = fx
+                    if fy > max_y:
+                        max_y = fy
                 if pts[0] != pts[-1]:
                     pts.append(pts[0])
                 poly_rings.append(pts)
@@ -795,6 +860,34 @@ def _infer_geometry_family(data: Any) -> str:
                 return "LineString"
             if gtype:
                 return "Point"
+    if (
+        isinstance(data, list)
+        and data
+        and isinstance(data[0], dict)
+        and data[0].get("type") == "Feature"
+    ):
+        for feat in data:
+            gtype = str((feat.get("geometry") or {}).get("type") or "")
+            if "Polygon" in gtype:
+                return "Polygon"
+            if "LineString" in gtype:
+                return "LineString"
+            if gtype:
+                return "Point"
+    # Inspect Arrow / DuckDB / DataFrame tables that carry a geometry column
+    if is_arrow_object(data) or is_duckdb_relation(data):
+        try:
+            feats = _normalize_to_features(data)
+            for feat in feats:
+                gtype = str((feat.get("geometry") or {}).get("type") or "")
+                if "Polygon" in gtype:
+                    return "Polygon"
+                if "LineString" in gtype:
+                    return "LineString"
+                if gtype:
+                    return "Point"
+        except Exception:
+            pass
     return "Point"
 
 

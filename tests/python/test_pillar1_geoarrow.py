@@ -264,6 +264,30 @@ def test_local_vector_tile_server_bbox_tiles_and_host_validation():
             urllib.request.urlopen(req, timeout=5)
         assert exc_info.value.code == 403
 
+        # Cross-origin non-loopback Origin header is rejected with 403
+        req_origin = urllib.request.Request(
+            info["bbox_url"], headers={"Origin": "https://evil.example.com"}
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_origin:
+            urllib.request.urlopen(req_origin, timeout=5)
+        assert exc_origin.value.code == 403
+
+        # Out-of-range tile coordinates return 400 cleanly
+        bad_tile = info["tile_url"].format(z=99, x=0, y=0)
+        with pytest.raises(urllib.error.HTTPError) as exc_tile:
+            urllib.request.urlopen(bad_tile, timeout=5)
+        assert exc_tile.value.code == 400
+
+        # Non-loopback host binding is rejected
+        with pytest.raises(ValueError, match="loopback"):
+            register_local_vector_layer("bad-host", fc, host="0.0.0.0")
+
+        # Encoded layer IDs with slashes/spaces work cleanly
+        info_slash = register_local_vector_layer("survey/2026 area", fc)
+        with urllib.request.urlopen(info_slash["bbox_url"], timeout=5) as resp:
+            assert resp.status == 200
+            assert len(json.loads(resp.read().decode("utf-8"))["features"]) == 2
+
         # Widget integration via add_local_vector_tiles
         m = MapLibreMap(center=[-122.41, 37.785], zoom=12)
         lid = m.add_local_vector_tiles(fc, name="indexed-parcels")
@@ -272,3 +296,31 @@ def test_local_vector_tile_server_bbox_tiles_and_host_validation():
         assert m._layers[lid]["feature_count"] == 2
     finally:
         stop_vector_tile_server()
+
+
+def test_geoarrow_positional_backwards_compat_and_edge_cases():
+    rows = [
+        {"lon": -122.4, "lat": 37.8, "tags": ["a", "b"]},
+        {"lon": -74.0, "lat": 40.7, "tags": ["c"]},
+    ]
+    # Existing positional call order add_geoarrow(data, name, lng_column, lat_column)
+    m = MapLibreMap(center=[-98.5, 39.8], zoom=4)
+    lid = m.add_geoarrow(rows, "pts", "lon", "lat", fit_bounds=False)
+    assert lid == "pts"
+    assert m._layers[lid]["length"] == 2
+
+    # Unhashable categorical color_column values do not raise TypeError
+    meta, _ = pack_geoarrow_points(
+        rows, lng_column="lon", lat_column="lat", color_column="tags"
+    )
+    assert meta["length"] == 2
+
+    # Standalone Point Feature works directly in pack_geoarrow
+    feat = {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+        "properties": {"name": "SF"},
+    }
+    meta_f, _ = pack_geoarrow(feat, tooltip_properties=["name"])
+    assert meta_f["length"] == 1
+    assert meta_f["properties"] == {"name": ["SF"]}

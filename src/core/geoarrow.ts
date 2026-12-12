@@ -415,6 +415,16 @@ export function getPickedBinaryProperties(
   return row;
 }
 
+function rgbaAtVertex(colors: Uint8Array, vertexIdx: number): string | undefined {
+  const base = vertexIdx * 4;
+  if (base + 3 >= colors.length) return undefined;
+  const r = colors[base];
+  const g = colors[base + 1];
+  const b = colors[base + 2];
+  const a = +(colors[base + 3] / 255).toFixed(3);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
 /**
  * Convert unpacked binary point buffers into a GeoJSON FeatureCollection.
  */
@@ -424,6 +434,7 @@ export function binaryPointsToGeoJSON(payload: GeoArrowBinaryPayload): FeatureCo
     const lng = payload.positions[i * 2];
     const lat = payload.positions[i * 2 + 1];
     const radius = payload.radii[i] ?? 5;
+    const color = rgbaAtVertex(payload.colors, i);
     features[i] = {
       type: 'Feature',
       id: i,
@@ -434,6 +445,7 @@ export function binaryPointsToGeoJSON(payload: GeoArrowBinaryPayload): FeatureCo
       properties: {
         ...getPickedBinaryProperties(payload.properties, i),
         _radius: radius,
+        ...(color ? { _color: color } : {}),
       },
     };
   }
@@ -459,6 +471,7 @@ export function binaryToGeoJSON(payload: GeoArrowPayload): FeatureCollection {
     for (let v = start; v < end; v++) {
       coords.push([payload.positions[v * 2], payload.positions[v * 2 + 1]]);
     }
+    const color = rgbaAtVertex(payload.colors, start);
     if (payload.geometryType === 'LineString' && coords.length >= 2) {
       features.push({
         type: 'Feature',
@@ -467,6 +480,7 @@ export function binaryToGeoJSON(payload: GeoArrowPayload): FeatureCollection {
         properties: {
           ...getPickedBinaryProperties(payload.properties, i),
           _width: payload.widths[start] ?? 2,
+          ...(color ? { _color: color } : {}),
         },
       });
     } else if (payload.geometryType === 'Polygon' && coords.length >= 3) {
@@ -482,6 +496,7 @@ export function binaryToGeoJSON(payload: GeoArrowPayload): FeatureCollection {
         properties: {
           ...getPickedBinaryProperties(payload.properties, i),
           _elevation: payload.elevations[start] ?? 0,
+          ...(color ? { _color: color } : {}),
         },
       });
     }

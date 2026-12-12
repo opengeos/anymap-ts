@@ -3,7 +3,7 @@
 Indexes local GeoJSON / GeoDataFrame layers by bounding box and serves
 per-tile GeoJSON slices at ``/tiles/{layer_id}/{z}/{x}/{y}.geojson`` and
 viewport bbox slices at ``/bbox/{layer_id}?bbox=west,south,east,north`` over
-loopback HTTP (``127.0.0.1``) with strict Host header validation.
+loopback-only HTTP (``127.0.0.1`` / ``::1``) with strict Host and Origin validation.
 """
 
 from __future__ import annotations
@@ -15,9 +15,14 @@ import socket
 import socketserver
 import threading
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 _ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_MAX_ZOOM = 30
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower() in _ALLOWED_HOSTS
 
 
 def _tile_to_bbox(z: int, x: int, y: int) -> tuple[float, float, float, float]:
@@ -42,14 +47,15 @@ def _coords_bbox(coords: Any) -> tuple[float, float, float, float] | None:
         if isinstance(node, (list, tuple)) and node:
             if isinstance(node[0], (int, float)) and len(node) >= 2:
                 fx, fy = float(node[0]), float(node[1])
-                if fx < min_x:
-                    min_x = fx
-                if fy < min_y:
-                    min_y = fy
-                if fx > max_x:
-                    max_x = fx
-                if fy > max_y:
-                    max_y = fy
+                if math.isfinite(fx) and math.isfinite(fy):
+                    if fx < min_x:
+                        min_x = fx
+                    if fy < min_y:
+                        min_y = fy
+                    if fx > max_x:
+                        max_x = fx
+                    if fy > max_y:
+                        max_y = fy
             else:
                 for child in node:
                     _walk(child)
@@ -58,6 +64,27 @@ def _coords_bbox(coords: Any) -> tuple[float, float, float, float] | None:
     if min_x == float("inf"):
         return None
     return (min_x, min_y, max_x, max_y)
+
+
+def _geometry_bbox(geom: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    """Compute bounding box for any GeoJSON geometry including GeometryCollection."""
+    if geom.get("type") == "GeometryCollection":
+        boxes = [
+            b
+            for child in (geom.get("geometries") or [])
+            if isinstance(child, dict)
+            for b in (_geometry_bbox(child),)
+            if b is not None
+        ]
+        if not boxes:
+            return None
+        return (
+            min(b[0] for b in boxes),
+            min(b[1] for b in boxes),
+            max(b[2] for b in boxes),
+            max(b[3] for b in boxes),
+        )
+    return _coords_bbox(geom.get("coordinates"))
 
 
 class _SpatialLayerIndex:
@@ -73,8 +100,10 @@ class _SpatialLayerIndex:
         max_x = float("-inf")
         max_y = float("-inf")
         for feat in features:
-            geom = feat.get("geometry") or {}
-            bbox = _coords_bbox(geom.get("coordinates"))
+            geom = feat.get("geometry")
+            if not isinstance(geom, dict):
+                continue
+            bbox = _geometry_bbox(geom)
             if bbox is None:
                 continue
             self.items.append((bbox, feat))
@@ -94,7 +123,11 @@ class _SpatialLayerIndex:
         north: float,
         limit: int | None = None,
     ) -> dict[str, Any]:
-        cap = self.max_features_per_tile if limit is None else max(1, int(limit))
+        cap = (
+            self.max_features_per_tile
+            if limit is None
+            else min(self.max_features_per_tile, max(1, int(limit)))
+        )
         matched: list[dict[str, Any]] = []
         for (fx0, fy0, fx1, fy1), feat in self.items:
             if fx1 >= west and fx0 <= east and fy1 >= south and fy0 <= north:
@@ -113,7 +146,19 @@ _tile_server_url: str | None = None
 class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
     """Serve indexed GeoJSON tiles and bbox queries over loopback HTTP."""
 
-    def _check_host(self) -> bool:
+    def _allowed_origin(self) -> str | None:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return None
+        if origin == "null":
+            return "null"
+        parsed = urlsplit(origin)
+        host = (parsed.hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return origin
+        return ""
+
+    def _check_host_and_origin(self) -> tuple[bool, str | None]:
         host_header = (self.headers.get("Host") or "").strip().lower()
         if host_header:
             if host_header.startswith("["):
@@ -122,34 +167,48 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
                 hostname = host_header.split(":", 1)[0]
             if hostname not in _ALLOWED_HOSTS:
                 self.send_error(403, "Forbidden Host header")
-                return False
-        return True
+                return False, None
+        origin = self._allowed_origin()
+        if origin == "":
+            self.send_error(403, "Forbidden Origin header")
+            return False, None
+        return True, origin
 
-    def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+    def _send_json(
+        self, payload: dict[str, Any], origin: str | None = None, status: int = 200
+    ) -> None:
         raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/geo+json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Cache-Control", "public, max-age=60")
         self.end_headers()
         self.wfile.write(raw)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        ok, origin = self._check_host_and_origin()
+        if not ok:
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self._check_host():
+        ok, origin = self._check_host_and_origin()
+        if not ok:
             return
         parsed = urlsplit(self.path)
         parts = [p for p in parsed.path.split("/") if p]
 
         # /tiles/{layer_id}/{z}/{x}/{y}.geojson
         if len(parts) == 5 and parts[0] == "tiles":
-            layer_id = parts[1]
+            layer_id = unquote(parts[1])
             try:
                 z = int(parts[2])
                 x = int(parts[3])
@@ -157,18 +216,28 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 self.send_error(400, "Invalid tile coordinates")
                 return
+            if (
+                z < 0
+                or z > _MAX_ZOOM
+                or x < 0
+                or y < 0
+                or x >= (1 << z)
+                or y >= (1 << z)
+            ):
+                self.send_error(400, "Tile coordinates out of range")
+                return
             with _registry_lock:
                 index = _layers_registry.get(layer_id)
             if index is None:
                 self.send_error(404, "Layer not found")
                 return
             west, south, east, north = _tile_to_bbox(z, x, y)
-            self._send_json(index.query_bbox(west, south, east, north))
+            self._send_json(index.query_bbox(west, south, east, north), origin=origin)
             return
 
         # /bbox/{layer_id}?bbox=w,s,e,n&limit=5000
         if len(parts) == 2 and parts[0] == "bbox":
-            layer_id = parts[1]
+            layer_id = unquote(parts[1])
             with _registry_lock:
                 index = _layers_registry.get(layer_id)
             if index is None:
@@ -184,10 +253,13 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
                 except ValueError:
                     self.send_error(400, "Invalid bbox parameter")
                     return
-                self._send_json(index.query_bbox(w, s, e, n, limit=limit))
+                self._send_json(
+                    index.query_bbox(w, s, e, n, limit=limit), origin=origin
+                )
             else:
                 self._send_json(
-                    index.query_bbox(-180.0, -90.0, 180.0, 90.0, limit=limit)
+                    index.query_bbox(-180.0, -90.0, 180.0, 90.0, limit=limit),
+                    origin=origin,
                 )
             return
 
@@ -206,27 +278,37 @@ class _ThreadingVectorTileServerV6(_ThreadingVectorTileServer):
     address_family = socket.AF_INET6
 
 
+def _ensure_server_locked(host: str = "127.0.0.1", port: int = 0) -> str:
+    """Start the loopback server if not running (caller MUST hold ``_registry_lock``)."""
+    global _tile_server, _tile_server_url
+    if not _is_loopback_host(host):
+        raise ValueError(
+            f"Vector tile server only binds to loopback hosts ({sorted(_ALLOWED_HOSTS)}), got {host!r}"
+        )
+    if _tile_server is not None and _tile_server_url is not None:
+        return _tile_server_url
+    bind_host = host.strip("[]")
+    srv_cls = (
+        _ThreadingVectorTileServerV6 if ":" in bind_host else _ThreadingVectorTileServer
+    )
+    server = srv_cls((bind_host, port), _VectorTileHandler)
+    bound_port = server.server_address[1]
+    thread = threading.Thread(
+        target=server.serve_forever,
+        name="anymap-ts-vector-tile-server",
+        daemon=True,
+    )
+    thread.start()
+    _tile_server = server
+    host_url = f"[{bind_host}]" if ":" in bind_host else bind_host
+    _tile_server_url = f"http://{host_url}:{bound_port}"
+    return _tile_server_url
+
+
 def start_vector_tile_server(host: str = "127.0.0.1", port: int = 0) -> str:
     """Start (or return URL of) the loopback local vector tile server."""
-    global _tile_server, _tile_server_url
     with _registry_lock:
-        if _tile_server is not None and _tile_server_url is not None:
-            return _tile_server_url
-        srv_cls = (
-            _ThreadingVectorTileServerV6 if ":" in host else _ThreadingVectorTileServer
-        )
-        server = srv_cls((host, port), _VectorTileHandler)
-        bound_port = server.server_address[1]
-        thread = threading.Thread(
-            target=server.serve_forever,
-            name="anymap-ts-vector-tile-server",
-            daemon=True,
-        )
-        thread.start()
-        _tile_server = server
-        host_url = f"[{host}]" if ":" in host and not host.startswith("[") else host
-        _tile_server_url = f"http://{host_url}:{bound_port}"
-        return _tile_server_url
+        return _ensure_server_locked(host=host, port=port)
 
 
 def stop_vector_tile_server() -> None:
@@ -253,15 +335,16 @@ def register_local_vector_layer(
 
     features = _normalize_to_features(data)
     index = _SpatialLayerIndex(features, max_features_per_tile=max_features_per_tile)
-    base_url = start_vector_tile_server(host=host, port=port)
     with _registry_lock:
+        base_url = _ensure_server_locked(host=host, port=port)
         _layers_registry[layer_id] = index
+    encoded_id = quote(layer_id, safe="")
     return {
         "layer_id": layer_id,
         "feature_count": len(index.items),
         "bounds": index.bounds,
-        "tile_url": f"{base_url}/tiles/{layer_id}/{{z}}/{{x}}/{{y}}.geojson",
-        "bbox_url": f"{base_url}/bbox/{layer_id}",
+        "tile_url": f"{base_url}/tiles/{encoded_id}/{{z}}/{{x}}/{{y}}.geojson",
+        "bbox_url": f"{base_url}/bbox/{encoded_id}",
     }
 
 

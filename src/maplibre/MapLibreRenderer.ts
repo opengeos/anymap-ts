@@ -7153,6 +7153,13 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         },
       });
 
+      if (this.map.getLayer(id)) {
+        this.map.removeLayer(id);
+      }
+      if (this.map.getSource(id)) {
+        this.map.removeSource(id);
+      }
+
       this.deckLayers.set(id, layer);
       this.updateDeckOverlay();
 

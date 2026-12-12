@@ -184,6 +184,7 @@ describe('GeoArrow binary unpacking', () => {
     expect(fc.features).toHaveLength(2);
     expect(fc.features[0].geometry.type).toBe('Polygon');
     expect(fc.features[1].properties?._elevation).toBe(250);
+    expect(fc.features[1].properties?._color).toMatch(/^rgba\(/);
 
     expect(() =>
       unpackGeoArrowPolygons({ geometryType: 'Polygon', length: 2, vertexCount: 99 }, buffers),

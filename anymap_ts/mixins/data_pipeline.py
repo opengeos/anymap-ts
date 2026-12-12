@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -22,14 +24,18 @@ class DataPipelineMixin:
         self,
         data: Any,
         name: str | None = None,
-        geometry_type: str = "auto",
         lng_column: str | None = None,
         lat_column: str | None = None,
         color: list[int] | tuple[int, ...] | str | None = None,
-        color_column: str | None = None,
-        colormap: str = "viridis",
         radius: float = 5.0,
         radius_column: str | None = None,
+        opacity: float = 0.9,
+        fit_bounds: bool = True,
+        embed_html_fallback: bool = True,
+        *,
+        geometry_type: str = "auto",
+        color_column: str | None = None,
+        colormap: str = "viridis",
         width: float = 2.0,
         width_column: str | None = None,
         elevation: float = 0.0,
@@ -37,9 +43,6 @@ class DataPipelineMixin:
         extruded: bool | None = None,
         pickable: bool = True,
         tooltip_properties: list[str] | bool | None = None,
-        opacity: float = 0.9,
-        fit_bounds: bool = True,
-        embed_html_fallback: bool = True,
         **kwargs: Any,
     ) -> str:
         """Add Point, LineString, or Polygon columnar data via zero-copy binary comm buffers.
@@ -163,13 +166,23 @@ class DataPipelineMixin:
             Layer identifier string.
         """
         layer_id: str = name or self._next_id("local-vt")  # type: ignore[attr-defined]
+        server_key = f"{uuid.uuid4().hex[:8]}-{layer_id}"
         info = register_local_vector_layer(
-            layer_id=layer_id,
+            layer_id=server_key,
             data=data,
             max_features_per_tile=max_features_per_tile,
             host=host,
             port=port,
         )
+        if info["feature_count"] > max_features_per_tile:
+            warnings.warn(
+                f"Layer {layer_id!r} has {info['feature_count']} features, exceeding "
+                f"max_features_per_tile={max_features_per_tile}. Initial bbox fetch "
+                f"is capped at {max_features_per_tile}; query info['tile_url'] or "
+                f"info['bbox_url'] with a viewport bbox for tile slicing.",
+                UserWarning,
+                stacklevel=2,
+            )
         add_fn = getattr(self, "add_geojson", None)
         if callable(add_fn):
             add_kwargs: dict[str, Any] = {
@@ -181,10 +194,7 @@ class DataPipelineMixin:
             if paint is not None:
                 add_kwargs["paint"] = paint
             add_kwargs.update(kwargs)
-            try:
-                add_fn(info["bbox_url"], **add_kwargs)
-            except TypeError:
-                add_fn(info["bbox_url"], name=layer_id)
+            add_fn(info["bbox_url"], **add_kwargs)
         if fit_bounds and info["bounds"] and hasattr(self, "fit_bounds"):
             self.fit_bounds(info["bounds"])  # type: ignore[attr-defined]
         layers = getattr(self, "_layers", {})
