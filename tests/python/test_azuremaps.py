@@ -67,6 +67,15 @@ def test_azuremaps_init_layers_controls_and_redaction():
     html_capture = m._to_html_for_capture(title="Capture") or ""
     assert "super-secret-azure-key-12345" in html_capture
 
+    # Azure subscription-key query parameter redaction
+    m_url = AzureMapsMap(style="road", subscription_key="k")
+    m_url.add_tile_layer(
+        "https://atlas.microsoft.com/map/tile?api-version=2.0&tilesetId=microsoft.weather.radar.main&subscription-key=QUERY_SECRET_999&zoom={z}&x={x}&y={y}",
+        name="custom-radar",
+    )
+    assert "QUERY_SECRET_999" not in str(m_url.to_dict())
+    assert "QUERY_SECRET_999" not in (m_url.to_html() or "")
+
     caps = get_backend_capabilities("azuremaps")
     assert caps["basemaps"] is True
     assert caps["offline_bundle"] is False

@@ -85,12 +85,15 @@ describe('AzureMapsRenderer & loader', () => {
 
   it('mounts keyless blank map with tile, GeoJSON, heatmap, markers, controls, and destroys cleanly', async () => {
     const readyHandlers: Array<() => void> = [];
+    const markerClickHandlers: Array<() => void> = [];
     const mockAddLayer = vi.fn();
     const mockRemoveLayer = vi.fn();
     const mockAddSource = vi.fn();
     const mockRemoveSource = vi.fn();
     const mockAddMarker = vi.fn();
     const mockRemoveMarker = vi.fn();
+    const mockTogglePopup = vi.fn();
+    const mockPopupOpen = vi.fn();
     const mockAddControl = vi.fn();
     const mockSetCamera = vi.fn();
     const mockSetTraffic = vi.fn();
@@ -101,9 +104,11 @@ describe('AzureMapsRenderer & loader', () => {
       Map: vi.fn(function () {
         return {
           events: {
-            add: vi.fn((ev: string, fnOrTarget: unknown) => {
+            add: vi.fn((ev: string, fnOrTarget: unknown, handler?: () => void) => {
               if (ev === 'ready' && typeof fnOrTarget === 'function') {
                 readyHandlers.push(fnOrTarget as () => void);
+              } else if (ev === 'click' && typeof handler === 'function') {
+                markerClickHandlers.push(handler);
               }
             }),
             remove: vi.fn(),
@@ -147,10 +152,10 @@ describe('AzureMapsRenderer & loader', () => {
         }),
       },
       HtmlMarker: vi.fn(function () {
-        return { setOptions: vi.fn(), getElement: vi.fn(), togglePopup: vi.fn() };
+        return { setOptions: vi.fn(), getElement: vi.fn(), togglePopup: mockTogglePopup };
       }),
       Popup: vi.fn(function () {
-        return { open: vi.fn(), close: vi.fn(), setOptions: vi.fn() };
+        return { open: mockPopupOpen, close: vi.fn(), setOptions: vi.fn() };
       }),
       control: {
         ZoomControl: vi.fn(function () {
@@ -241,6 +246,10 @@ describe('AzureMapsRenderer & loader', () => {
     expect(mockAddMarker).toHaveBeenCalledTimes(1);
     expect(mockAddControl).toHaveBeenCalledTimes(1);
     expect(el.querySelectorAll('.anymap-azuremaps-panel').length).toBe(2);
+
+    // Marker click triggers popup toggle
+    markerClickHandlers.at(-1)?.();
+    expect(mockTogglePopup).toHaveBeenCalledTimes(1);
 
     renderer.destroy();
     expect(mockDispose).toHaveBeenCalledTimes(1);

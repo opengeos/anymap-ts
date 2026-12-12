@@ -386,14 +386,12 @@ class AzureMapsMap(MapWidget):
         bearing: float | None = None,
     ) -> None:
         """Smoothly animate the Azure Maps camera to a new target."""
-        self.center = [float(lng), float(lat)]
         payload: dict[str, Any] = {
             "lng": float(lng),
             "lat": float(lat),
             "duration": int(duration),
         }
         if zoom is not None:
-            self.zoom = float(zoom)
             payload["zoom"] = float(zoom)
         if pitch is not None:
             self.pitch = float(pitch)

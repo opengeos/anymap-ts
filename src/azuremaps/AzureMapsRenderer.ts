@@ -100,6 +100,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private layerControlEl: HTMLDivElement | null = null;
   private layerControlPosition: string | null = null;
   private sharedPopup: AtlasPopup | null = null;
+  private isDestroyed = false;
 
   private subscriptionKey = '';
   private mapStyle = 'road';
@@ -182,6 +183,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     try {
       this.atlas = await loadAzureMapsSdk({ version: this.sdkVersion });
     } catch (err) {
+      if (this.isDestroyed) return;
       this.showNotice(
         'Failed to load Azure Maps Web SDK',
         err instanceof Error ? err.message : String(err)
@@ -190,6 +192,10 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
         backend: 'azuremaps',
         message: err instanceof Error ? err.message : String(err),
       });
+      return;
+    }
+
+    if (this.isDestroyed || !this.canvasEl) {
       return;
     }
 
@@ -505,6 +511,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     if (popupText || title) {
       popup = new this.atlas.Popup({
         content: createSafePopupElement(title, popupText),
+        position: [lng, lat],
         pixelOffset: [0, -30],
       });
     }
@@ -519,8 +526,11 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.map.markers.add(marker);
     if (popup) {
       this.map.events.add('click', marker, () => {
+        if (!this.map) return;
         if (typeof marker.togglePopup === 'function') {
           marker.togglePopup();
+        } else {
+          popup.open(this.map);
         }
       });
     }
@@ -763,6 +773,8 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   }
 
   destroy(): void {
+    this.isDestroyed = true;
+    this.pendingCalls = [];
     this.removeModelListeners();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();

@@ -59,7 +59,7 @@ def json_for_script(value: Any, indent: int | None = 2) -> str:
 
 
 _SENSITIVE_QUERY_RE = re.compile(
-    r"([?&](?:key|api_key|apikey|access_token|token)=)[^&#\s]+",
+    r"([?&](?:key|api_key|apikey|access_token|token|subscription[-_]key)=)[^&#\s]+",
     flags=re.IGNORECASE,
 )
 
