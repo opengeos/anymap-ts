@@ -287,3 +287,25 @@ def test_new_camera_supersedes_queued_fly_to():
     m.call_js_method("flyTo", lng=12, lat=40, zoom=8)
     m.set_config({"mapState": {"zoom": 4}})
     assert [call["method"] for call in m._js_calls] == ["addFilter"]
+
+
+def test_config_replacement_discards_only_older_config_commands():
+    m = KeplerGLMap()
+    m.call_js_method("setConfig", config={"mapState": {"zoom": 5}})
+    m.call_js_method("addFilter", filter={"name": ["score"]})
+    m.set_config({"mapState": {"zoom": 7}})
+    assert m.zoom == 7
+    m.call_js_method("setConfig", config={"mapState": {"zoom": 9}})
+    assert [c["method"] for c in m._js_calls] == ["addFilter", "setConfig"]
+    assert m._js_calls[-1]["kwargs"]["config"]["mapState"]["zoom"] == 9
+
+
+def test_equal_fly_to_supersedes_replay_and_moves_live_view():
+    m = KeplerGLMap()
+    m.call_js_method("flyTo", lng=2.35, lat=48.86, zoom=8)
+    messages = []
+    m.send = messages.append
+    m.fly_to(-122.4, 37.8, zoom=10)
+    assert not m._js_calls
+    assert messages[0]["call"]["method"] == "flyTo"
+    assert messages[0]["call"]["kwargs"] == {"lng": -122.4, "lat": 37.8, "zoom": 10}

@@ -36,6 +36,10 @@ test('Kepler.gl renders live notebook updates and standalone HTML', async ({ pag
     await checkMap(page);
     await page.getByRole('button', { name: 'Remove station' }).click();
     await expect(map.getByText('station', { exact: true })).toHaveCount(0);
+    await expect(map.getByText('3 rows', { exact: true })).toBeVisible();
+    await map.locator('[data-for="filter-nav"]').click();
+    await expect(map.getByText('score', { exact: true })).toBeVisible();
+    await map.locator('[data-for="layer-nav"]').click();
     // The next layer edit returns Kepler's actual camera to Python. The
     // notebook reports Synced only if both coordinates and zoom match.
     await page.getByRole('button', { name: 'Move camera' }).click();

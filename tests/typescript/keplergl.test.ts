@@ -70,3 +70,25 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
   }
   expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
+
+it('handles zoom-only commands and replays unseen lower IDs once', () => {
+  const model = createMockModel({ center: [12, 40], zoom: 3 });
+  const el = document.createElement('div');
+  const cleanup = kepler.render({ model: model as any, el });
+  try {
+    const zoom = { id: 2, method: 'flyTo', args: [], kwargs: { zoom: 8 } };
+    model.trigger('msg:custom', { type: 'js_call', call: zoom });
+    expect(el.textContent).toContain('Longitude 12.0000, latitude 40.0000, zoom 8');
+    model.trigger('msg:custom', {
+      type: 'js_calls_replay',
+      calls: [
+        { id: 1, method: 'addData', args: [], kwargs: { dataId: 'sites', data: [] } },
+        { ...zoom, kwargs: { zoom: 9 } },
+      ],
+    });
+    expect(el.textContent).toContain('sites');
+    expect(el.textContent).toContain('zoom 8');
+  } finally {
+    cleanup();
+  }
+});

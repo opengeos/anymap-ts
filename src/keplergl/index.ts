@@ -1,3 +1,4 @@
+import equal from 'fast-deep-equal';
 import type { AnyModel } from '@anywidget/types';
 import type { VisState, MapState } from '../types/keplergl';
 
@@ -69,7 +70,12 @@ function processData(k: Runtime['KeplerGl'], data: Dataset['data']) {
 // Configurations are JSON documents. Ignore only the three camera traits,
 // leaving pitch, bearing and other saved map options on the full load path.
 function nonCameraConfig(config: Config) {
-  const { longitude, latitude, zoom, ...rest } = config.mapState ?? {};
+  const {
+    longitude: _longitude,
+    latitude: _latitude,
+    zoom: _zoom,
+    ...rest
+  } = config.mapState ?? {};
   return JSON.stringify({ ...config, mapState: rest });
 }
 
@@ -123,11 +129,14 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       });
   }
 
+  // A live message may arrive before the initial replay response.
+  const applied = new Set<number>();
   let lastId = 0;
   function applyCalls(calls: Call[]) {
-    for (const { id, method, args, kwargs } of calls) {
-      if (id <= lastId) continue;
-      lastId = id;
+    for (const { id, method, args = [], kwargs = {} } of calls) {
+      if (applied.has(id)) continue;
+      applied.add(id);
+      lastId = Math.max(lastId, id);
       const vis = config.visState ?? {};
       switch (method) {
         case 'addData':
@@ -138,6 +147,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
           delete datasets[kwargs.dataId];
           break;
         case 'setConfig':
+          if (!kwargs.config) continue;
           config = kwargs.config.config ?? kwargs.config;
           cameraPending = false;
           configPending = true;
@@ -146,17 +156,21 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
         case 'addFilter': {
           const key = method === 'addLayer' ? 'layers' : 'filters';
           const item = kwargs.layer ?? kwargs.filter;
+          if (!item) continue;
           const list = vis[key] ?? [];
           if (list.some((v) => JSON.stringify(v) === JSON.stringify(item))) continue;
           configPending = true;
           config = { ...config, visState: { ...vis, [key]: [...list, item] } };
           break;
         }
-        case 'flyTo':
-          center = [kwargs.lng ?? args[0], kwargs.lat ?? args[1]];
-          zoom = kwargs.zoom ?? zoom;
+        case 'flyTo': {
+          const lng = kwargs.lng ?? args[0];
+          const lat = kwargs.lat ?? args[1];
+          if (Number.isFinite(lng) && Number.isFinite(lat)) center = [lng, lat];
+          if (Number.isFinite(kwargs.zoom)) zoom = kwargs.zoom;
           cameraPending = true;
           continue;
+        }
         default:
           continue;
       }
@@ -272,7 +286,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     // Trait updates replace datasets. Reuse processed rows while only
     // the layer or filter config changes, without retaining removed data.
     const processed = new WeakMap<Dataset, ReturnType<typeof processData>>();
-    let managedIds = new Set<string>();
+    let managed = new Map<string, Dataset>();
     update = () => {
       draw();
       if (!dirty && !cameraPending) return;
@@ -290,12 +304,19 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
         store.dispatch(k.updateMap(camera));
         return;
       }
-      for (const id of managedIds) {
-        if (!Object.hasOwn(datasets, id) && Object.hasOwn(loaded, id))
+      // Trait serialization recreates objects even for unchanged datasets.
+      // Reuse equal entries, but remove changed row tables before adding
+      // their replacements. Kepler cannot update row containers in place.
+      const next = new Map(Object.entries(datasets));
+      for (const [id, previous] of managed) {
+        if (equal(previous, next.get(id))) {
+          next.set(id, previous);
+        } else if (Object.hasOwn(loaded, id)) {
           store.dispatch(k.removeDataset(id));
+        }
       }
-      managedIds = new Set(Object.keys(datasets));
-      const data = Object.entries(datasets).map(([id, dataset]) => {
+      managed = next;
+      const data = Array.from(managed, ([id, dataset]) => {
         if (!processed.has(dataset)) processed.set(dataset, processData(k, dataset.data));
         return { info: dataset.info ?? { id, label: id }, data: processed.get(dataset) };
       });

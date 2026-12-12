@@ -112,14 +112,21 @@ class KeplerGLMap(MapWidget):
         ]
         self.zoom = state.get("zoom", self.zoom)
 
+    def _discard_commands(self, method: str) -> None:
+        """Forget low-level commands superseded by a newer Python value."""
+        if self._js_calls:
+            self._js_calls = [
+                call for call in self._js_calls if call["method"] != method
+            ]
+
     def _sync_camera(self, change: dict) -> None:
         """Keep existing saved views consistent with direct trait assignments."""
         # A newer camera assignment supersedes explicit flyTo commands that
         # otherwise would run after the snapshot on display or export.
-        if change["name"] in ("center", "zoom") and self._js_calls:
-            self._js_calls = [
-                call for call in self._js_calls if call["method"] != "flyTo"
-            ]
+        if change["name"] in ("center", "zoom"):
+            self._discard_commands("flyTo")
+        elif change["name"] == "config":
+            self._discard_commands("setConfig")
         if self._syncing_camera:
             return
         self._syncing_camera = True
@@ -334,7 +341,11 @@ class KeplerGLMap(MapWidget):
         Args:
             config: Configuration dict.
         """
-        self.config = config
+        if self.config == config:
+            self._discard_commands("setConfig")
+            self._call_js_method_ephemeral("setConfig", config=config)
+        else:
+            self.config = config
 
     def get_config(self) -> Dict:
         """Get the current KeplerGL configuration.
@@ -461,10 +472,16 @@ class KeplerGLMap(MapWidget):
             lat: Target latitude.
             zoom: Target zoom level.
         """
+        level = self.zoom if zoom is None else zoom
+        if self.center == [lng, lat] and self.zoom == level:
+            # Equal assignments do not notify trait observers, but a direct
+            # JS command may have moved the live view away from these traits.
+            self._discard_commands("flyTo")
+            self._call_js_method_ephemeral("flyTo", lng=lng, lat=lat, zoom=level)
+            return
         with self.hold_sync():
             self.center = [lng, lat]
-            if zoom is not None:
-                self.zoom = zoom
+            self.zoom = level
 
     # -------------------------------------------------------------------------
     # HTML Export
