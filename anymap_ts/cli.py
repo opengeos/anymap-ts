@@ -320,7 +320,12 @@ def main(argv: list[str] | None = None) -> int:
 
         from .static_server import start_static_server, stop_static_server
 
-        url = start_static_server(args.target_dir, host=args.host, port=args.port)
+        url = start_static_server(
+            args.target_dir,
+            host=args.host,
+            port=args.port,
+            allow_custom_dir=True,
+        )
         print(f"Serving offline assets at {url}")
         print("  export ANYMAP_USE_CDN=1")
         print(f"  export ANYMAP_CDN_URL={url}")

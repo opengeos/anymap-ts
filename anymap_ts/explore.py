@@ -372,8 +372,12 @@ class MapSpec:
                             tmpl = _build_tooltip_template(fc, layer.tooltip)
                             if tmpl:
                                 widget.add_tooltip(layer_name, template=tmpl)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        warnings.warn(
+                            f"Failed to attach tooltip to layer {layer_name!r}: {exc}",
+                            UserWarning,
+                            stacklevel=2,
+                        )
 
                 popup_cols = _resolve_property_columns(fc, layer.popup)
                 if (
@@ -383,8 +387,12 @@ class MapSpec:
                 ):
                     try:
                         widget.add_popup(layer_name, properties=popup_cols)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        warnings.warn(
+                            f"Failed to attach popup to layer {layer_name!r}: {exc}",
+                            UserWarning,
+                            stacklevel=2,
+                        )
 
         if all_bounds and self.center is None and hasattr(widget, "fit_bounds"):
             merged = [

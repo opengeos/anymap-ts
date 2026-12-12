@@ -338,3 +338,33 @@ def test_verify_assets_rejects_traversal_and_unexpected_files(tmp_path):
     assert ok_trav is False
     assert "../escape.txt" in rep_trav["invalid_paths"]
     assert "/etc/passwd" in rep_trav["invalid_paths"]
+
+
+def test_cli_serve_passes_allow_custom_dir(tmp_path, monkeypatch):
+    asset_dir = tmp_path / "offline-serve"
+    download_assets(asset_dir, packs=["static"])
+    captured: dict = {}
+
+    def fake_start(target_dir, host="127.0.0.1", port=8765, allow_custom_dir=False):
+        captured["target_dir"] = target_dir
+        captured["allow_custom_dir"] = allow_custom_dir
+        return f"http://{host}:{port}"
+
+    def fake_stop():
+        captured["stopped"] = True
+
+    def raise_interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    import time
+
+    import anymap_ts.static_server as ss
+
+    monkeypatch.setattr(ss, "start_static_server", fake_start)
+    monkeypatch.setattr(ss, "stop_static_server", fake_stop)
+    monkeypatch.setattr(time, "sleep", raise_interrupt)
+
+    rc = cli_main(["serve", str(asset_dir), "--port", "8765"])
+    assert rc == 0
+    assert captured["allow_custom_dir"] is True
+    assert captured["stopped"] is True
