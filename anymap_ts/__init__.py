@@ -2,6 +2,7 @@
 
 from anymap_ts._version import __version__
 from anymap_ts.base import MapWidget
+from anymap_ts.brushing import BrushLink, link_brushing
 from anymap_ts.cdn import (
     DEFAULT_CDN_BASE_URL,
     get_cdn_base_url,
@@ -26,6 +27,11 @@ from anymap_ts.protocols import (
     get_backend_capabilities,
     recommend_backend,
 )
+from anymap_ts.solar import (
+    estimate_cut_fill_volume,
+    measure_3d_distance,
+    solar_position,
+)
 
 # Default Map class is MapLibreMap
 Map = MapLibreMap
@@ -39,7 +45,12 @@ __all__ = [
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "BrushLink",
+    "link_brushing",
     "link_maps",
+    "solar_position",
+    "measure_3d_distance",
+    "estimate_cut_fill_volume",
     "set_cdn",
     "is_cdn_enabled",
     "get_cdn_base_url",
