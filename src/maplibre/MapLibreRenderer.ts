@@ -25,6 +25,8 @@ import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
 import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { StreamLayerInstance } from '../core/streamLayer';
+import type { AttributeTableRow } from '../core/workbenchControl';
 import { createGaussianSplatLayer } from './gaussianSplatLayer';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
 import { escapeHtml } from '../utils/html';
@@ -108,6 +110,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   private resizeObserver: ResizeObserver | null = null;
   private layerControlOrderSyncTimer: number | null = null;
   private deckAdaptersRegisteredWithLayerControl = false;
+  private streamLayers: globalThis.Map<string, StreamLayerInstance> = new globalThis.Map();
 
   // Deck.gl overlay for COG layers
   protected deckOverlay: MapLibreOverlay | null = null;
@@ -464,6 +467,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     this.registerMethod('querySql', this.handleQuerySql.bind(this));
     this.registerMethod('addGaussianSplat', this.handleAddGaussianSplat.bind(this));
     this.registerMethod('removeGaussianSplat', this.handleRemoveLayer.bind(this));
+    this.registerMethod('addStreamLayer', this.handleAddStreamLayer.bind(this));
+    this.registerMethod('pushStreamFeatures', this.handlePushStreamFeatures.bind(this));
+    this.registerMethod('clearStreamLayer', this.handleClearStreamLayer.bind(this));
+    this.registerMethod('removeStreamLayer', this.handleRemoveStreamLayer.bind(this));
 
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
@@ -7233,10 +7240,159 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     );
   }
 
+  protected override onWorkbenchZoomTo(row: AttributeTableRow): void {
+    if (!this.map) return;
+    if (row._bounds && (row._bounds[0] !== row._bounds[2] || row._bounds[1] !== row._bounds[3])) {
+      this.map.fitBounds(
+        [
+          [row._bounds[0], row._bounds[1]],
+          [row._bounds[2], row._bounds[3]],
+        ],
+        { padding: 60, maxZoom: 14, duration: 600 },
+      );
+    } else if (row._center) {
+      this.map.flyTo({ center: row._center, zoom: Math.max(this.map.getZoom(), 11), duration: 600 });
+    }
+  }
+
+  protected override executeWorkbenchSql(sql: string): Promise<FeatureCollection> {
+    return executeDuckDBSpatialSql(sql);
+  }
+
+  protected override onWorkbenchResultLayer(layerId: string, fc: FeatureCollection): void {
+    if (!this.map) return;
+    this.handleAddGeoJSON([], {
+      name: layerId,
+      data: fc,
+      fitBounds: fc.features.length > 0,
+    });
+  }
+
+  protected override onZarrScrubberChange(
+    layerId: string,
+    selector: Record<string, string | number>,
+  ): void {
+    this.handleUpdateZarrLayer([], { id: layerId, selector });
+  }
+
+  protected override getWorkbenchViewportBbox(): [number, number, number, number] | null {
+    if (!this.map) return super.getWorkbenchViewportBbox();
+    const b = this.map.getBounds();
+    if (!b) return null;
+    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  }
+
+  private handleAddStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `stream-${++this.fallbackIdCounter}`;
+    this.handleRemoveStreamLayer([], { id });
+
+    const trailId = `${id}-trails`;
+    const color = (kwargs.color as string) || '#22d3ee';
+    const radius = typeof kwargs.radius === 'number' ? kwargs.radius : 6;
+    const trailLength = typeof kwargs.trailLength === 'number' ? kwargs.trailLength : 0;
+
+    const emptyFc: FeatureCollection = { type: 'FeatureCollection', features: [] };
+    if (!this.map.getSource(id)) {
+      this.map.addSource(id, { type: 'geojson', data: emptyFc });
+    }
+    if (!this.map.getLayer(id)) {
+      this.map.addLayer({
+        id,
+        type: 'circle',
+        source: id,
+        paint: {
+          'circle-color': color,
+          'circle-radius': radius,
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9,
+        },
+      });
+    }
+    if (trailLength > 1) {
+      if (!this.map.getSource(trailId)) {
+        this.map.addSource(trailId, { type: 'geojson', data: emptyFc });
+      }
+      if (!this.map.getLayer(trailId)) {
+        this.map.addLayer(
+          {
+            id: trailId,
+            type: 'line',
+            source: trailId,
+            paint: {
+              'line-color': (kwargs.trailColor as string) || color,
+              'line-width': typeof kwargs.trailWidth === 'number' ? kwargs.trailWidth : 2.5,
+              'line-opacity': 0.65,
+            },
+          },
+          id,
+        );
+      }
+    }
+
+    const instance = new StreamLayerInstance({
+      id,
+      url: kwargs.url as string | undefined,
+      protocol: kwargs.protocol as 'push' | 'websocket' | 'sse' | undefined,
+      maxFeatures: typeof kwargs.maxFeatures === 'number' ? kwargs.maxFeatures : 1000,
+      trailLength,
+      idField: kwargs.idField as string | undefined,
+      onUpdate: (fc, trails) => {
+        if (!this.map) return;
+        const src = this.map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+        src?.setData(fc);
+        if (trailLength > 1) {
+          const tSrc = this.map.getSource(trailId) as maplibregl.GeoJSONSource | undefined;
+          tSrc?.setData(trails);
+        }
+      },
+    });
+    this.streamLayers.set(id, instance);
+
+    if (kwargs.initialFeatures) {
+      instance.push(kwargs.initialFeatures);
+    }
+  }
+
+  private handlePushStreamFeatures(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = kwargs.id as string;
+    const inst = this.streamLayers.get(id);
+    if (!inst) return;
+    inst.push(kwargs.features);
+  }
+
+  private handleClearStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = kwargs.id as string;
+    this.streamLayers.get(id)?.clear();
+  }
+
+  private handleRemoveStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = (kwargs.id as string) || (_args[0] as string);
+    if (!id) return;
+    const inst = this.streamLayers.get(id);
+    if (inst) {
+      inst.dispose();
+      this.streamLayers.delete(id);
+    }
+    const trailId = `${id}-trails`;
+    if (this.map) {
+      if (this.map.getLayer(trailId)) this.map.removeLayer(trailId);
+      if (this.map.getSource(trailId)) this.map.removeSource(trailId);
+      if (this.map.getLayer(id)) this.map.removeLayer(id);
+      if (this.map.getSource(id)) this.map.removeSource(id);
+    }
+  }
+
   destroy(): void {
     this.isDestroyed = true;
     this.pendingAsyncOps.clear();
     this.styleChangeToken++;
+
+    for (const stream of this.streamLayers.values()) {
+      stream.dispose();
+    }
+    this.streamLayers.clear();
 
     // Clean up plugins
     this.pluginInstances.forEach((_instance, name) => {

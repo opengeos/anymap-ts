@@ -26,6 +26,14 @@ from anymap_ts.protocols import (
     get_backend_capabilities,
     recommend_backend,
 )
+from anymap_ts.raster_math import (
+    BAND_MATH_PRESETS,
+    compute_band_math,
+    compute_hillshade,
+    compute_slope,
+)
+from anymap_ts.stac import search_stac_catalog
+from anymap_ts.streaming import StreamLayerHandle
 
 # Default Map class is MapLibreMap
 Map = MapLibreMap
@@ -46,6 +54,12 @@ __all__ = [
     "get_cdn_config",
     "get_backend_capabilities",
     "recommend_backend",
+    "BAND_MATH_PRESETS",
+    "StreamLayerHandle",
+    "compute_band_math",
+    "compute_hillshade",
+    "compute_slope",
+    "search_stac_catalog",
     "Map",
     "MapLibreMap",
     "MapboxMap",
