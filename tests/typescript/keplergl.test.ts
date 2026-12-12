@@ -72,9 +72,14 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
     }
     expect(processRowObject).toHaveBeenCalledTimes(2);
 
+    win.dispatchEvent(new Event('pointerdown'));
+    config.visState.layers[0].config.label = 'Pending';
+    Object.assign(config.mapState, camera);
+    notify();
     // Moving an output can reload its iframe without any trait changes.
     frame.dispatchEvent(new Event('load'));
     expect(processRowObject).toHaveBeenCalledTimes(3);
+    expect(model.get('config')).toMatchObject({ visState: config.visState });
     expect(runtime.KeplerGl.addDataToMap).toHaveBeenLastCalledWith(
       expect.objectContaining({
         config: { version: 'v1', config: { mapState: camera, visState: config.visState } },
@@ -146,6 +151,45 @@ it('orders live filters after an earlier replayed config and updates the camera'
     });
     expect(el.textContent).toContain('Filters: score.');
     expect(el.textContent).toContain('Longitude 12.0000, latitude 40.0000, zoom 9');
+  } finally {
+    cleanup();
+  }
+});
+
+it('ignores incomplete raw dataset commands and accepts the next valid call', () => {
+  const model = createMockModel({
+    _js_calls: [
+      { id: 1, method: 'addData', kwargs: { data: [] } },
+      { id: 2, method: 'addData', kwargs: { dataId: 'missing' } },
+      { id: 3, method: 'addData', kwargs: { dataId: 'valid', data: [] } },
+    ],
+  });
+  const el = document.createElement('div');
+  const cleanup = kepler.render({ model: model as any, el });
+  try {
+    expect(el.textContent).toContain('valid');
+    expect(el.textContent).not.toMatch(/undefined|missing/);
+  } finally {
+    cleanup();
+  }
+});
+
+it('keeps newer config traits when the initial replay releases buffered calls', () => {
+  const model = createMockModel();
+  model.set('_js_calls', undefined);
+  const el = document.createElement('div');
+  const cleanup = kepler.render({ model: model as any, el });
+  try {
+    const call = { id: 1, method: 'setConfig', kwargs: { config: { visState: {} } } };
+    model.trigger('msg:custom', { type: 'js_call', call });
+    model.set('config', { visState: { layers: [{ type: 'point' }] } });
+    model.trigger('change:config');
+    model.trigger('msg:custom', {
+      type: 'js_calls_replay',
+      calls: [call, { id: 2, method: 'addFilter', kwargs: { filter: { name: ['score'] } } }],
+    });
+    expect(el.textContent).toContain('Layers: point.');
+    expect(el.textContent).toContain('Filters: score.');
   } finally {
     cleanup();
   }

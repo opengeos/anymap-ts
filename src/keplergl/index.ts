@@ -102,7 +102,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   let configPending = true;
   let dirty = true;
   let update: (() => void) | undefined;
-  let dispose: (() => void) | undefined;
+  let dispose: ((flush?: boolean) => void) | undefined;
   let pending = 0;
   let syncing = false;
 
@@ -135,6 +135,12 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     initialCalls == null && typeof model.send === 'function' ? [] : undefined;
   const applied = new Set<number>();
   let lastId = 0;
+  function supersedeBuffered(method: string) {
+    // The same call can also arrive in the replay response.
+    for (const call of buffered ?? []) {
+      if (call.method === method) applied.add(call.id);
+    }
+  }
   function applyCalls(calls: Call[]) {
     for (const { id, method, args = [], kwargs = {} } of calls) {
       if (applied.has(id)) continue;
@@ -143,9 +149,11 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       const vis = config.visState ?? {};
       switch (method) {
         case 'addData':
+          if (!kwargs.dataId || kwargs.data == null) continue;
           datasets = { ...datasets, [kwargs.dataId]: { data: kwargs.data } };
           break;
         case 'removeData':
+          if (!kwargs.dataId) continue;
           datasets = { ...datasets };
           delete datasets[kwargs.dataId];
           break;
@@ -190,7 +198,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   function mount() {
     // Moving a notebook output can recreate the iframe document. Retire
     // the old subscription and populate the fresh store from this view.
-    dispose?.();
+    dispose?.(true);
     dispose = undefined;
     update = undefined;
     dirty = true;
@@ -314,6 +322,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       const mapState = cameraPending
         ? { ...config.mapState, ...camera }
         : { ...camera, ...config.mapState };
+      // Preserve the effective view across later data updates and reloads.
+      config = { ...config, mapState };
       cameraPending = false;
       if (!dirty) {
         store.dispatch(k.updateMap(camera));
@@ -348,8 +358,9 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       dirty = false;
       configPending = false;
     };
-    dispose = () => {
+    dispose = (flush = false) => {
       clearTimeout(timer);
+      if (flush) publish();
       unsubscribe();
       for (const event of inputs) win.removeEventListener(event, startEditing, true);
       win.removeEventListener('resize', draw);
@@ -372,6 +383,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
     'change:config': () => {
       if (syncing) return;
+      supersedeBuffered('setConfig');
       const next = getConfig();
       const cameraOnly = nonCameraConfig(next) === nonCameraConfig(config);
       config = next;
@@ -396,12 +408,14 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
     'change:center': () => {
       if (syncing) return;
+      supersedeBuffered('flyTo');
       center = model.get('center');
       cameraPending = true;
       schedule();
     },
     'change:zoom': () => {
       if (syncing) return;
+      supersedeBuffered('flyTo');
       zoom = model.get('zoom');
       cameraPending = true;
       schedule();

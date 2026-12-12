@@ -286,7 +286,7 @@ def test_new_camera_supersedes_queued_fly_to():
     assert '"flyTo"' not in m.to_html().split('id="anymap-bundle"')[0]
     m.call_js_method("flyTo", lng=12, lat=40, zoom=8)
     m.set_config({"mapState": {"zoom": 4}})
-    assert [call["method"] for call in m._js_calls] == ["addFilter"]
+    assert m._js_calls[0]["kwargs"] == {"lng": 12, "lat": 40, "zoom": 4}
 
 
 def test_config_replacement_discards_only_older_config_commands():
@@ -296,7 +296,7 @@ def test_config_replacement_discards_only_older_config_commands():
     m.set_config({"mapState": {"zoom": 7}})
     assert m.zoom == 7
     m.call_js_method("setConfig", config={"mapState": {"zoom": 9}})
-    assert [c["method"] for c in m._js_calls] == ["addFilter", "setConfig"]
+    assert [c["method"] for c in m._js_calls] == ["setConfig"]
     assert m._js_calls[-1]["kwargs"]["config"]["mapState"]["zoom"] == 9
 
 
@@ -316,7 +316,7 @@ def test_equal_config_supersedes_old_camera():
     m.call_js_method("addFilter", filter={"name": ["score"]})
     m.call_js_method("flyTo", lng=2, lat=3, zoom=8)
     m.set_config(m.config)
-    assert [c["method"] for c in m._js_calls] == ["addFilter"]
+    assert not m._js_calls
     assert (m.center, m.zoom) == ([12, 40], 5)
 
 
@@ -339,3 +339,30 @@ def test_empty_replay_acknowledgement():
     m.send = messages.append
     m._on_custom_msg(m, {"type": "request_replay", "reply_if_empty": True})
     assert messages == [{"type": "js_calls_replay", "calls": []}]
+
+
+def test_nullable_dataframe_values():
+    pd = pytest.importorskip("pandas")
+    m = KeplerGLMap()
+    frame = pd.DataFrame(
+        {
+            "count": pd.array([1, pd.NA], dtype="Int64"),
+            "score": pd.array([2.5, pd.NA], dtype="Float64"),
+            "name": pd.array(["A", pd.NA], dtype="string"),
+        }
+    )
+    m.add_data(frame, name="sites")
+    data = m.datasets["sites"]["data"]
+    assert [field["type"] for field in data["fields"]] == ["integer", "real", "string"]
+    assert data["rows"] == [[1, 2.5, "A"], [None, None, None]]
+
+
+def test_equal_partial_reset_preserves_only_unspecified_camera_fields():
+    m = KeplerGLMap(config={"mapState": {"zoom": 5}})
+    m.call_js_method("flyTo", lng=2, lat=3, zoom=8)
+    m.call_js_method("addLayer", layer={"id": "old"})
+    m.call_js_method("addFilter", filter={"name": ["old"]})
+    m.set_config(m.config)
+    m.call_js_method("addFilter", filter={"name": ["new"]})
+    assert [c["method"] for c in m._js_calls] == ["flyTo", "addFilter"]
+    assert m._js_calls[0]["kwargs"] == {"lng": 2, "lat": 3, "zoom": 5}

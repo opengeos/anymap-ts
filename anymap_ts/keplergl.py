@@ -9,6 +9,7 @@ from __future__ import annotations
 import html as html_lib
 import json
 import math
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -125,17 +126,30 @@ class KeplerGLMap(MapWidget):
         state = self.config.get("config", self.config).get("mapState", {})
         if {"longitude", "latitude", "zoom"}.issubset(state):
             self._discard_commands("flyTo")
+        elif state:
+            # A partial reset overrides only the supplied camera fields.
+            for call in self._js_calls:
+                if call["method"] == "flyTo":
+                    kwargs = dict(call["kwargs"])
+                    for key, arg in (
+                        ("longitude", "lng"),
+                        ("latitude", "lat"),
+                        ("zoom", "zoom"),
+                    ):
+                        if key in state:
+                            kwargs[arg] = state[key]
+                    call["kwargs"] = kwargs
 
     def _sync_camera(self, change: dict) -> None:
         """Keep existing saved views consistent with direct trait assignments."""
         # A newer camera assignment supersedes explicit flyTo commands that
         # otherwise would run after the snapshot on display or export.
+        if self._syncing_camera:
+            return
         if change["name"] in ("center", "zoom"):
             self._discard_commands("flyTo")
         elif change["name"] == "config":
             self._discard_config_commands()
-        if self._syncing_camera:
-            return
         self._syncing_camera = True
         try:
             if change["name"] == "config":
@@ -193,6 +207,9 @@ class KeplerGLMap(MapWidget):
             return val
         if isinstance(val, float):
             return val if math.isfinite(val) else None
+        # pandas is optional. Its NA singleton has no truth value.
+        if val is getattr(sys.modules.get("pandas"), "NA", None):
+            return None
         if hasattr(val, "isoformat"):
             if getattr(val, "__class__", None).__name__ == "NaTType":
                 return None
@@ -247,7 +264,7 @@ class KeplerGLMap(MapWidget):
                 # Regular DataFrame
                 fields = []
                 for col in data.columns:
-                    dtype = str(data[col].dtype)
+                    dtype = str(data[col].dtype).lower()
                     if "int" in dtype:
                         field_type = "integer"
                     elif "float" in dtype:
@@ -353,6 +370,9 @@ class KeplerGLMap(MapWidget):
         Args:
             config: Configuration dict.
         """
+        # An explicit replacement clears even JS-only layer/filter edits.
+        self._discard_commands("addLayer")
+        self._discard_commands("addFilter")
         if self.config == config:
             self._discard_config_commands()
             self._call_js_method_ephemeral("setConfig", config=config)
