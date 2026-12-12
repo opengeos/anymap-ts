@@ -43,12 +43,18 @@ echarts.use([
 export type EChartsThemeName = 'dark' | 'light';
 export type EChartsRendererMode = 'canvas' | 'svg';
 
+let echartsInstanceCounter = 0;
+
 interface LayerRecord {
   id: string;
   kind: 'choropleth' | 'flow_lines' | 'effect_scatter' | 'scatter' | 'heatmap' | 'geojson';
   visible: boolean;
+  mapName?: string;
   series: Record<string, unknown>;
   visualMap?: Record<string, unknown>;
+  companionIds?: string[];
+  hiddenFromControl?: boolean;
+  customBorderColor?: string;
 }
 
 interface MarkerItem {
@@ -99,6 +105,28 @@ export const ECHARTS_COLOR_SCALES: Record<string, string[]> = {
   teal: ['#0f172a', '#155e75', '#0891b2', '#22d3ee', '#cffafe'],
 };
 
+const FALLBACK_WORLD_BOUNDS_GEOJSON: GeoJsonCollectionLike = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: { name: 'World' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-180, -60],
+            [180, -60],
+            [180, 80],
+            [-180, 80],
+            [-180, -60],
+          ],
+        ],
+      },
+    },
+  ],
+};
+
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -134,6 +162,13 @@ function resolveColorScale(cmap: unknown, colors: unknown): string[] {
   return ECHARTS_COLOR_SCALES.viridis;
 }
 
+function toStrictFiniteNumber(value: unknown): number {
+  if (value === null || value === undefined || typeof value === 'boolean') return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 function normalizeGeoJsonForECharts(
   fc: GeoJsonCollectionLike,
   nameColumn = 'name'
@@ -163,21 +198,24 @@ function normalizeGeoJsonForECharts(
 
 function parseCoordsPair(item: Record<string, unknown>): [number, number] | null {
   if (Array.isArray(item.value) && item.value.length >= 2) {
-    const lng = Number(item.value[0]);
-    const lat = Number(item.value[1]);
+    const lng = toStrictFiniteNumber(item.value[0]);
+    const lat = toStrictFiniteNumber(item.value[1]);
     if (Number.isFinite(lng) && Number.isFinite(lat)) return [lng, lat];
+    return null;
   }
-  const lng = Number(item.lng ?? item.lon ?? item.longitude);
-  const lat = Number(item.lat ?? item.latitude);
+  const lng = toStrictFiniteNumber(item.lng ?? item.lon ?? item.longitude);
+  const lat = toStrictFiniteNumber(item.lat ?? item.latitude);
   if (Number.isFinite(lng) && Number.isFinite(lat)) return [lng, lat];
   return null;
 }
 
 export class EChartsRenderer extends BaseMapRenderer<ECharts> {
+  private readonly instancePrefix: string;
   private rootEl: HTMLDivElement | null = null;
   private canvasEl: HTMLDivElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
-  private registeredMaps = new Set<string>();
+  private registeredMaps = new Map<string, string>();
+  private mapAspectScales = new Map<string, number>();
   private layers = new Map<string, LayerRecord>();
   private layerOrder: string[] = [];
   private markers = new Map<string, MarkerItem>();
@@ -196,15 +234,34 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private areaColor = '';
   private borderColor = '';
   private emphasisColor = '';
-  private toolboxConfig: Record<string, unknown> | null = null;
+  private toolboxConfig: { saveAsImage: boolean; restore: boolean } | null = null;
   private customOption: Record<string, unknown> | null = null;
+  private rawReplaceMode = false;
   private currentCenter: [number, number] | null = null;
   private currentZoom = 1.15;
-  private geoAspectScale = 0.75;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     super(model, el);
+    echartsInstanceCounter += 1;
+    this.instancePrefix = `anymap_ec_${echartsInstanceCounter}_`;
     this.registerMethodHandlers();
+  }
+
+  private toRegistryName(name: string): string {
+    return `${this.instancePrefix}${name}`;
+  }
+
+  private ensureFallbackGeoMap(): void {
+    if (this.activeMapName && this.registeredMaps.has(this.activeMapName)) return;
+    const fallbackName = '__default_bounds';
+    const regName = this.toRegistryName(fallbackName);
+    echarts.registerMap(
+      regName,
+      FALLBACK_WORLD_BOUNDS_GEOJSON as unknown as Parameters<typeof echarts.registerMap>[1]
+    );
+    this.registeredMaps.set(fallbackName, regName);
+    this.mapAspectScales.set(fallbackName, 0.75);
+    this.activeMapName = fallbackName;
   }
 
   private registerMethodHandlers(): void {
@@ -233,16 +290,17 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.registerMethod('addLegend', (_args, kwargs) => this.handleAddLegend(kwargs));
     this.registerMethod('setOption', (_args, kwargs) => this.handleSetOption(kwargs));
     this.registerMethod('flyTo', (_args, kwargs) => this.handleFlyTo(kwargs));
+    this.registerMethod('fitBounds', (args, kwargs) => this.handleFitBounds(args, kwargs));
     this.registerMethod('setCenter', (args) => {
-      const lng = Number(args[0]);
-      const lat = Number(args[1]);
+      const lng = toStrictFiniteNumber(args[0]);
+      const lat = toStrictFiniteNumber(args[1]);
       if (Number.isFinite(lng) && Number.isFinite(lat)) {
         this.currentCenter = [lng, lat];
         this.renderOption();
       }
     });
     this.registerMethod('setZoom', (args) => {
-      const z = Number(args[0]);
+      const z = toStrictFiniteNumber(args[0]);
       if (Number.isFinite(z) && z > 0) {
         this.currentZoom = z;
         this.renderOption();
@@ -263,16 +321,16 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     }
     this.titleText = String(this.model.get('title_text') || '');
     this.subtitleText = String(this.model.get('subtitle_text') || '');
-    this.activeMapName = String(this.model.get('map_name') || '');
+    this.activeMapName = String(this.model.get('map_name') || '').trim();
     const centerVal = this.model.get('center');
     if (Array.isArray(centerVal) && centerVal.length >= 2) {
-      const lng = Number(centerVal[0]);
-      const lat = Number(centerVal[1]);
+      const lng = toStrictFiniteNumber(centerVal[0]);
+      const lat = toStrictFiniteNumber(centerVal[1]);
       if (Number.isFinite(lng) && Number.isFinite(lat) && (lng !== 0 || lat !== 0)) {
         this.currentCenter = [lng, lat];
       }
     }
-    const zoomVal = Number(this.model.get('zoom'));
+    const zoomVal = toStrictFiniteNumber(this.model.get('zoom'));
     if (Number.isFinite(zoomVal) && zoomVal > 0) {
       this.currentZoom = zoomVal;
     }
@@ -307,8 +365,8 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       const val = params.value;
       let lngLat: [number, number] | null = null;
       if (Array.isArray(val) && val.length >= 2) {
-        const lng = Number(val[0]);
-        const lat = Number(val[1]);
+        const lng = toStrictFiniteNumber(val[0]);
+        const lat = toStrictFiniteNumber(val[1]);
         if (Number.isFinite(lng) && Number.isFinite(lat)) {
           lngLat = [lng, lat];
         }
@@ -321,7 +379,33 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         value: val ?? null,
       });
     });
+    chart.on('georoam', () => {
+      this.syncCameraFromChart();
+    });
     return chart;
+  }
+
+  private syncCameraFromChart(): void {
+    if (!this.map || typeof this.map.getOption !== 'function') return;
+    try {
+      const opt = this.map.getOption() as Record<string, unknown> | undefined;
+      const geos = Array.isArray(opt?.geo) ? (opt.geo as Array<Record<string, unknown>>) : [];
+      const firstGeo = geos[0];
+      if (!firstGeo) return;
+      if (Array.isArray(firstGeo.center) && firstGeo.center.length >= 2) {
+        const lng = toStrictFiniteNumber(firstGeo.center[0]);
+        const lat = toStrictFiniteNumber(firstGeo.center[1]);
+        if (Number.isFinite(lng) && Number.isFinite(lat)) {
+          this.currentCenter = [lng, lat];
+        }
+      }
+      const z = toStrictFiniteNumber(firstGeo.zoom);
+      if (Number.isFinite(z) && z > 0) {
+        this.currentZoom = z;
+      }
+    } catch {
+      // ignore if chart has no geo component yet
+    }
   }
 
   private setupResizeObserver(): void {
@@ -335,8 +419,8 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   protected onCenterChange(): void {
     const center = this.model.get('center');
     if (Array.isArray(center) && center.length >= 2) {
-      const lng = Number(center[0]);
-      const lat = Number(center[1]);
+      const lng = toStrictFiniteNumber(center[0]);
+      const lat = toStrictFiniteNumber(center[1]);
       if (Number.isFinite(lng) && Number.isFinite(lat)) {
         this.currentCenter = [lng, lat];
         this.renderOption();
@@ -345,7 +429,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   }
 
   protected onZoomChange(): void {
-    const z = Number(this.model.get('zoom'));
+    const z = toStrictFiniteNumber(this.model.get('zoom'));
     if (Number.isFinite(z) && z > 0) {
       this.currentZoom = z;
       this.renderOption();
@@ -369,6 +453,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private handleRegisterMap(kwargs: Record<string, unknown>): void {
     const name = String(kwargs.name || '').trim();
     if (!name) return;
+    const regName = this.toRegistryName(name);
     const svg = typeof kwargs.svg === 'string' ? kwargs.svg : null;
     const geoJson = kwargs.geoJson as GeoJsonCollectionLike | undefined;
     const specialAreas = kwargs.specialAreas as
@@ -376,31 +461,34 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       | undefined;
 
     if (svg) {
-      echarts.registerMap(name, { svg });
-      this.registeredMaps.add(name);
+      echarts.registerMap(regName, { svg });
+      this.registeredMaps.set(name, regName);
+      this.mapAspectScales.set(name, 1.0);
     } else if (geoJson && typeof geoJson === 'object') {
       const nameCol = String(kwargs.nameColumn || 'name');
       const normalized = normalizeGeoJsonForECharts(geoJson, nameCol);
       echarts.registerMap(
-        name,
+        regName,
         normalized as unknown as Parameters<typeof echarts.registerMap>[1],
         specialAreas
       );
-      this.registeredMaps.add(name);
+      this.registeredMaps.set(name, regName);
     }
 
+    if (typeof kwargs.aspectScale === 'number' && Number.isFinite(kwargs.aspectScale)) {
+      this.mapAspectScales.set(name, kwargs.aspectScale);
+    }
     if (!this.activeMapName || kwargs.setActive !== false) {
       this.activeMapName = name;
     }
-    if (typeof kwargs.aspectScale === 'number' && Number.isFinite(kwargs.aspectScale)) {
-      this.geoAspectScale = kwargs.aspectScale;
-    }
+    this.rawReplaceMode = false;
     this.renderOption();
   }
 
   private handleAddChoropleth(kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || `choropleth-${this.layers.size + 1}`);
-    const mapName = String(kwargs.mapName || this.activeMapName || `${id}_map`);
+    const mapName = String(kwargs.mapName || this.activeMapName || `${id}_map`).trim();
+    const regName = this.toRegistryName(mapName);
     const nameColumn = String(kwargs.nameColumn || 'name');
     const valueColumn = String(kwargs.valueColumn || 'value');
     const geoJson = kwargs.geoJson as GeoJsonCollectionLike | undefined;
@@ -409,17 +497,16 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     if (geoJson && typeof geoJson === 'object' && Array.isArray(geoJson.features)) {
       const normalized = normalizeGeoJsonForECharts(geoJson, nameColumn);
       echarts.registerMap(
-        mapName,
+        regName,
         normalized as unknown as Parameters<typeof echarts.registerMap>[1]
       );
-      this.registeredMaps.add(mapName);
+      this.registeredMaps.set(mapName, regName);
       this.activeMapName = mapName;
 
       for (const feat of normalized.features || []) {
         const props = feat.properties || {};
         const regionName = String(props.name ?? '');
-        const rawVal = props[valueColumn];
-        const num = Number(rawVal);
+        const num = toStrictFiniteNumber(props[valueColumn]);
         if (regionName && Number.isFinite(num)) {
           items.push({ name: regionName, value: num });
         }
@@ -431,7 +518,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       for (const row of kwargs.data as Array<Record<string, unknown>>) {
         if (!row || typeof row !== 'object') continue;
         const regionName = String(row.name ?? '');
-        const num = Number(row.value);
+        const num = toStrictFiniteNumber(row.value);
         if (regionName && Number.isFinite(num)) {
           items.push({ name: regionName, value: num });
         }
@@ -442,9 +529,16 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.activeMapName = mapName;
     }
 
-    const nums = items.map((d) => d.value);
-    const computedMin = nums.length ? Math.min(...nums) : 0;
-    const computedMax = nums.length ? Math.max(...nums) : 100;
+    let computedMin = Infinity;
+    let computedMax = -Infinity;
+    for (const d of items) {
+      if (d.value < computedMin) computedMin = d.value;
+      if (d.value > computedMax) computedMax = d.value;
+    }
+    if (!Number.isFinite(computedMin)) {
+      computedMin = 0;
+      computedMax = 100;
+    }
     const minVal =
       typeof kwargs.minVal === 'number' && Number.isFinite(kwargs.minVal)
         ? kwargs.minVal
@@ -457,28 +551,24 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
           : computedMax;
 
     const scale = resolveColorScale(kwargs.cmap, kwargs.colors);
-    const borderCol = sanitizeCssColor(
-      kwargs.borderColor,
-      this.theme === 'dark' ? '#334155' : '#cbd5e1'
-    );
+    const customBorder =
+      typeof kwargs.borderColor === 'string' && kwargs.borderColor.trim()
+        ? sanitizeCssColor(kwargs.borderColor, '#475569')
+        : undefined;
     const emphasisCol = sanitizeCssColor(kwargs.emphasisColor, '#f59e0b');
     const showLabels = Boolean(kwargs.showLabels);
     const visible = kwargs.visible !== false;
 
-    const bindToGeo = this.activeMapName === mapName;
     const series: Record<string, unknown> = {
       id,
       name: id,
       type: 'map',
-      ...(bindToGeo ? { geoIndex: 0 } : { map: mapName, roam: this.roam }),
       selectedMode: false,
       label: {
         show: showLabels,
-        color: this.theme === 'dark' ? '#e2e8f0' : '#1e293b',
         fontSize: 10,
       },
       itemStyle: {
-        borderColor: borderCol,
         borderWidth: 0.7,
       },
       emphasis: {
@@ -502,79 +592,89 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         bottom: 20,
         text: title ? [title, ''] : ['High', 'Low'],
         inRange: { color: scale },
-        textStyle: {
-          color: this.theme === 'dark' ? '#e2e8f0' : '#0f172a',
-          fontSize: 11,
-        },
       };
     }
 
+    this.rawReplaceMode = false;
     this.upsertLayer({
       id,
       kind: 'choropleth',
       visible,
+      mapName,
       series,
       visualMap,
+      customBorderColor: customBorder,
     });
     this.renderOption();
   }
 
   private handleAddFlowLines(kwargs: Record<string, unknown>): void {
+    this.ensureFallbackGeoMap();
     const id = String(kwargs.name || `flows-${this.layers.size + 1}`);
     const rawData = Array.isArray(kwargs.data) ? (kwargs.data as Array<Record<string, unknown>>) : [];
     const color = sanitizeCssColor(kwargs.color, '#38bdf8');
     const effectColor = sanitizeCssColor(kwargs.effectColor, '#ffffff');
-    const width = Number.isFinite(Number(kwargs.width)) ? Number(kwargs.width) : 1.8;
-    const opacity = Number.isFinite(Number(kwargs.opacity)) ? Number(kwargs.opacity) : 0.72;
-    const curveness = Number.isFinite(Number(kwargs.curveness)) ? Number(kwargs.curveness) : 0.25;
+    const width = Number.isFinite(toStrictFiniteNumber(kwargs.width)) ? Number(kwargs.width) : 1.8;
+    const opacity = Number.isFinite(toStrictFiniteNumber(kwargs.opacity))
+      ? Number(kwargs.opacity)
+      : 0.72;
+    const curveness = Number.isFinite(toStrictFiniteNumber(kwargs.curveness))
+      ? Number(kwargs.curveness)
+      : 0.25;
     const showEffect = kwargs.effect !== false;
-    const period = Number.isFinite(Number(kwargs.effectPeriod)) ? Number(kwargs.effectPeriod) : 4.0;
-    const trailLength = Number.isFinite(Number(kwargs.trailLength))
+    const period = Number.isFinite(toStrictFiniteNumber(kwargs.effectPeriod))
+      ? Number(kwargs.effectPeriod)
+      : 4.0;
+    const trailLength = Number.isFinite(toStrictFiniteNumber(kwargs.trailLength))
       ? Number(kwargs.trailLength)
       : 0.25;
-    const symbolSize = Number.isFinite(Number(kwargs.effectSymbolSize))
+    const symbolSize = Number.isFinite(toStrictFiniteNumber(kwargs.effectSymbolSize))
       ? Number(kwargs.effectSymbolSize)
       : 6;
     const symbol = String(kwargs.effectSymbol || 'arrow');
 
+    let isPolyline = Boolean(kwargs.polyline);
     const lineItems: Array<Record<string, unknown>> = [];
     for (const row of rawData) {
       if (!row || typeof row !== 'object') continue;
-      let coords: [[number, number], [number, number]] | null = null;
+      let coords: Array<[number, number]> | null = null;
       if (Array.isArray(row.coords) && row.coords.length >= 2) {
-        const a = row.coords[0];
-        const b = row.coords[1];
-        if (Array.isArray(a) && Array.isArray(b)) {
-          coords = [
-            [Number(a[0]), Number(a[1])],
-            [Number(b[0]), Number(b[1])],
-          ];
+        const parsed: Array<[number, number]> = [];
+        for (const pt of row.coords) {
+          if (Array.isArray(pt) && pt.length >= 2) {
+            const x = toStrictFiniteNumber(pt[0]);
+            const y = toStrictFiniteNumber(pt[1]);
+            if (Number.isFinite(x) && Number.isFinite(y)) parsed.push([x, y]);
+          }
+        }
+        if (parsed.length >= 2) {
+          coords = parsed;
+          if (parsed.length > 2) isPolyline = true;
         }
       } else if (Array.isArray(row.from) && Array.isArray(row.to)) {
-        coords = [
-          [Number(row.from[0]), Number(row.from[1])],
-          [Number(row.to[0]), Number(row.to[1])],
-        ];
-      } else if (
-        row.startLng !== undefined &&
-        row.startLat !== undefined &&
-        row.endLng !== undefined &&
-        row.endLat !== undefined
-      ) {
-        coords = [
-          [Number(row.startLng), Number(row.startLat)],
-          [Number(row.endLng), Number(row.endLat)],
-        ];
+        const x1 = toStrictFiniteNumber(row.from[0]);
+        const y1 = toStrictFiniteNumber(row.from[1]);
+        const x2 = toStrictFiniteNumber(row.to[0]);
+        const y2 = toStrictFiniteNumber(row.to[1]);
+        if ([x1, y1, x2, y2].every(Number.isFinite)) {
+          coords = [
+            [x1, y1],
+            [x2, y2],
+          ];
+        }
+      } else {
+        const x1 = toStrictFiniteNumber(row.startLng);
+        const y1 = toStrictFiniteNumber(row.startLat);
+        const x2 = toStrictFiniteNumber(row.endLng);
+        const y2 = toStrictFiniteNumber(row.endLat);
+        if ([x1, y1, x2, y2].every(Number.isFinite)) {
+          coords = [
+            [x1, y1],
+            [x2, y2],
+          ];
+        }
       }
       if (!coords) continue;
-      if (
-        !Number.isFinite(coords[0][0]) ||
-        !Number.isFinite(coords[0][1]) ||
-        !Number.isFinite(coords[1][0]) ||
-        !Number.isFinite(coords[1][1])
-      ) {
-        continue;
-      }
       const item: Record<string, unknown> = {
         coords,
         fromName: String(row.fromName ?? row.from_name ?? ''),
@@ -596,6 +696,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       type: 'lines',
       coordinateSystem: 'geo',
       geoIndex: 0,
+      polyline: isPolyline,
       zlevel: 2,
       effect: showEffect
         ? {
@@ -611,27 +712,34 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         color,
         width,
         opacity,
-        curveness,
+        curveness: isPolyline ? 0 : curveness,
       },
       data: lineItems,
     };
 
+    this.rawReplaceMode = false;
     this.upsertLayer({
       id,
       kind: 'flow_lines',
       visible: kwargs.visible !== false,
       series,
+      hiddenFromControl: Boolean(kwargs.__hiddenFromControl),
     });
     this.renderOption();
   }
 
   private handleAddEffectScatter(kwargs: Record<string, unknown>): void {
+    this.ensureFallbackGeoMap();
     const id = String(kwargs.name || `hubs-${this.layers.size + 1}`);
     const rawData = Array.isArray(kwargs.data) ? (kwargs.data as Array<Record<string, unknown>>) : [];
     const color = sanitizeCssColor(kwargs.color, '#f472b6');
-    const symbolSize = Number.isFinite(Number(kwargs.symbolSize)) ? Number(kwargs.symbolSize) : 12;
-    const rippleScale = Number.isFinite(Number(kwargs.rippleScale)) ? Number(kwargs.rippleScale) : 4.0;
-    const ripplePeriod = Number.isFinite(Number(kwargs.ripplePeriod))
+    const symbolSize = Number.isFinite(toStrictFiniteNumber(kwargs.symbolSize))
+      ? Number(kwargs.symbolSize)
+      : 12;
+    const rippleScale = Number.isFinite(toStrictFiniteNumber(kwargs.rippleScale))
+      ? Number(kwargs.rippleScale)
+      : 4.0;
+    const ripplePeriod = Number.isFinite(toStrictFiniteNumber(kwargs.ripplePeriod))
       ? Number(kwargs.ripplePeriod)
       : 4.0;
     const brushType = kwargs.brushType === 'fill' ? 'fill' : 'stroke';
@@ -681,13 +789,13 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         show: showLabels,
         formatter: '{b}',
         position: labelPosition,
-        color: this.theme === 'dark' ? '#f8fafc' : '#0f172a',
         fontSize: 11,
         fontWeight: 500,
       },
       data: pts,
     };
 
+    this.rawReplaceMode = false;
     this.upsertLayer({
       id,
       kind: 'effect_scatter',
@@ -698,12 +806,17 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   }
 
   private handleAddScatter(kwargs: Record<string, unknown>): void {
+    this.ensureFallbackGeoMap();
     const id = String(kwargs.name || `scatter-${this.layers.size + 1}`);
     const rawData = Array.isArray(kwargs.data) ? (kwargs.data as Array<Record<string, unknown>>) : [];
     const color = sanitizeCssColor(kwargs.color, '#38bdf8');
     const symbol = String(kwargs.symbol || 'circle');
-    const symbolSize = Number.isFinite(Number(kwargs.symbolSize)) ? Number(kwargs.symbolSize) : 10;
-    const opacity = Number.isFinite(Number(kwargs.opacity)) ? Number(kwargs.opacity) : 0.88;
+    const symbolSize = Number.isFinite(toStrictFiniteNumber(kwargs.symbolSize))
+      ? Number(kwargs.symbolSize)
+      : 10;
+    const opacity = Number.isFinite(toStrictFiniteNumber(kwargs.opacity))
+      ? Number(kwargs.opacity)
+      : 0.88;
     const showLabels = Boolean(kwargs.showLabels);
 
     const pts = rawData
@@ -740,41 +853,51 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         show: showLabels,
         formatter: '{b}',
         position: 'top',
-        color: this.theme === 'dark' ? '#e2e8f0' : '#0f172a',
         fontSize: 11,
       },
       data: pts,
     };
 
+    this.rawReplaceMode = false;
     this.upsertLayer({
       id,
       kind: 'scatter',
       visible: kwargs.visible !== false,
       series,
+      hiddenFromControl: Boolean(kwargs.__hiddenFromControl),
     });
     this.renderOption();
   }
 
   private handleAddHeatmap(kwargs: Record<string, unknown>): void {
+    this.ensureFallbackGeoMap();
     const id = String(kwargs.name || `heatmap-${this.layers.size + 1}`);
     const rawData = Array.isArray(kwargs.data) ? (kwargs.data as Array<Record<string, unknown>>) : [];
-    const pointSize = Number.isFinite(Number(kwargs.radius)) ? Number(kwargs.radius) : 18;
-    const blurSize = Number.isFinite(Number(kwargs.blur)) ? Number(kwargs.blur) : 16;
-    const minOpacity = Number.isFinite(Number(kwargs.minOpacity)) ? Number(kwargs.minOpacity) : 0.2;
+    const pointSize = Number.isFinite(toStrictFiniteNumber(kwargs.radius))
+      ? Number(kwargs.radius)
+      : 18;
+    const blurSize = Number.isFinite(toStrictFiniteNumber(kwargs.blur)) ? Number(kwargs.blur) : 16;
+    const minOpacity = Number.isFinite(toStrictFiniteNumber(kwargs.minOpacity))
+      ? Number(kwargs.minOpacity)
+      : 0.2;
 
     const pts: Array<[number, number, number]> = [];
     for (const row of rawData) {
       if (!row || typeof row !== 'object') continue;
       const pair = parseCoordsPair(row);
       if (!pair) continue;
-      const weight = Number(
-        row.weight ?? (Array.isArray(row.value) && row.value.length >= 3 ? row.value[2] : row.value ?? 1)
-      );
+      const wRaw =
+        row.weight ??
+        (Array.isArray(row.value) && row.value.length >= 3 ? row.value[2] : row.value ?? 1);
+      const weight = toStrictFiniteNumber(wRaw);
       pts.push([pair[0], pair[1], Number.isFinite(weight) ? weight : 1]);
     }
 
     const scale = resolveColorScale(kwargs.cmap || 'plasma', kwargs.colors);
-    const maxWeight = pts.reduce((acc, p) => Math.max(acc, p[2]), 1);
+    let maxWeight = 1;
+    for (const p of pts) {
+      if (p[2] > maxWeight) maxWeight = p[2];
+    }
     const series: Record<string, unknown> = {
       id,
       name: id,
@@ -787,19 +910,18 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       data: pts,
     };
 
-    const visualMap =
-      kwargs.visualMap !== false
-        ? {
-            min: 0,
-            max: maxWeight,
-            calculable: true,
-            left: 16,
-            bottom: 20,
-            inRange: { color: scale },
-            textStyle: { color: this.theme === 'dark' ? '#e2e8f0' : '#0f172a', fontSize: 11 },
-          }
-        : undefined;
+    // Always emit a visualMap for heatmap (show: false when hidden) so ECharts 6 color mapping works
+    const visualMap: Record<string, unknown> = {
+      show: kwargs.visualMap !== false,
+      min: 0,
+      max: maxWeight,
+      calculable: true,
+      left: 16,
+      bottom: 20,
+      inRange: { color: scale },
+    };
 
+    this.rawReplaceMode = false;
     this.upsertLayer({
       id,
       kind: 'heatmap',
@@ -827,81 +949,115 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       if (gtype === 'Polygon' || gtype === 'MultiPolygon') {
         polygons.push(feat);
       } else if (gtype === 'Point' && Array.isArray(coords) && coords.length >= 2) {
-        points.push({ lng: Number(coords[0]), lat: Number(coords[1]), name: label });
+        const x = toStrictFiniteNumber(coords[0]);
+        const y = toStrictFiniteNumber(coords[1]);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          points.push({ lng: x, lat: y, name: label });
+        }
+      } else if (gtype === 'MultiPoint' && Array.isArray(coords)) {
+        for (const pt of coords) {
+          if (Array.isArray(pt) && pt.length >= 2) {
+            const x = toStrictFiniteNumber(pt[0]);
+            const y = toStrictFiniteNumber(pt[1]);
+            if (Number.isFinite(x) && Number.isFinite(y)) {
+              points.push({ lng: x, lat: y, name: label });
+            }
+          }
+        }
       } else if (gtype === 'LineString' && Array.isArray(coords) && coords.length >= 2) {
-        const first = coords[0];
-        const last = coords[coords.length - 1];
-        if (Array.isArray(first) && Array.isArray(last)) {
-          lines.push({
-            from: [Number(first[0]), Number(first[1])],
-            to: [Number(last[0]), Number(last[1])],
-            name: label,
-          });
+        lines.push({ coords, name: label });
+      } else if (gtype === 'MultiLineString' && Array.isArray(coords)) {
+        for (const line of coords) {
+          if (Array.isArray(line) && line.length >= 2) {
+            lines.push({ coords: line, name: label });
+          }
         }
       }
     }
 
+    const companionIds: string[] = [];
+    let primaryId = id;
+
     if (polygons.length > 0) {
-      const mapName = String(kwargs.mapName || `${id}_map`);
+      const mapName = String(kwargs.mapName || `${id}_map`).trim();
+      const regName = this.toRegistryName(mapName);
       const normalized = normalizeGeoJsonForECharts(
         { type: 'FeatureCollection', features: polygons },
         String(kwargs.nameColumn || 'name')
       );
       echarts.registerMap(
-        mapName,
+        regName,
         normalized as unknown as Parameters<typeof echarts.registerMap>[1]
       );
-      this.registeredMaps.add(mapName);
+      this.registeredMaps.set(mapName, regName);
       this.activeMapName = mapName;
 
-      const fillColor = sanitizeCssColor(
-        kwargs.fillColor,
-        this.theme === 'dark' ? '#1e293b' : '#e2e8f0'
-      );
-      const borderCol = sanitizeCssColor(
-        kwargs.borderColor,
-        this.theme === 'dark' ? '#475569' : '#64748b'
-      );
-      const emphasisCol = sanitizeCssColor(kwargs.emphasisColor, '#38bdf8');
-      this.areaColor = fillColor;
-      this.borderColor = borderCol;
-      this.emphasisColor = emphasisCol;
+      if (typeof kwargs.fillColor === 'string' && kwargs.fillColor) {
+        this.areaColor = sanitizeCssColor(kwargs.fillColor, '#1e293b');
+      }
+      if (typeof kwargs.borderColor === 'string' && kwargs.borderColor) {
+        this.borderColor = sanitizeCssColor(kwargs.borderColor, '#475569');
+      }
+      if (typeof kwargs.emphasisColor === 'string' && kwargs.emphasisColor) {
+        this.emphasisColor = sanitizeCssColor(kwargs.emphasisColor, '#38bdf8');
+      }
 
       const series: Record<string, unknown> = {
         id,
         name: id,
         type: 'map',
-        geoIndex: 0,
         data: [],
       };
+      this.rawReplaceMode = false;
       this.upsertLayer({
         id,
         kind: 'geojson',
         visible: kwargs.visible !== false,
+        mapName,
         series,
       });
     }
 
     if (points.length > 0) {
+      const ptId = polygons.length > 0 ? `${id}-points` : id;
+      if (polygons.length > 0) {
+        companionIds.push(ptId);
+      } else {
+        primaryId = ptId;
+      }
       this.handleAddScatter({
-        name: polygons.length > 0 ? `${id}-points` : id,
+        name: ptId,
         data: points,
         color: kwargs.fillColor || '#38bdf8',
         symbolSize: kwargs.symbolSize || 10,
         showLabels: Boolean(kwargs.showLabels),
         visible: kwargs.visible !== false,
+        __hiddenFromControl: polygons.length > 0,
       });
     }
 
     if (lines.length > 0) {
+      const lineId = polygons.length > 0 || points.length > 0 ? `${id}-lines` : id;
+      if (polygons.length > 0 || points.length > 0) {
+        companionIds.push(lineId);
+      }
       this.handleAddFlowLines({
-        name: polygons.length > 0 || points.length > 0 ? `${id}-lines` : id,
+        name: lineId,
         data: lines,
         color: kwargs.borderColor || kwargs.fillColor || '#38bdf8',
         effect: false,
         curveness: 0,
+        polyline: true,
         visible: kwargs.visible !== false,
+        __hiddenFromControl: polygons.length > 0 || points.length > 0,
       });
+    }
+
+    if (companionIds.length > 0) {
+      const primary = this.layers.get(primaryId);
+      if (primary) {
+        primary.companionIds = [...(primary.companionIds || []), ...companionIds];
+      }
     }
 
     this.renderOption();
@@ -910,12 +1066,14 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private handleAddSvgMap(kwargs: Record<string, unknown>): void {
     const svg = String(kwargs.svg || '');
     if (!svg) return;
-    const mapName = String(kwargs.mapName || 'custom_svg');
+    const mapName = String(kwargs.mapName || 'custom_svg').trim();
+    const regName = this.toRegistryName(mapName);
     const id = String(kwargs.name || mapName);
-    echarts.registerMap(mapName, { svg });
-    this.registeredMaps.add(mapName);
+    echarts.registerMap(regName, { svg });
+    this.registeredMaps.set(mapName, regName);
+    this.mapAspectScales.set(mapName, 1.0);
     this.activeMapName = mapName;
-    this.geoAspectScale = 1.0;
+    this.rawReplaceMode = false;
 
     if (Array.isArray(kwargs.data) && kwargs.data.length > 0) {
       this.handleAddChoropleth({
@@ -940,9 +1098,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   }
 
   private handleAddMarker(kwargs: Record<string, unknown>): void {
+    this.ensureFallbackGeoMap();
     const id = String(kwargs.id || `marker-${this.markers.size + 1}`);
-    const lng = Number(kwargs.lng);
-    const lat = Number(kwargs.lat);
+    const lng = toStrictFiniteNumber(kwargs.lng);
+    const lat = toStrictFiniteNumber(kwargs.lat);
     if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
     this.markers.set(id, {
       id,
@@ -951,7 +1110,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       title: String(kwargs.title || id),
       popup: String(kwargs.popup || kwargs.title || ''),
       color: sanitizeCssColor(kwargs.color, '#ef4444'),
-      size: Number.isFinite(Number(kwargs.size)) ? Number(kwargs.size) : 28,
+      size: Number.isFinite(toStrictFiniteNumber(kwargs.size)) ? Number(kwargs.size) : 28,
     });
     this.renderOption();
   }
@@ -965,19 +1124,32 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private handleSetVisibility(id: string, visible: boolean): void {
     const rec = this.layers.get(id);
     if (!rec) return;
+    this.syncCameraFromChart();
     rec.visible = visible;
+    for (const cid of rec.companionIds || []) {
+      const comp = this.layers.get(cid);
+      if (comp) comp.visible = visible;
+    }
     this.renderOption();
     this.renderLayerControl();
   }
 
   private handleRemoveLayer(id: string): void {
-    if (!this.layers.delete(id)) return;
-    this.layerOrder = this.layerOrder.filter((k) => k !== id);
+    const rec = this.layers.get(id);
+    if (!rec) return;
+    this.syncCameraFromChart();
+    this.layers.delete(id);
+    const removed = new Set([id, ...(rec.companionIds || [])]);
+    for (const cid of rec.companionIds || []) {
+      this.layers.delete(cid);
+    }
+    this.layerOrder = this.layerOrder.filter((k) => !removed.has(k));
     this.renderOption();
     this.renderLayerControl();
   }
 
   private handleSetTheme(theme: string): void {
+    this.syncCameraFromChart();
     this.theme = theme.toLowerCase() === 'light' ? 'light' : 'dark';
     if (this.rootEl) {
       this.rootEl.dataset.theme = this.theme;
@@ -987,30 +1159,16 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   }
 
   private handleSetTitle(kwargs: Record<string, unknown>): void {
+    this.syncCameraFromChart();
     this.titleText = String(kwargs.title ?? '');
     this.subtitleText = String(kwargs.subtitle ?? '');
     this.renderOption();
   }
 
   private handleAddToolbox(kwargs: Record<string, unknown>): void {
-    const feature: Record<string, unknown> = {};
-    if (kwargs.saveAsImage !== false) {
-      feature.saveAsImage = {
-        pixelRatio: 2,
-        backgroundColor: this.resolveBackground(),
-      };
-    }
-    if (kwargs.restore !== false) {
-      feature.restore = {};
-    }
     this.toolboxConfig = {
-      show: true,
-      right: 16,
-      bottom: 16,
-      iconStyle: {
-        borderColor: this.theme === 'dark' ? '#cbd5e1' : '#334155',
-      },
-      feature,
+      saveAsImage: kwargs.saveAsImage !== false,
+      restore: kwargs.restore !== false,
     };
     this.renderOption();
   }
@@ -1037,24 +1195,40 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     const option = kwargs.option;
     if (!option || typeof option !== 'object') return;
     if (kwargs.notMerge) {
+      this.rawReplaceMode = true;
       this.customOption = { ...(option as Record<string, unknown>) };
       this.map?.setOption(this.customOption as EChartsCoreOption, true);
       return;
     }
+    this.rawReplaceMode = false;
     this.customOption = { ...(this.customOption || {}), ...(option as Record<string, unknown>) };
     this.renderOption();
   }
 
   private handleFlyTo(kwargs: Record<string, unknown>): void {
-    const lng = Number(kwargs.lng);
-    const lat = Number(kwargs.lat);
+    const lng = toStrictFiniteNumber(kwargs.lng);
+    const lat = toStrictFiniteNumber(kwargs.lat);
     if (Number.isFinite(lng) && Number.isFinite(lat)) {
       this.currentCenter = [lng, lat];
     }
-    if (kwargs.zoom !== undefined) {
-      const z = Number(kwargs.zoom);
-      if (Number.isFinite(z) && z > 0) this.currentZoom = z;
+    const z = toStrictFiniteNumber(kwargs.zoom);
+    if (Number.isFinite(z) && z > 0) {
+      this.currentZoom = z;
     }
+    this.renderOption();
+  }
+
+  private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
+    const raw = (kwargs.bounds ?? args[0]) as unknown;
+    if (!Array.isArray(raw) || raw.length < 4) return;
+    const west = toStrictFiniteNumber(raw[0]);
+    const south = toStrictFiniteNumber(raw[1]);
+    const east = toStrictFiniteNumber(raw[2]);
+    const north = toStrictFiniteNumber(raw[3]);
+    if (![west, south, east, north].every(Number.isFinite)) return;
+    this.currentCenter = [(west + east) / 2, (south + north) / 2];
+    const span = Math.max(Math.abs(east - west), Math.abs(north - south), 0.1);
+    this.currentZoom = Math.max(1.0, Math.min(20.0, 120 / span));
     this.renderOption();
   }
 
@@ -1072,23 +1246,63 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     const isDark = this.theme === 'dark';
     const textColor = isDark ? '#f8fafc' : '#0f172a';
     const subtextColor = isDark ? '#94a3b8' : '#475569';
+    const labelColor = isDark ? '#e2e8f0' : '#0f172a';
     const defaultArea = this.areaColor || (isDark ? '#1e293b' : '#e2e8f0');
     const defaultBorder = this.borderColor || (isDark ? '#475569' : '#94a3b8');
     const defaultEmphasis = this.emphasisColor || (isDark ? '#334155' : '#cbd5e1');
 
     const series: Array<Record<string, unknown>> = [];
-    let activeVisualMap: Record<string, unknown> | undefined;
+    const visualMaps: Array<Record<string, unknown>> = [];
+    let anyActiveGeoLayer = false;
+    let hasGeoPolygonLayers = false;
 
     for (const id of this.layerOrder) {
       const rec = this.layers.get(id);
-      if (!rec || !rec.visible) continue;
-      series.push(rec.series);
+      if (!rec) continue;
+      if (rec.kind === 'geojson' && rec.mapName === this.activeMapName) {
+        hasGeoPolygonLayers = true;
+      }
+      if (!rec.visible) continue;
+      if (rec.mapName === this.activeMapName || rec.kind !== 'geojson') {
+        anyActiveGeoLayer = true;
+      }
+
+      const seriesCopy: Record<string, unknown> = { ...rec.series };
+      if (seriesCopy.label && typeof seriesCopy.label === 'object') {
+        seriesCopy.label = { ...(seriesCopy.label as Record<string, unknown>), color: labelColor };
+      }
+      if (rec.kind === 'choropleth' || rec.kind === 'geojson') {
+        const regName = rec.mapName ? this.registeredMaps.get(rec.mapName) : undefined;
+        if (rec.mapName === this.activeMapName) {
+          seriesCopy.geoIndex = 0;
+          delete seriesCopy.map;
+        } else if (regName) {
+          seriesCopy.map = regName;
+          seriesCopy.roam = this.roam;
+          delete seriesCopy.geoIndex;
+        }
+        if (rec.kind === 'choropleth' && seriesCopy.itemStyle && typeof seriesCopy.itemStyle === 'object') {
+          seriesCopy.itemStyle = {
+            ...(seriesCopy.itemStyle as Record<string, unknown>),
+            borderColor: rec.customBorderColor || (isDark ? '#334155' : '#cbd5e1'),
+          };
+        }
+      }
+
+      const seriesIndex = series.length;
+      series.push(seriesCopy);
+
       if (rec.visualMap) {
-        activeVisualMap = rec.visualMap;
+        visualMaps.push({
+          ...rec.visualMap,
+          seriesIndex,
+          textStyle: { color: labelColor, fontSize: 11 },
+        });
       }
     }
 
     if (this.markers.size > 0) {
+      anyActiveGeoLayer = true;
       const markerData = Array.from(this.markers.values()).map((m) => ({
         name: m.title,
         value: [m.lng, m.lat, m.popup],
@@ -1144,20 +1358,26 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       };
     }
 
-    if (this.activeMapName && this.registeredMaps.has(this.activeMapName)) {
+    const activeRegName = this.activeMapName ? this.registeredMaps.get(this.activeMapName) : undefined;
+    if (activeRegName) {
+      const showGeo = !(hasGeoPolygonLayers && !anyActiveGeoLayer);
+      const isFallback = this.activeMapName === '__default_bounds';
       const geo: Record<string, unknown> = {
-        map: this.activeMapName,
+        map: activeRegName,
+        show: showGeo,
         roam: this.roam,
         zoom: this.currentZoom,
-        aspectScale: this.geoAspectScale,
-        itemStyle: {
-          areaColor: defaultArea,
-          borderColor: defaultBorder,
-          borderWidth: 0.7,
-        },
+        aspectScale: this.mapAspectScales.get(this.activeMapName) ?? 0.75,
+        itemStyle: isFallback
+          ? { areaColor: 'transparent', borderColor: 'transparent', borderWidth: 0 }
+          : {
+              areaColor: defaultArea,
+              borderColor: defaultBorder,
+              borderWidth: 0.7,
+            },
         emphasis: {
           label: { show: false },
-          itemStyle: { areaColor: defaultEmphasis },
+          itemStyle: { areaColor: isFallback ? 'transparent' : defaultEmphasis },
         },
       };
       if (this.currentCenter) {
@@ -1166,23 +1386,47 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       option.geo = geo;
     }
 
-    if (activeVisualMap) {
-      option.visualMap = activeVisualMap;
+    if (visualMaps.length === 1) {
+      option.visualMap = visualMaps[0];
+    } else if (visualMaps.length > 1) {
+      option.visualMap = visualMaps;
     }
 
     if (this.toolboxConfig) {
-      option.toolbox = this.toolboxConfig;
+      const feature: Record<string, unknown> = {};
+      if (this.toolboxConfig.saveAsImage) {
+        feature.saveAsImage = {
+          pixelRatio: 2,
+          backgroundColor: this.resolveBackground(),
+        };
+      }
+      if (this.toolboxConfig.restore) {
+        feature.restore = {};
+      }
+      option.toolbox = {
+        show: true,
+        right: 16,
+        bottom: 16,
+        iconStyle: {
+          borderColor: isDark ? '#cbd5e1' : '#334155',
+        },
+        feature,
+      };
     }
 
-    if (this.customOption) {
-      return { ...option, ...this.customOption } as EChartsCoreOption;
-    }
     return option as EChartsCoreOption;
   }
 
   private renderOption(): void {
     if (!this.map) return;
+    if (this.rawReplaceMode && this.customOption) {
+      this.map.setOption(this.customOption as EChartsCoreOption, true);
+      return;
+    }
     this.map.setOption(this.buildOption(), true);
+    if (this.customOption) {
+      this.map.setOption(this.customOption as EChartsCoreOption, false);
+    }
   }
 
   private renderLayerControl(): void {
@@ -1200,15 +1444,14 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
 
     for (const id of this.layerOrder) {
       const rec = this.layers.get(id);
-      if (!rec) continue;
+      if (!rec || rec.hiddenFromControl) continue;
       const row = document.createElement('label');
       row.className = 'anymap-echarts-layer-row';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = rec.visible;
       cb.addEventListener('change', () => {
-        rec.visible = cb.checked;
-        this.renderOption();
+        this.handleSetVisibility(rec.id, cb.checked);
       });
       const span = document.createElement('span');
       span.textContent = rec.id;
@@ -1275,6 +1518,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     if (this.rootEl) {
       this.rootEl.remove();
       this.rootEl = null;
+    }
+    if (this.mapContainer) {
+      this.mapContainer.remove();
+      this.mapContainer = null;
     }
     this.canvasEl = null;
   }

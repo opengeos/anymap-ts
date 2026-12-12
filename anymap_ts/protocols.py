@@ -397,7 +397,7 @@ BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
         "drawing_editing": False,
         "spatial_analysis": False,
         "ogc_enterprise": False,
-        "time_animation": True,
+        "time_animation": False,
         "split_swipe": False,
         "layer_control": True,
         "legend_colorbar": True,

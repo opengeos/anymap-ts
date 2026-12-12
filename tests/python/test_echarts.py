@@ -91,7 +91,11 @@ def test_echarts_init_layers_and_controls():
 
 
 def test_echarts_svg_roundtrip_html_and_explore():
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect name="Zone A" width="90" height="80"/></svg>'
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+        '<rect name="Zone A" width="90" height="80"/>'
+        "</svg>"
+    )
     m = EChartsMap(theme="light", renderer="svg", title="Floorplan")
     m.add_svg_map(svg, map_name="floor1", values={"Zone A": 72}, cmap="ylorrd")
 

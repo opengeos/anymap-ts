@@ -174,9 +174,10 @@ describe('EChartsRenderer', () => {
     expect(mockRegisterMap).toHaveBeenCalled();
     expect(mockSetOption).toHaveBeenCalled();
     const lastOption = mockSetOption.mock.calls[mockSetOption.mock.calls.length - 1][0];
-    expect(lastOption.geo.map).toBe('demo_world');
+    expect(lastOption.geo.map).toMatch(/demo_world$/);
     expect(lastOption.series.map((s: { id: string }) => s.id)).toEqual(['GDP', 'Routes', 'Hubs']);
     expect(lastOption.visualMap).toBeDefined();
+    expect(lastOption.visualMap.seriesIndex).toBe(0);
     expect(el.querySelectorAll('.anymap-echarts-panel').length).toBe(2);
 
     // Click forwarding
@@ -220,7 +221,7 @@ describe('EChartsRenderer', () => {
     await renderer.initialize();
 
     expect(mockRegisterMap).toHaveBeenCalledWith(
-      'floor',
+      expect.stringMatching(/floor$/),
       expect.objectContaining({ svg: expect.stringContaining('<svg') })
     );
     const lastOption = mockSetOption.mock.calls[mockSetOption.mock.calls.length - 1][0];

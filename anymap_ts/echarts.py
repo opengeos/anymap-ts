@@ -113,7 +113,11 @@ class EChartsMap(MapWidget):
             and not data.strip().startswith("{")
             and Path(data).is_file()
         ):
-            raw = json.loads(Path(data).read_text(encoding="utf-8"))
+            p = Path(data)
+            if p.suffix.lower() in {".json", ".geojson"}:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            else:
+                raw = to_geojson(data)
         elif isinstance(data, str) and data.strip().startswith("{"):
             raw = json.loads(data)
         else:
@@ -143,10 +147,13 @@ class EChartsMap(MapWidget):
         aspect_scale: float | None = None,
     ) -> str:
         """Register a GeoJSON or SVG map with ECharts under ``name``."""
+        clean_name = str(name).strip()
+        if not clean_name:
+            raise ValueError("Map name must be a non-empty string.")
         if svg is None and geojson is None:
             raise ValueError("Provide either geojson or svg to register_map().")
         kwargs: dict[str, Any] = {
-            "name": str(name),
+            "name": clean_name,
             "nameColumn": str(name_column),
             "setActive": bool(set_active),
         }
@@ -160,8 +167,8 @@ class EChartsMap(MapWidget):
             kwargs["aspectScale"] = float(aspect_scale)
         self.call_js_method("registerMap", **kwargs)
         if set_active or not self.map_name:
-            self.map_name = str(name)
-        return str(name)
+            self.map_name = clean_name
+        return clean_name
 
     def set_theme(self, theme: str = "dark") -> None:
         """Switch between ``"dark"`` and ``"light"`` themes."""
@@ -212,6 +219,7 @@ class EChartsMap(MapWidget):
         min_val: float | None = None,
         max_val: float | None = None,
         visual_map: bool = True,
+        legend: bool | None = None,
         visual_map_position: str = "left",
         visual_map_title: str | None = None,
         border_color: str | None = None,
@@ -227,16 +235,41 @@ class EChartsMap(MapWidget):
         ``map_name`` (including custom SVG maps).
         """
         layer_id = name or self._next_id("choropleth")
+        show_visual_map = bool(legend) if legend is not None else bool(visual_map)
+        has_geojson_input = False
+        geo_fc: dict[str, Any] | None = None
+        data_rows: list[dict[str, Any]] | None = None
+
+        if isinstance(data, list):
+            data_rows = list(data)
+        elif isinstance(data, dict) and data.get("type") not in {
+            "FeatureCollection",
+            "Feature",
+        }:
+            data_rows = [{"name": str(k), "value": float(v)} for k, v in data.items()]
+        elif data is not None:
+            geo_fc = self._load_fc(data)
+            has_geojson_input = True
+
+        resolved_map = (
+            str(map_name).strip()
+            if map_name
+            else (
+                f"{layer_id}_map"
+                if has_geojson_input
+                else (self.map_name or f"{layer_id}_map")
+            )
+        )
         kwargs: dict[str, Any] = {
             "name": layer_id,
-            "mapName": map_name or self.map_name or f"{layer_id}_map",
+            "mapName": resolved_map,
             "nameColumn": str(name_column),
             "valueColumn": str(value_column),
             "cmap": str(cmap),
             "colors": colors,
             "minVal": float(min_val) if min_val is not None else None,
             "maxVal": float(max_val) if max_val is not None else None,
-            "visualMap": bool(visual_map),
+            "visualMap": show_visual_map,
             "visualMapPosition": str(visual_map_position),
             "visualMapTitle": visual_map_title or str(value_column),
             "borderColor": border_color,
@@ -244,19 +277,10 @@ class EChartsMap(MapWidget):
             "showLabels": bool(show_labels),
             "visible": bool(visible),
         }
-
-        if isinstance(data, list):
-            kwargs["data"] = list(data)
-        elif isinstance(data, dict) and data.get("type") not in {
-            "FeatureCollection",
-            "Feature",
-        }:
-            kwargs["data"] = [
-                {"name": str(k), "value": float(v)} for k, v in data.items()
-            ]
-        elif data is not None:
-            kwargs["geoJson"] = self._load_fc(data)
-            self.map_name = str(kwargs["mapName"])
+        if geo_fc is not None:
+            kwargs["geoJson"] = geo_fc
+        if data_rows is not None:
+            kwargs["data"] = data_rows
 
         if values is not None:
             if isinstance(values, dict):
@@ -267,6 +291,8 @@ class EChartsMap(MapWidget):
                 kwargs["data"] = list(values)
 
         self.call_js_method("addChoropleth", **kwargs)
+        if has_geojson_input:
+            self.map_name = resolved_map
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "choropleth", "visible": bool(visible)},
@@ -437,10 +463,20 @@ class EChartsMap(MapWidget):
         visible: bool = True,
         **kwargs: Any,
     ) -> str:
-        """Add a GeoJSON dataset (polygons register a geo map; points/lines become series)."""
+        """Add a GeoJSON dataset.
+
+        Polygon features register a geo map, while points and lines become
+        scatter and line series.
+        """
         fc = self._load_fc(data)
         layer_id = name or self._next_id("geojson")
-        resolved_map = map_name or f"{layer_id}_map"
+        resolved_map = str(map_name).strip() if map_name else f"{layer_id}_map"
+        has_polygons = any(
+            isinstance(f, dict)
+            and isinstance(f.get("geometry"), dict)
+            and f["geometry"].get("type") in {"Polygon", "MultiPolygon"}
+            for f in (fc.get("features") or [])
+        )
         self.call_js_method(
             "addGeoJSON",
             name=layer_id,
@@ -454,6 +490,8 @@ class EChartsMap(MapWidget):
             showLabels=bool(show_labels),
             visible=bool(visible),
         )
+        if has_polygons:
+            self.map_name = resolved_map
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
