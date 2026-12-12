@@ -421,9 +421,7 @@ class MapWidget(anywidget.AnyWidget):
                 elif method in self._COALESCE_PROP_METHODS:
                     args = call.get("args") or []
                     prop_name = (
-                        args[1]
-                        if len(args) > 1
-                        else call.get("kwargs", {}).get("name")
+                        args[1] if len(args) > 1 else call.get("kwargs", {}).get("name")
                     )
                     if isinstance(prop_name, str):
                         compacted = [
@@ -666,9 +664,7 @@ class MapWidget(anywidget.AnyWidget):
             self._event_handlers[event_type] = []
         self._event_handlers[event_type].append(handler)
 
-    def off_map_event(
-        self, event_type: str, handler: Callable | None = None
-    ) -> None:
+    def off_map_event(self, event_type: str, handler: Callable | None = None) -> None:
         """Unregister an event handler.
 
         Args:

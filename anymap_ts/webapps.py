@@ -28,7 +28,7 @@ def to_iframe_html(
     return (
         f'<iframe srcdoc="{srcdoc}" title="{safe_title}" '
         f'style="width:{safe_w};height:{safe_h};border:0;display:block;" '
-        f'allowfullscreen></iframe>'
+        f"allowfullscreen></iframe>"
     )
 
 

@@ -235,7 +235,10 @@ class GridMap:
         escaped_title = html_lib.escape(title)
         cells: list[str] = []
         for idx, m in enumerate(self.maps):
-            sub_html = m.to_html(title=f"Map {idx + 1}", use_cdn=use_cdn, cdn_url=cdn_url) or ""
+            sub_html = (
+                m.to_html(title=f"Map {idx + 1}", use_cdn=use_cdn, cdn_url=cdn_url)
+                or ""
+            )
             srcdoc = html_lib.escape(sub_html, quote=True)
             header = ""
             if idx < len(self.titles) and self.titles[idx]:

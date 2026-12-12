@@ -530,7 +530,9 @@ def compute_breaks(
 
     elif classification == "std_mean":
         mean_val = sum(sorted_values) / len(sorted_values)
-        var = sum((v - mean_val) ** 2 for v in sorted_values) / max(1, len(sorted_values))
+        var = sum((v - mean_val) ** 2 for v in sorted_values) / max(
+            1, len(sorted_values)
+        )
         std = var**0.5
         if std == 0:
             return [min_val + (max_val - min_val) * i / k for i in range(k + 1)]

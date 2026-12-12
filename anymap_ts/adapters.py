@@ -446,8 +446,12 @@ def _colorize_2d_array(
         mask = mask | (arr == nodata)
 
     valid_vals = arr[~mask]
-    lo = float(np.min(valid_vals)) if vmin is None and valid_vals.size else (vmin or 0.0)
-    hi = float(np.max(valid_vals)) if vmax is None and valid_vals.size else (vmax or 1.0)
+    lo = (
+        float(np.min(valid_vals)) if vmin is None and valid_vals.size else (vmin or 0.0)
+    )
+    hi = (
+        float(np.max(valid_vals)) if vmax is None and valid_vals.size else (vmax or 1.0)
+    )
     span = hi - lo if hi > lo else 1.0
     norm = np.clip((np.where(mask, lo, arr) - lo) / span, 0.0, 1.0)
 

@@ -74,7 +74,14 @@ class TestScientificAdapters:
         )
         fc = to_geojson(rel)
         assert len(fc["features"]) == 2
-        assert len(duckdb_to_geojson(duckdb.sql("SELECT -104.99 AS lng, 39.74 AS lat"))["features"]) == 1
+        assert (
+            len(
+                duckdb_to_geojson(duckdb.sql("SELECT -104.99 AS lng, 39.74 AS lat"))[
+                    "features"
+                ]
+            )
+            == 1
+        )
 
     def test_local_parquet_to_geojson_and_sql(self, tmp_path) -> None:
         tbl = pa.table(
@@ -98,7 +105,10 @@ class TestScientificAdapters:
     def test_xarray_dataarray_overlay_and_maplibre(self) -> None:
         da = xr.DataArray(
             np.linspace(0, 100, 16).reshape(4, 4),
-            coords={"lat": [37.0, 37.5, 38.0, 38.5], "lon": [-123.0, -122.5, -122.0, -121.5]},
+            coords={
+                "lat": [37.0, 37.5, 38.0, 38.5],
+                "lon": [-123.0, -122.5, -122.0, -121.5],
+            },
             dims=("lat", "lon"),
         )
         data_url, bounds = xarray_to_image_overlay(da, colormap="viridis")
@@ -121,9 +131,7 @@ class TestGeoArrowAndGeoParquetWidgetMethods:
                 "size": [4.0, 12.0],
             }
         )
-        meta, buffers = pack_geoarrow_points(
-            tbl, color="#ff0000", radius_column="size"
-        )
+        meta, buffers = pack_geoarrow_points(tbl, color="#ff0000", radius_column="size")
         assert meta["length"] == 2
         assert meta["bounds"] == [-122.4, 37.8, -74.0, 40.7]
         assert len(buffers) == 3

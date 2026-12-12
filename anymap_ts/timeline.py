@@ -51,7 +51,11 @@ class TimelineController:
 
     def set_step(self, index: int) -> Any:
         """Jump to a specific time step index and update the map widget."""
-        idx = int(index) % len(self.steps) if self.loop else max(0, min(len(self.steps) - 1, int(index)))
+        idx = (
+            int(index) % len(self.steps)
+            if self.loop
+            else max(0, min(len(self.steps) - 1, int(index)))
+        )
         self._current_index = idx
         val = self.steps[idx]
 
@@ -67,7 +71,11 @@ class TimelineController:
                 self.widget.call_js_method("setTripsTime", currentTime=float(val))
         elif self.mode == "cesium_clock" and hasattr(self.widget, "set_clock"):
             self.widget.set_clock(current_time=str(val), should_animate=False)
-        elif self.mode == "zarr" and self.target_layer and hasattr(self.widget, "update_zarr_layer"):
+        elif (
+            self.mode == "zarr"
+            and self.target_layer
+            and hasattr(self.widget, "update_zarr_layer")
+        ):
             self.widget.update_zarr_layer(
                 self.target_layer, selector={self.time_property or "time": val}
             )
@@ -128,9 +136,9 @@ def add_time_control(
     )
     widget.on_map_event(
         "time_control_change",
-        lambda data: ctrl.set_step(int(data.get("index", 0)))
-        if isinstance(data, dict)
-        else None,
+        lambda data: (
+            ctrl.set_step(int(data.get("index", 0))) if isinstance(data, dict) else None
+        ),
     )
     return ctrl
 

@@ -9,7 +9,9 @@ from urllib.request import Request, urlopen
 
 
 def _http_get_json(url: str, timeout: int = 30) -> dict[str, Any]:
-    req = Request(url, headers={"User-Agent": "anymap-ts", "Accept": "application/json"})
+    req = Request(
+        url, headers={"User-Agent": "anymap-ts", "Accept": "application/json"}
+    )
     with urlopen(req, timeout=timeout) as resp:
         data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
         return data
@@ -89,7 +91,9 @@ def fetch_wfs_features(
 ) -> dict[str, Any]:
     """Fetch GeoJSON features from an OGC WFS endpoint."""
     return _http_get_json(
-        build_wfs_url(url, type_name, bbox=bbox, max_features=max_features, version=version)
+        build_wfs_url(
+            url, type_name, bbox=bbox, max_features=max_features, version=version
+        )
     )
 
 
@@ -182,7 +186,11 @@ def overpass_json_to_geojson(payload: dict[str, Any]) -> dict[str, Any]:
                 "type": "Feature",
                 "id": elem.get("id"),
                 "geometry": geom,
-                "properties": {"osm_type": elem.get("type"), "osm_id": elem.get("id"), **tags},
+                "properties": {
+                    "osm_type": elem.get("type"),
+                    "osm_id": elem.get("id"),
+                    **tags,
+                },
             }
         )
     return {"type": "FeatureCollection", "features": features}

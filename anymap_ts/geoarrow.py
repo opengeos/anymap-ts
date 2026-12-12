@@ -20,7 +20,9 @@ from .adapters import (
 )
 
 
-def _parse_rgba(color: list[int] | tuple[int, ...] | str | None) -> tuple[int, int, int, int]:
+def _parse_rgba(
+    color: list[int] | tuple[int, ...] | str | None,
+) -> tuple[int, int, int, int]:
     """Normalize a hex string or RGB(A) sequence into an RGBA 4-tuple (0-255)."""
     if color is None:
         return (51, 136, 255, 210)
@@ -186,11 +188,7 @@ def pack_geoarrow_points(
     color_bytes = bytes([r, g, b, a]) * n
     rad_arr = array.array("f", radii)
 
-    bounds = (
-        [min(lngs), min(lats), max(lngs), max(lats)]
-        if n > 0
-        else None
-    )
+    bounds = [min(lngs), min(lats), max(lngs), max(lats)] if n > 0 else None
 
     buffers = [pos_arr.tobytes(), color_bytes, rad_arr.tobytes()]
     meta: dict[str, Any] = {

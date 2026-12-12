@@ -423,7 +423,9 @@ class PotreeViewer(MapWidget):
     clip_mode = traitlets.Unicode("disabled").tag(sync=True)
 
     # Camera (native Potree Z-up coordinates)
-    camera_position: traitlets.List[Any] = traitlets.List([0.0, 0.0, 100.0]).tag(sync=True)
+    camera_position: traitlets.List[Any] = traitlets.List([0.0, 0.0, 100.0]).tag(
+        sync=True
+    )
     camera_target: traitlets.List[Any] = traitlets.List([0.0, 0.0, 0.0]).tag(sync=True)
 
     def __init__(

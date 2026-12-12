@@ -27,24 +27,32 @@ def build_cartographic_html(
     overlays: list[str] = []
 
     if title or subtitle:
-        t_html = f'<div style="font-size:20px;font-weight:700;color:#0f172a;">{html_lib.escape(title)}</div>' if title else ""
-        s_html = f'<div style="font-size:13px;color:#475569;margin-top:2px;">{html_lib.escape(subtitle)}</div>' if subtitle else ""
+        t_html = (
+            f'<div style="font-size:20px;font-weight:700;color:#0f172a;">{html_lib.escape(title)}</div>'
+            if title
+            else ""
+        )
+        s_html = (
+            f'<div style="font-size:13px;color:#475569;margin-top:2px;">{html_lib.escape(subtitle)}</div>'
+            if subtitle
+            else ""
+        )
         overlays.append(
             f'<div class="anymap-print-title" style="position:fixed;top:16px;left:16px;z-index:9999;'
-            f'background:rgba(255,255,255,0.94);padding:10px 16px;border-radius:8px;'
+            f"background:rgba(255,255,255,0.94);padding:10px 16px;border-radius:8px;"
             f'box-shadow:0 2px 10px rgba(0,0,0,0.18);font-family:system-ui,sans-serif;">'
-            f'{t_html}{s_html}</div>'
+            f"{t_html}{s_html}</div>"
         )
 
     if north_arrow:
         overlays.append(
             '<div class="anymap-print-north" style="position:fixed;top:16px;right:16px;z-index:9999;'
-            'background:rgba(255,255,255,0.92);width:44px;height:44px;border-radius:50%;'
+            "background:rgba(255,255,255,0.92);width:44px;height:44px;border-radius:50%;"
             'display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.18);">'
             '<svg width="26" height="26" viewBox="0 0 24 24" aria-label="North">'
             '<polygon points="12,2 17,20 12,16 7,20" fill="#0f172a"/>'
             '<text x="12" y="13" text-anchor="middle" font-size="6" fill="#fff" font-weight="bold">N</text>'
-            '</svg></div>'
+            "</svg></div>"
         )
 
     if legend_items:
@@ -56,7 +64,7 @@ def build_cartographic_html(
                 f'<div style="display:flex;align-items:center;gap:8px;margin:3px 0;">'
                 f'<span style="width:16px;height:12px;background:{col};display:inline-block;'
                 f'border:1px solid rgba(0,0,0,0.2);border-radius:2px;"></span>'
-                f'<span>{lbl}</span></div>'
+                f"<span>{lbl}</span></div>"
             )
         lt = (
             f'<div style="font-weight:700;margin-bottom:6px;color:#0f172a;">{html_lib.escape(legend_title)}</div>'
@@ -65,7 +73,7 @@ def build_cartographic_html(
         )
         overlays.append(
             f'<div class="anymap-print-legend" style="position:fixed;bottom:24px;right:16px;z-index:9999;'
-            f'background:rgba(255,255,255,0.94);padding:10px 14px;border-radius:8px;font-size:12px;'
+            f"background:rgba(255,255,255,0.94);padding:10px 14px;border-radius:8px;font-size:12px;"
             f'color:#1e293b;box-shadow:0 2px 10px rgba(0,0,0,0.18);font-family:system-ui,sans-serif;">'
             f'{lt}{"".join(rows)}</div>'
         )
@@ -73,18 +81,18 @@ def build_cartographic_html(
     if scale_bar:
         overlays.append(
             '<div class="anymap-print-scale" style="position:fixed;bottom:24px;left:16px;z-index:9999;'
-            'background:rgba(255,255,255,0.92);padding:5px 10px;border-radius:4px;font-size:11px;'
+            "background:rgba(255,255,255,0.92);padding:5px 10px;border-radius:4px;font-size:11px;"
             'color:#0f172a;font-family:system-ui,sans-serif;box-shadow:0 1px 6px rgba(0,0,0,0.15);">'
             '<div style="width:100px;height:6px;border:1.5px solid #0f172a;border-top:0;margin-bottom:2px;"></div>'
-            '<span>Scale</span></div>'
+            "<span>Scale</span></div>"
         )
 
     if attribution:
         overlays.append(
             f'<div class="anymap-print-attr" style="position:fixed;bottom:4px;left:50%;'
-            f'transform:translateX(-50%);z-index:9999;background:rgba(255,255,255,0.85);'
+            f"transform:translateX(-50%);z-index:9999;background:rgba(255,255,255,0.85);"
             f'padding:2px 8px;border-radius:4px;font-size:10px;color:#475569;font-family:system-ui,sans-serif;">'
-            f'{html_lib.escape(attribution)}</div>'
+            f"{html_lib.escape(attribution)}</div>"
         )
 
     if not overlays:
@@ -130,7 +138,12 @@ def _render_via_playwright_python(
             if wait_ms > 0:
                 page.wait_for_timeout(wait_ms)
             if as_pdf:
-                page.pdf(path=str(out_path), width=f"{width}px", height=f"{height}px", print_background=True)
+                page.pdf(
+                    path=str(out_path),
+                    width=f"{width}px",
+                    height=f"{height}px",
+                    print_background=True,
+                )
             else:
                 page.screenshot(path=str(out_path), full_page=False)
         finally:
@@ -185,7 +198,10 @@ def export_map_image(
     """Render a map widget to a high-DPI PNG/JPEG/WEBP image via headless Chromium."""
     out = Path(filepath)
     out.parent.mkdir(parents=True, exist_ok=True)
-    raw_html = widget.to_html(title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url) or ""
+    raw_html = (
+        widget.to_html(title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url)
+        or ""
+    )
     html_doc = build_cartographic_html(
         raw_html,
         title=title,
@@ -236,7 +252,10 @@ def export_map_pdf(
     """Render a map widget to a publication-ready PDF document."""
     out = Path(filepath)
     out.parent.mkdir(parents=True, exist_ok=True)
-    raw_html = widget.to_html(title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url) or ""
+    raw_html = (
+        widget.to_html(title=title or "Map Export", use_cdn=use_cdn, cdn_url=cdn_url)
+        or ""
+    )
     html_doc = build_cartographic_html(
         raw_html,
         title=title,

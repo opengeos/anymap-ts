@@ -76,7 +76,9 @@ class TestStylingAndClassification:
         assert cat_paint["fill-color"][0] == "match"
         assert len(cat_legend) == 2
 
-        biv_fc, biv_paint, biv_legend = bivariate_choropleth(polys, "pop", "income", n=3)
+        biv_fc, biv_paint, biv_legend = bivariate_choropleth(
+            polys, "pop", "income", n=3
+        )
         assert len(biv_fc["features"]) == 2
         assert "_bivar_color" in biv_fc["features"][0]["properties"]
         assert len(biv_legend) == 9
@@ -105,7 +107,10 @@ class TestSpatialAnalysis:
             ],
         }
         buffered = buffer_features(pt, distance_meters=1000)
-        assert buffered["features"][0]["geometry"]["type"] in ("Polygon", "MultiPolygon")
+        assert buffered["features"][0]["geometry"]["type"] in (
+            "Polygon",
+            "MultiPolygon",
+        )
 
         mask = {
             "type": "FeatureCollection",
@@ -146,7 +151,13 @@ class TestSpatialAnalysis:
         assert profile["total_gain"] > 0
 
         vs = viewshed_analysis(
-            -122.4, 37.8, 10.0, elevation_fn=lambda _x, _y: 50.0, radius_m=500, num_rays=8, samples_per_ray=4
+            -122.4,
+            37.8,
+            10.0,
+            elevation_fn=lambda _x, _y: 50.0,
+            radius_m=500,
+            num_rays=8,
+            samples_per_ray=4,
         )
         assert len(vs["features"]) == 32
         assert all(f["properties"]["visible"] is True for f in vs["features"])
@@ -165,7 +176,10 @@ class TestOGCAndEnterpriseProtocols:
 
     def test_protocol_url_builders_and_overpass_parser(self) -> None:
         assert "collections/buildings/items" in build_ogc_features_url(
-            "https://demo.pygeoapi.io/master", "buildings", bbox=[-1, -1, 1, 1], limit=50
+            "https://demo.pygeoapi.io/master",
+            "buildings",
+            bbox=[-1, -1, 1, 1],
+            limit=50,
         )
         assert "{z}/{y}/{x}" in ogc_tiles_url("https://tiles.example.com", "ortho")
         assert "GetFeature" in build_wfs_url("https://wfs.example.com", "ns:roads")
@@ -177,8 +191,19 @@ class TestOGCAndEnterpriseProtocols:
         fc = overpass_json_to_geojson(
             {
                 "elements": [
-                    {"type": "node", "id": 1, "lon": -122.4, "lat": 37.8, "tags": {"name": "Bean"}},
-                    {"type": "way", "id": 2, "center": {"lon": -122.41, "lat": 37.79}, "tags": {"name": "Park"}},
+                    {
+                        "type": "node",
+                        "id": 1,
+                        "lon": -122.4,
+                        "lat": 37.8,
+                        "tags": {"name": "Bean"},
+                    },
+                    {
+                        "type": "way",
+                        "id": 2,
+                        "center": {"lon": -122.41, "lat": 37.79},
+                        "tags": {"name": "Park"},
+                    },
                 ]
             }
         )
@@ -189,7 +214,10 @@ class TestOGCAndEnterpriseProtocols:
         m = MapLibreMap(controls={})
         lid = m.add_ogc_tiles("https://tiles.example.com", "roads", name="ogc-roads")
         assert lid == "ogc-roads"
-        m.add_arcgis_layer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer", name="esri")
+        m.add_arcgis_layer(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer",
+            name="esri",
+        )
         m.add_overture_layer(theme="buildings", name="ov-bldg")
         methods = {c["method"] for c in m._js_calls}
         assert {"addTileLayer", "addPMTilesLayer"}.issubset(methods)
@@ -222,7 +250,9 @@ class TestTimelineAndGaussianSplat:
         assert any(call["method"] == "setClock" for call in c._js_calls)
 
         d = DeckGLMap(controls={})
-        d_ctrl = d.add_time_control(steps=[0, 100, 200], target_layer="trips-1", mode="trips")
+        d_ctrl = d.add_time_control(
+            steps=[0, 100, 200], target_layer="trips-1", mode="trips"
+        )
         d_ctrl.set_step(2)
         assert any(call["method"] == "setTripsTime" for call in d._js_calls)
 

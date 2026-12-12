@@ -14,7 +14,10 @@ def _haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)
     dlam = math.radians(lng2 - lng1)
-    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
+    a = (
+        math.sin(dphi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
+    )
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -66,8 +69,12 @@ def spatial_join(
 
     left_fc = to_geojson(left)
     right_fc = to_geojson(right)
-    left_gdf = gpd.GeoDataFrame.from_features(left_fc.get("features", []), crs="EPSG:4326")
-    right_gdf = gpd.GeoDataFrame.from_features(right_fc.get("features", []), crs="EPSG:4326")
+    left_gdf = gpd.GeoDataFrame.from_features(
+        left_fc.get("features", []), crs="EPSG:4326"
+    )
+    right_gdf = gpd.GeoDataFrame.from_features(
+        right_fc.get("features", []), crs="EPSG:4326"
+    )
     joined = gpd.sjoin(left_gdf, right_gdf, how=how, predicate=predicate)
     if "index_right" in joined.columns:
         joined = joined.drop(columns=["index_right"])
@@ -88,7 +95,10 @@ def compute_elevation_profile(
     # Compute segment lengths
     seg_lengths = [
         _haversine_m(
-            line_coords[i][0], line_coords[i][1], line_coords[i + 1][0], line_coords[i + 1][1]
+            line_coords[i][0],
+            line_coords[i][1],
+            line_coords[i + 1][0],
+            line_coords[i + 1][1],
         )
         for i in range(len(line_coords) - 1)
     ]
@@ -106,16 +116,24 @@ def compute_elevation_profile(
             if slen == 0 or accum + slen >= target_d or i == len(seg_lengths) - 1:
                 t = (target_d - accum) / slen if slen > 0 else 0.0
                 t = max(0.0, min(1.0, t))
-                lng = line_coords[i][0] + t * (line_coords[i + 1][0] - line_coords[i][0])
-                lat = line_coords[i][1] + t * (line_coords[i + 1][1] - line_coords[i][1])
+                lng = line_coords[i][0] + t * (
+                    line_coords[i + 1][0] - line_coords[i][0]
+                )
+                lat = line_coords[i][1] + t * (
+                    line_coords[i + 1][1] - line_coords[i][1]
+                )
                 break
             accum += slen
         sampled_coords.append([lng, lat])
         distances.append(target_d)
         elevations.append(float(elevation_fn(lng, lat)))
 
-    gain = sum(max(0.0, elevations[i] - elevations[i - 1]) for i in range(1, len(elevations)))
-    loss = sum(max(0.0, elevations[i - 1] - elevations[i]) for i in range(1, len(elevations)))
+    gain = sum(
+        max(0.0, elevations[i] - elevations[i - 1]) for i in range(1, len(elevations))
+    )
+    loss = sum(
+        max(0.0, elevations[i - 1] - elevations[i]) for i in range(1, len(elevations))
+    )
     return {
         "coordinates": sampled_coords,
         "distances_m": distances,
@@ -177,13 +195,21 @@ def inspect_raster_point(source: Any, lng: float, lat: float) -> dict[str, Any]:
     from .adapters import is_xarray_dataarray
 
     if is_xarray_dataarray(source):
-        x_name = next((c for c in ("x", "lon", "longitude") if c in source.coords), None)
+        x_name = next(
+            (c for c in ("x", "lon", "longitude") if c in source.coords), None
+        )
         y_name = next((c for c in ("y", "lat", "latitude") if c in source.coords), None)
         if not x_name or not y_name:
-            raise ValueError("xarray DataArray lacks recognizable x/y or lon/lat coordinates")
+            raise ValueError(
+                "xarray DataArray lacks recognizable x/y or lon/lat coordinates"
+            )
         sampled = source.sel({x_name: lng, y_name: lat}, method="nearest")
         vals = sampled.values.tolist()
-        return {"lng": lng, "lat": lat, "values": vals if isinstance(vals, list) else [vals]}
+        return {
+            "lng": lng,
+            "lat": lat,
+            "values": vals if isinstance(vals, list) else [vals],
+        }
 
     try:
         import rasterio
