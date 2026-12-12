@@ -223,6 +223,37 @@ class TestProjectSpecSerialization:
         assert "pk.secret_token" not in saved_text
         assert "ya29.secret_ee_token" not in saved_text
 
+    def test_from_dict_refuses_load_plugin_by_default_and_redacts_style_url(
+        self,
+    ) -> None:
+        m = MapLibreMap(
+            style="https://api.maptiler.com/maps/streets/style.json?key=SECRET_STYLE_KEY",
+            controls={},
+        )
+        spec = m.to_dict()
+        assert "SECRET_STYLE_KEY" not in json.dumps(spec)
+
+        unsafe_spec = {
+            "schema_version": "1.0",
+            "backend": "maplibre",
+            "center": [0, 0],
+            "zoom": 0,
+            "js_calls": [
+                {
+                    "id": 1,
+                    "method": "loadPlugin",
+                    "args": [],
+                    "kwargs": {"js_code": "alert(1)"},
+                }
+            ],
+        }
+        with pytest.raises(ValueError, match="allow_plugins=True"):
+            MapWidget.from_dict(unsafe_spec)
+
+        trusted = MapWidget.from_dict(unsafe_spec, allow_plugins=True)
+        assert trusted.zoom == 0.0
+        assert any(c["method"] == "loadPlugin" for c in trusted._js_calls)
+
 
 class TestProtocolsAndCapabilities:
     """Tests for MapProtocol and backend capability matrix."""

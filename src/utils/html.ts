@@ -110,13 +110,18 @@ export function renderSafeHtml(value: unknown, allowHtml: boolean = false): stri
 
 /**
  * Validate a CSS color value before interpolating it into an inline style.
- * Falls back to `#888888` if the string contains characters that could break
- * out of a CSS declaration (such as `;`, `"`, `'`, `<`, `>`, or `url(`).
+ * Uses a strict allowlist (hex, rgb/rgba, hsl/hsla, or CSS color keywords)
+ * and falls back to `#888888` on any invalid or injection payload.
  */
 export function sanitizeCssColor(color: unknown, fallback: string = '#888888'): string {
   if (typeof color !== 'string') return fallback;
   const trimmed = color.trim();
-  if (!trimmed || /[;<>'"\\]|url\s*\(|expression\s*\(/i.test(trimmed)) {
+  if (
+    !trimmed ||
+    !/^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%/+-]+\)|hsla?\([\d\s.,%degturnrad/+-]+\)|[a-z]+)$/i.test(
+      trimmed,
+    )
+  ) {
     return fallback;
   }
   return trimmed;

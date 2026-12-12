@@ -113,8 +113,13 @@ def compute_elevation_profile(
         accum = 0.0
         lng, lat = float(line_coords[-1][0]), float(line_coords[-1][1])
         for i, slen in enumerate(seg_lengths):
-            if slen == 0 or accum + slen >= target_d or i == len(seg_lengths) - 1:
-                t = (target_d - accum) / slen if slen > 0 else 0.0
+            if slen == 0:
+                if i < len(seg_lengths) - 1:
+                    continue
+                lng, lat = float(line_coords[i][0]), float(line_coords[i][1])
+                break
+            if accum + slen >= target_d or i == len(seg_lengths) - 1:
+                t = (target_d - accum) / slen
                 t = max(0.0, min(1.0, t))
                 lng = line_coords[i][0] + t * (
                     line_coords[i + 1][0] - line_coords[i][0]
@@ -215,7 +220,13 @@ def inspect_raster_point(source: Any, lng: float, lat: float) -> dict[str, Any]:
         import rasterio
 
         with rasterio.open(str(source)) as ds:
-            vals = list(next(ds.sample([(lng, lat)])))
+            sample_x, sample_y = lng, lat
+            if ds.crs is not None and not ds.crs.is_geographic:
+                from rasterio.warp import transform
+
+                xs, ys = transform("EPSG:4326", ds.crs, [lng], [lat])
+                sample_x, sample_y = float(xs[0]), float(ys[0])
+            vals = list(next(ds.sample([(sample_x, sample_y)])))
             return {
                 "lng": lng,
                 "lat": lat,

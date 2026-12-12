@@ -188,6 +188,17 @@ class TestOGCAndEnterpriseProtocols:
         ql = build_overpass_query({"amenity": "cafe"}, [-122.45, 37.75, -122.4, 37.8])
         assert '["amenity"="cafe"]' in ql
 
+        escaped_ql = build_overpass_query(
+            {"amenity": 'cafe"test'}, [-122.45, 37.75, -122.4, 37.8]
+        )
+        assert r"cafe\"test" in escaped_ql
+
+        arcgis_with_token = build_arcgis_query_url(
+            "https://server/FeatureServer/0?token=abc123", where="1=1"
+        )
+        assert "/FeatureServer/0/query?" in arcgis_with_token
+        assert "token=abc123" in arcgis_with_token
+
         fc = overpass_json_to_geojson(
             {
                 "elements": [

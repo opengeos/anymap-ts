@@ -14,8 +14,11 @@ import math
 from typing import Any
 
 from .adapters import (
+    arrow_to_geojson,
     is_arrow_object,
     is_duckdb_relation,
+    is_geodataframe,
+    is_pandas_dataframe,
     is_polars_dataframe,
 )
 
@@ -48,6 +51,40 @@ def _parse_rgba(
     return (51, 136, 255, 210)
 
 
+def _pack_records(
+    records: list[dict[str, Any]],
+    lng_column: str | None,
+    lat_column: str | None,
+    radius: float,
+    radius_column: str | None,
+    lngs: list[float],
+    lats: list[float],
+    radii: list[float],
+) -> None:
+    """Extract lng, lat, and radius columns from a list of record dicts."""
+    if not records:
+        return
+    cols = list(records[0].keys())
+    lc = lng_column or next(
+        (c for c in cols if c.lower() in ("lng", "lon", "longitude", "x")),
+        None,
+    )
+    tc = lat_column or next(
+        (c for c in cols if c.lower() in ("lat", "latitude", "y")), None
+    )
+    if not lc or not tc:
+        raise ValueError("Could not infer longitude/latitude columns.")
+    for row in records:
+        x, y = row.get(lc), row.get(tc)
+        if x is not None and y is not None:
+            fx, fy = float(x), float(y)
+            if math.isfinite(fx) and math.isfinite(fy):
+                lngs.append(fx)
+                lats.append(fy)
+                rv = row.get(radius_column) if radius_column else None
+                radii.append(float(rv) if rv is not None else float(radius))
+
+
 def pack_geoarrow_points(
     data: Any,
     lng_column: str | None = None,
@@ -73,7 +110,33 @@ def pack_geoarrow_points(
     if is_duckdb_relation(data):
         data = data.df()
 
-    if is_arrow_object(data):
+    if is_geodataframe(data):
+        from .utils import to_wgs84
+
+        gdf = to_wgs84(data)
+        has_rad = radius_column is not None and radius_column in gdf.columns
+        for idx, geom in enumerate(gdf.geometry):
+            if geom is None or geom.is_empty:
+                continue
+            pt = geom if geom.geom_type == "Point" else geom.centroid
+            fx, fy = float(pt.x), float(pt.y)
+            if math.isfinite(fx) and math.isfinite(fy):
+                lngs.append(fx)
+                lats.append(fy)
+                if has_rad:
+                    radii.append(float(gdf[radius_column].iloc[idx]))
+                else:
+                    radii.append(float(radius))
+    elif is_polars_dataframe(data) or is_pandas_dataframe(data):
+        records = (
+            data.to_dicts()
+            if is_polars_dataframe(data)
+            else data.to_dict(orient="records")
+        )
+        _pack_records(
+            records, lng_column, lat_column, radius, radius_column, lngs, lats, radii
+        )
+    elif is_arrow_object(data):
         import pyarrow as pa
 
         if not isinstance(data, (pa.Table, pa.RecordBatch)):
@@ -105,49 +168,24 @@ def pack_geoarrow_points(
                             if raw_rad is not None and raw_rad[idx] is not None
                             else float(radius)
                         )
-    elif hasattr(data, "geometry"):
-        from .utils import to_wgs84
-
-        gdf = to_wgs84(data)
-        has_rad = radius_column is not None and radius_column in gdf.columns
-        for idx, geom in enumerate(gdf.geometry):
-            if geom is None or geom.is_empty:
-                continue
-            pt = geom if geom.geom_type == "Point" else geom.centroid
-            fx, fy = float(pt.x), float(pt.y)
-            if math.isfinite(fx) and math.isfinite(fy):
-                lngs.append(fx)
-                lats.append(fy)
-                if has_rad:
-                    radii.append(float(gdf[radius_column].iloc[idx]))
-                else:
-                    radii.append(float(radius))
-    elif is_polars_dataframe(data) or hasattr(data, "to_dict"):
-        records = (
-            data.to_dicts()
-            if is_polars_dataframe(data)
-            else data.to_dict(orient="records")
-        )
-        if records:
-            cols = list(records[0].keys())
-            lc = lng_column or next(
-                (c for c in cols if c.lower() in ("lng", "lon", "longitude", "x")),
-                None,
-            )
-            tc = lat_column or next(
-                (c for c in cols if c.lower() in ("lat", "latitude", "y")), None
-            )
-            if not lc or not tc:
-                raise ValueError("Could not infer longitude/latitude columns.")
-            for row in records:
-                x, y = row.get(lc), row.get(tc)
-                if x is not None and y is not None:
-                    fx, fy = float(x), float(y)
-                    if math.isfinite(fx) and math.isfinite(fy):
-                        lngs.append(fx)
-                        lats.append(fy)
-                        rv = row.get(radius_column) if radius_column else None
+        elif data.num_rows > 0:
+            # Fallback to geometry column extraction (WKT/WKB) for GeoArrow tables
+            fc = arrow_to_geojson(data)
+            for feat in fc.get("features", []):
+                geom = feat.get("geometry") or {}
+                if geom.get("type") == "Point":
+                    coords = geom.get("coordinates") or []
+                    if len(coords) >= 2:
+                        lngs.append(float(coords[0]))
+                        lats.append(float(coords[1]))
+                        props = feat.get("properties") or {}
+                        rv = props.get(radius_column) if radius_column else None
                         radii.append(float(rv) if rv is not None else float(radius))
+    elif hasattr(data, "to_dict"):
+        records = data.to_dict(orient="records")
+        _pack_records(
+            records, lng_column, lat_column, radius, radius_column, lngs, lats, radii
+        )
     elif isinstance(data, dict) and data.get("type") == "FeatureCollection":
         for feat in data.get("features", []):
             geom = feat.get("geometry") or {}

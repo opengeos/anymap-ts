@@ -212,9 +212,24 @@ def bivariate_choropleth(
     for feat in geojson.get("features", []):
         props = dict(feat.get("properties") or {})
         vx, vy = props.get(col_x), props.get(col_y)
-        if vx is not None and vy is not None:
-            bx = _bin(float(vx), breaks_x)
-            by = _bin(float(vy), breaks_y)
+        fx: float | None = None
+        fy: float | None = None
+        if (
+            vx is not None
+            and not isinstance(vx, bool)
+            and vy is not None
+            and not isinstance(vy, bool)
+        ):
+            try:
+                cand_x = float(vx)
+                cand_y = float(vy)
+                if math.isfinite(cand_x) and math.isfinite(cand_y):
+                    fx, fy = cand_x, cand_y
+            except (TypeError, ValueError):
+                fx = fy = None
+        if fx is not None and fy is not None:
+            bx = _bin(fx, breaks_x)
+            by = _bin(fy, breaks_y)
             cls_idx = by * n + bx
             props["_bivar_class"] = f"{bx}-{by}"
             props["_bivar_color"] = pal[cls_idx % len(pal)]

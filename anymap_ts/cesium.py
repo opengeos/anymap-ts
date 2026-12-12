@@ -596,7 +596,7 @@ class CesiumMap(MapWidget):
                 }
                 self._layers = {**self._layers, name: safe_layer}
         else:
-            self.add_3d_tileset(ion_asset_id=ion_asset_id, name=name, **kwargs)
+            self.add_3d_tileset(url=ion_asset_id, name=name, **kwargs)
         return name
 
     def set_terrain_exaggeration(

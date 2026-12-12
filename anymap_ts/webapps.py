@@ -22,10 +22,13 @@ def to_iframe_html(
 ) -> str:
     """Wrap a widget's standalone HTML inside a responsive ``<iframe>``.
 
-    Sets ``sandbox="allow-scripts allow-same-origin"`` by default (required for
-    ES module ``blob:`` imports inside ``srcdoc``) while still restricting
-    top-level navigation, popups, and forms. Pass ``sandbox=None`` to omit the
-    attribute.
+    Sets ``sandbox="allow-scripts allow-same-origin"`` by default because ES
+    module ``blob:`` imports inside ``srcdoc`` require both tokens in modern
+    browsers. Note that combining ``allow-scripts`` with ``allow-same-origin``
+    allows the embedded map document to access its host origin and should be
+    treated as a same-origin trust boundary (only embed trusted map data).
+    Pass ``sandbox=None`` to omit the attribute, or a custom policy string to
+    override it.
     """
     doc = widget.to_html(title=title, use_cdn=use_cdn, cdn_url=cdn_url) or ""
     srcdoc = html_lib.escape(doc, quote=True)
@@ -104,13 +107,12 @@ def to_shiny(
     use_cdn: bool | None = True,
     cdn_url: str | None = None,
 ) -> Any:
-    """Render an anymap-ts map for Shiny for Python (via ``shinywidgets`` or ``shiny.ui.HTML``)."""
-    try:
-        from shinywidgets import render_widget
+    """Render an anymap-ts map as a Shiny UI HTML element (for ``@render.ui``).
 
-        return render_widget(widget)
-    except ImportError:
-        pass
+    For native bidirectional anywidget rendering in Shiny for Python, use
+    ``shinywidgets.output_widget`` with the ``@shinywidgets.render_widget``
+    decorator directly in your server function.
+    """
     iframe = to_iframe_html(
         widget, width=width, height=height, use_cdn=use_cdn, cdn_url=cdn_url
     )

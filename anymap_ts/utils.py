@@ -96,10 +96,10 @@ def to_geojson(data: Any) -> dict:
 
     if is_duckdb_relation(data):
         return duckdb_to_geojson(data)
-    if is_arrow_object(data):
-        return arrow_to_geojson(data)
     if is_polars_dataframe(data) or is_pandas_dataframe(data):
         return dataframe_to_geojson(data)
+    if is_arrow_object(data):
+        return arrow_to_geojson(data)
     if is_pystac_object(data):
         return stac_to_geojson(data)
 

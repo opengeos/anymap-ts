@@ -994,6 +994,7 @@ class MapLibreMap(
                 vmin=vmin,
                 vmax=vmax,
                 nodata=nodata,
+                indexes=indexes,
                 opacity=opacity,
                 fit_bounds=fit_bounds,
                 **kwargs,
@@ -1334,6 +1335,7 @@ class MapLibreMap(
                 vmin=vmin,
                 vmax=vmax,
                 nodata=nodata,
+                indexes=bidx,
                 opacity=opacity,
                 fit_bounds=fit_bounds,
                 **kwargs,
@@ -5079,6 +5081,6 @@ class MapLibreMap(
             "controls": _redact_geoagent_secrets_in_controls(self._controls),
             "draw_data": self._draw_data,
             "plugins": self._plugins,
-            "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
+            "js_calls": _redact_geoagent_secrets_in_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

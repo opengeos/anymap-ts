@@ -30,13 +30,19 @@ const BUDGETS_MB = {
   'mapbox.css': 0.45,
 };
 
+const REQUIRE_ALL = process.env.CI === 'true' || process.argv.includes('--strict');
 let failed = false;
 console.log('Checking anymap-ts static bundle size budgets:');
 
 for (const [filename, maxMb] of Object.entries(BUDGETS_MB)) {
   const filePath = path.join(STATIC_DIR, filename);
   if (!fs.existsSync(filePath)) {
-    console.warn(`  [SKIP] ${filename} (not built)`);
+    if (REQUIRE_ALL) {
+      console.error(`  [MISS] ${filename} (required in CI/strict mode, not built)`);
+      failed = true;
+    } else {
+      console.warn(`  [SKIP] ${filename} (not built)`);
+    }
     continue;
   }
   const bytes = fs.statSync(filePath).size;

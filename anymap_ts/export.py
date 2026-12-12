@@ -113,42 +113,68 @@ def _render_via_playwright_python(
     wait_ms: int,
     as_pdf: bool,
 ) -> bool:
-    """Attempt headless rendering via Python ``playwright.sync_api``."""
+    """Attempt headless rendering via Python ``playwright.sync_api``.
+
+    Runs inside a dedicated worker thread when an asyncio event loop is already
+    active (such as inside a Jupyter notebook cell), and returns ``False`` on
+    runtime failures so the caller can fall back to the Playwright CLI.
+    """
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return False
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            headless=True,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl"],
-        )
-        try:
-            context = browser.new_context(
-                viewport={"width": width, "height": height},
-                device_scale_factor=device_scale_factor,
+    def _run_sync() -> bool:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(
+                headless=True,
+                args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl"],
             )
-            page = context.new_page()
-            page.goto(html_path.resolve().as_uri(), wait_until="load", timeout=60000)
             try:
-                page.wait_for_load_state("networkidle", timeout=10000)
-            except Exception:
-                pass
-            if wait_ms > 0:
-                page.wait_for_timeout(wait_ms)
-            if as_pdf:
-                page.pdf(
-                    path=str(out_path),
-                    width=f"{width}px",
-                    height=f"{height}px",
-                    print_background=True,
+                context = browser.new_context(
+                    viewport={"width": width, "height": height},
+                    device_scale_factor=device_scale_factor,
                 )
-            else:
-                page.screenshot(path=str(out_path), full_page=False)
-        finally:
-            browser.close()
-    return True
+                page = context.new_page()
+                page.goto(
+                    html_path.resolve().as_uri(), wait_until="load", timeout=60000
+                )
+                try:
+                    page.wait_for_load_state("networkidle", timeout=10000)
+                except Exception:
+                    pass
+                if wait_ms > 0:
+                    page.wait_for_timeout(wait_ms)
+                if as_pdf:
+                    page.pdf(
+                        path=str(out_path),
+                        width=f"{width}px",
+                        height=f"{height}px",
+                        print_background=True,
+                    )
+                else:
+                    page.screenshot(path=str(out_path), full_page=False)
+            finally:
+                browser.close()
+        return True
+
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    has_running_loop = False
+    try:
+        asyncio.get_running_loop()
+        has_running_loop = True
+    except RuntimeError:
+        has_running_loop = False
+
+    try:
+        if has_running_loop:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(_run_sync).result()
+        return _run_sync()
+    except Exception:
+        return False
 
 
 def _render_via_playwright_cli(

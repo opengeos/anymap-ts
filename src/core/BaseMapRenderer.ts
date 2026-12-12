@@ -44,6 +44,7 @@ export abstract class BaseMapRenderer<TMap> {
   protected modelListeners: Array<() => void> = [];
   private timelineEl: HTMLDivElement | null = null;
   private timelineTimer: ReturnType<typeof setInterval> | null = null;
+  protected pendingRpcQueue: Array<() => void> = [];
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
   private callChain: Promise<void> | null = null;
@@ -222,13 +223,14 @@ export abstract class BaseMapRenderer<TMap> {
     kwargs: Record<string, unknown>,
   ): void {
     const respond = (result: unknown, error?: string) => {
+      const hasError = error !== undefined;
       if (typeof this.model.send === 'function') {
         try {
           this.model.send({
             type: 'js_rpc_response',
             request_id: requestId,
-            result: error ? null : result,
-            error: error || null,
+            result: hasError ? null : result,
+            error: hasError ? (error || 'RPC failed') : null,
           });
         } catch {
           // Offline / mock models may not support send()
@@ -242,10 +244,19 @@ export abstract class BaseMapRenderer<TMap> {
       return;
     }
 
-    Promise.resolve()
-      .then(() => handler(args, kwargs))
-      .then((res) => respond(res))
-      .catch((err) => respond(null, err instanceof Error ? err.message : String(err)));
+    const runHandler = () => {
+      Promise.resolve(this.callChain)
+        .catch(() => undefined)
+        .then(() => handler(args, kwargs))
+        .then((res) => respond(res))
+        .catch((err) => respond(null, err instanceof Error ? err.message : String(err)));
+    };
+
+    if (!this.isMapReady) {
+      this.pendingRpcQueue.push(runHandler);
+    } else {
+      runHandler();
+    }
   }
 
   /**
@@ -326,6 +337,7 @@ export abstract class BaseMapRenderer<TMap> {
     slider.min = '0';
     slider.max = String(Math.max(0, steps.length - 1));
     slider.value = '0';
+    slider.setAttribute('aria-label', 'Timeline step');
     slider.style.cssText = 'width:180px;cursor:pointer;';
 
     const labelEl = document.createElement('span');
@@ -564,6 +576,13 @@ export abstract class BaseMapRenderer<TMap> {
       this.executeMethod(call.method, call.args, call.kwargs, buffers);
     }
     this.pendingCalls = [];
+    this.pendingCallBuffers.clear();
+    if (this.pendingRpcQueue.length > 0) {
+      const rpcs = this.pendingRpcQueue.splice(0, this.pendingRpcQueue.length);
+      for (const run of rpcs) {
+        run();
+      }
+    }
   }
 
   /**

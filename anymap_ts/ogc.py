@@ -111,8 +111,12 @@ def build_arcgis_query_url(
     result_record_count: int = 1000,
 ) -> str:
     """Build an ArcGIS FeatureServer/MapServer GeoJSON query URL."""
-    base = service_url.rstrip("/")
-    params: dict[str, Any] = {
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(service_url)
+    existing_params = parse_qsl(parts.query, keep_blank_values=True)
+    params: list[tuple[str, str]] = list(existing_params)
+    query_updates: dict[str, Any] = {
         "where": where,
         "outFields": out_fields,
         "f": "geojson",
@@ -120,11 +124,14 @@ def build_arcgis_query_url(
         "resultRecordCount": int(result_record_count),
     }
     if bbox:
-        params["geometry"] = ",".join(str(v) for v in bbox)
-        params["geometryType"] = "esriGeometryEnvelope"
-        params["inSR"] = "4326"
-        params["spatialRel"] = "esriSpatialRelIntersects"
-    return f"{base}/query?{urlencode(params)}"
+        query_updates["geometry"] = ",".join(str(v) for v in bbox)
+        query_updates["geometryType"] = "esriGeometryEnvelope"
+        query_updates["inSR"] = "4326"
+        query_updates["spatialRel"] = "esriSpatialRelIntersects"
+    for k, v in query_updates.items():
+        params.append((k, str(v)))
+    new_path = f"{parts.path.rstrip('/')}/query"
+    return urlunsplit((parts.scheme, parts.netloc, new_path, urlencode(params), ""))
 
 
 def fetch_arcgis_features(
@@ -146,6 +153,11 @@ def fetch_arcgis_features(
     )
 
 
+def _escape_overpass_str(val: str) -> str:
+    """Escape backslashes and double quotes for Overpass QL string literals."""
+    return str(val).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def build_overpass_query(
     tags: dict[str, str | bool],
     bbox: list[float],
@@ -155,10 +167,12 @@ def build_overpass_query(
     west, south, east, north = bbox
     tag_clauses = ""
     for k, v in tags.items():
+        safe_k = _escape_overpass_str(k)
         if v is True:
-            tag_clauses += f'["{k}"]'
+            tag_clauses += f'["{safe_k}"]'
         else:
-            tag_clauses += f'["{k}"="{v}"]'
+            safe_v = _escape_overpass_str(str(v))
+            tag_clauses += f'["{safe_k}"="{safe_v}"]'
     return (
         f"[out:json][timeout:{int(timeout)}];"
         f"(node{tag_clauses}({south},{west},{north},{east});"

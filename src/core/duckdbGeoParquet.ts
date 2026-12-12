@@ -73,6 +73,30 @@ export function rowsToFeatureCollection(rows: Array<Record<string, unknown>>): F
         }
         continue;
       }
+      if (
+        !geometry &&
+        (key === 'geometry' || key === 'geom' || key === 'wkb_geometry') &&
+        val != null
+      ) {
+        if (typeof val === 'string' && val.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(val) as Geometry;
+            if (parsed && typeof parsed.type === 'string') {
+              geometry = parsed;
+              continue;
+            }
+          } catch {
+            // Leave as regular property if not valid GeoJSON
+          }
+        } else if (
+          typeof val === 'object' &&
+          'type' in (val as Record<string, unknown>) &&
+          'coordinates' in (val as Record<string, unknown>)
+        ) {
+          geometry = val as Geometry;
+          continue;
+        }
+      }
       if (typeof val === 'bigint') {
         properties[key] = Number(val);
       } else {
@@ -110,6 +134,7 @@ export interface RemoteGeoParquetOptions {
   /** Trusted SQL WHERE predicate clause. */
   where?: string;
   limit?: number;
+  columns?: string[];
   geometryColumn?: string;
 }
 
@@ -123,10 +148,14 @@ export async function queryRemoteGeoParquet(
   const safeUrl = escapeSqlString(options.url);
 
   if (options.sql) {
-    return executeDuckDBSpatialSql(options.sql);
+    let userSql = options.sql.trim().replace(/;+$/, '');
+    if (options.limit !== undefined && Number.isFinite(options.limit)) {
+      userSql = `SELECT * FROM (${userSql}) AS _q LIMIT ${Math.max(1, Math.floor(options.limit))}`;
+    }
+    return executeDuckDBSpatialSql(userSql);
   }
 
-  // Inspect columns to detect geometry column automatically
+  // Inspect columns to detect geometry column and column type automatically
   const desc = await conn.query(
     `DESCRIBE SELECT * FROM read_parquet('${safeUrl}') LIMIT 0`,
   );
@@ -147,15 +176,19 @@ export async function queryRemoteGeoParquet(
       );
     })?.column_name as string | undefined);
 
+  const requestedCols = options.columns && options.columns.length > 0 ? new Set(options.columns) : null;
   const selectCols: string[] = [];
   for (const r of descRows) {
     const colName = String(r.column_name);
+    const colType = String(r.column_type || '').toUpperCase();
     const quoted = quoteIdent(colName);
     if (geomCol && colName === geomCol) {
-      selectCols.push(
-        `ST_AsGeoJSON(CASE WHEN typeof(${quoted}) = 'BLOB' THEN ST_GeomFromWKB(${quoted}) ELSE ${quoted} END) AS __anymap_geom_json`,
-      );
-    } else {
+      // Avoid DuckDB CASE branch type mismatches between BLOB and GEOMETRY
+      const geomExpr = colType.includes('BLOB')
+        ? `ST_AsGeoJSON(ST_GeomFromWKB(${quoted}))`
+        : `ST_AsGeoJSON(${quoted})`;
+      selectCols.push(`${geomExpr} AS __anymap_geom_json`);
+    } else if (!requestedCols || requestedCols.has(colName)) {
       selectCols.push(quoted);
     }
   }

@@ -51,8 +51,17 @@ def start_static_server(
     host: str = "127.0.0.1",
     port: int = 0,
     restart: bool = False,
+    allow_custom_dir: bool = False,
 ) -> str:
     """Start (or return the URL of) the background localhost static asset server.
+
+    Note:
+        Because the server binds to loopback (``127.0.0.1``) by default, it is
+        intended for local Jupyter sessions where the browser runs on the same
+        machine as the Python kernel (not remote or hosted JupyterHub/Colab).
+        Because responses include permissive CORS headers so browser ES modules
+        can load bundles, serving arbitrary directories outside ``STATIC_DIR``
+        requires passing ``allow_custom_dir=True`` explicitly.
 
     Args:
         static_dir: Directory to serve (defaults to ``anymap_ts/static``).
@@ -60,18 +69,28 @@ def start_static_server(
         port: TCP port (``0`` picks an available ephemeral port).
         restart: If ``True`` and a server is already running with different
             parameters, restart it with the new configuration.
+        allow_custom_dir: Explicit opt-in required when ``static_dir`` points
+            outside the bundled ``anymap_ts/static`` directory.
 
     Returns:
         Base URL such as ``http://127.0.0.1:54321``.
 
     Raises:
-        ValueError: If the server is already running with different parameters
-            and ``restart=False``.
+        ValueError: If ``static_dir`` is outside ``STATIC_DIR`` without
+            ``allow_custom_dir=True``, or if the server is already running with
+            different parameters and ``restart=False``.
     """
     global _server_instance, _server_url, _server_config
-    directory = str(
-        (Path(static_dir) if static_dir is not None else STATIC_DIR).resolve()
-    )
+    resolved_default = STATIC_DIR.resolve()
+    resolved_dir = (
+        Path(static_dir) if static_dir is not None else STATIC_DIR
+    ).resolve()
+    if resolved_dir != resolved_default and not allow_custom_dir:
+        raise ValueError(
+            "Serving a custom static_dir over CORS-enabled localhost HTTP requires "
+            "explicit opt-in via allow_custom_dir=True."
+        )
+    directory = str(resolved_dir)
     with _server_lock:
         if _server_instance is not None and _server_url is not None:
             same_dir = _server_config is not None and _server_config[0] == directory

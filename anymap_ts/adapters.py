@@ -119,10 +119,14 @@ def records_to_geojson(
     cols = list(records[0].keys())
     geom_col = geometry_column
     if geom_col is None:
-        for cand in _WKT_CANDIDATES:
+        geom_candidates = tuple(dict.fromkeys((*_WKT_CANDIDATES, *_WKB_CANDIDATES)))
+        for cand in geom_candidates:
             match = _find_col(cols, (cand,))
             if match is not None:
-                sample = records[0].get(match)
+                sample = next(
+                    (row.get(match) for row in records if row.get(match) is not None),
+                    None,
+                )
                 if isinstance(sample, (str, bytes, bytearray, memoryview, dict)):
                     if _parse_wkt_or_wkb(sample) is not None:
                         geom_col = match
@@ -169,14 +173,20 @@ def is_polars_dataframe(obj: Any) -> bool:
     return mod.startswith("polars") and hasattr(obj, "to_dicts")
 
 
+def is_geodataframe(obj: Any) -> bool:
+    """Check whether ``obj`` is a GeoPandas GeoDataFrame."""
+    mod = getattr(type(obj), "__module__", "")
+    return mod.startswith("geopandas") and hasattr(obj, "geometry")
+
+
 def is_pandas_dataframe(obj: Any) -> bool:
     """Check whether ``obj`` is a plain pandas DataFrame (not GeoDataFrame)."""
     mod = getattr(type(obj), "__module__", "")
     return (
         mod.startswith("pandas")
+        and not is_geodataframe(obj)
         and hasattr(obj, "to_dict")
         and hasattr(obj, "columns")
-        and not hasattr(obj, "geometry")
     )
 
 
@@ -189,11 +199,18 @@ def is_duckdb_relation(obj: Any) -> bool:
 def is_arrow_object(obj: Any) -> bool:
     """Check whether ``obj`` is a PyArrow Table/RecordBatch or GeoArrow stream."""
     mod = getattr(type(obj), "__module__", "")
-    return (
-        mod.startswith("pyarrow")
-        or hasattr(obj, "__arrow_c_stream__")
-        or hasattr(obj, "__arrow_c_array__")
-    )
+    if mod.startswith("pyarrow"):
+        return True
+    # pandas/polars/geopandas/duckdb implement __arrow_c_stream__ in newer
+    # versions; route them through their dedicated adapters so pyarrow is not required.
+    if (
+        is_pandas_dataframe(obj)
+        or is_polars_dataframe(obj)
+        or is_duckdb_relation(obj)
+        or is_geodataframe(obj)
+    ):
+        return False
+    return hasattr(obj, "__arrow_c_stream__") or hasattr(obj, "__arrow_c_array__")
 
 
 def is_pystac_object(obj: Any) -> bool:
@@ -272,12 +289,18 @@ def duckdb_to_geojson(
     )
 
 
+def _quote_sql_ident(name: str) -> str:
+    """Safely double-quote a SQL column identifier for DuckDB."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
 def geoparquet_to_geojson(
     path: str | Path,
     sql: str | None = None,
     where: str | None = None,
     limit: int | None = None,
     columns: list[str] | None = None,
+    geometry_column: str | None = None,
 ) -> dict[str, Any]:
     """Read a local Parquet/GeoParquet file into GeoJSON with optional SQL filtering."""
     path_str = str(path)
@@ -286,26 +309,44 @@ def geoparquet_to_geojson(
     if sql or where or limit is not None:
         try:
             import duckdb
-
+        except ImportError as exc:
+            if sql or where:
+                raise ImportError(
+                    "duckdb is required for SQL/WHERE filtering on local Parquet files. "
+                    "Install with: pip install duckdb"
+                ) from exc
+        else:
             con = duckdb.connect()
             try:
-                con.execute("INSTALL spatial; LOAD spatial;")
-            except Exception:
-                pass
-            if sql:
-                query = sql
-            else:
-                col_expr = ", ".join(columns) if columns else "*"
-                query = f"SELECT {col_expr} FROM read_parquet('{path_str}')"
-                if where:
-                    query += f" WHERE {where}"
-                if limit is not None:
-                    query += f" LIMIT {int(limit)}"
-            df = con.execute(query).df()
-            con.close()
-            return dataframe_to_geojson(df)
-        except ImportError:
-            pass
+                try:
+                    con.execute("INSTALL spatial; LOAD spatial;")
+                except Exception:
+                    pass
+                params: list[Any] = []
+                if sql:
+                    query = sql.strip().rstrip(";")
+                    if limit is not None:
+                        query = f"SELECT * FROM ({query}) AS _q LIMIT {int(limit)}"
+                else:
+                    col_expr = (
+                        ", ".join(_quote_sql_ident(c) for c in columns)
+                        if columns
+                        else "*"
+                    )
+                    query = f"SELECT {col_expr} FROM read_parquet(?)"
+                    params.append(path_str)
+                    if where:
+                        query += f" WHERE {where}"
+                    if limit is not None:
+                        query += f" LIMIT {int(limit)}"
+                df = (
+                    con.execute(query, params).df()
+                    if params
+                    else con.execute(query).df()
+                )
+            finally:
+                con.close()
+            return dataframe_to_geojson(df, geometry_column=geometry_column)
 
     # Try GeoPandas for native GeoParquet CRS reprojection
     try:
@@ -327,7 +368,7 @@ def geoparquet_to_geojson(
         tbl = pq.read_table(path_str, columns=columns)
         if limit is not None:
             tbl = tbl.slice(0, int(limit))
-        return arrow_to_geojson(tbl)
+        return arrow_to_geojson(tbl, geometry_column=geometry_column)
     except ImportError as exc:
         raise ImportError(
             "Reading local GeoParquet requires geopandas, pyarrow, or duckdb."
@@ -354,6 +395,7 @@ def xarray_to_image_overlay(
     vmin: float | None = None,
     vmax: float | None = None,
     nodata: float | None = None,
+    indexes: list[int] | int | None = None,
 ) -> tuple[str, list[float]]:
     """Render an in-memory 2D/3D ``xarray.DataArray`` to a base64 PNG data URL.
 
@@ -399,6 +441,15 @@ def xarray_to_image_overlay(
         ]
 
     arr = np.asarray(da.values, dtype=float)
+    if arr.ndim == 3 and indexes is not None:
+        if isinstance(indexes, int):
+            arr = arr[indexes - 1]
+        elif isinstance(indexes, (list, tuple)):
+            sel = [int(i) - 1 for i in indexes]
+            if len(sel) == 1:
+                arr = arr[sel[0]]
+            else:
+                arr = arr[sel]
     if arr.ndim == 3:
         # Take first band or convert (C, H, W) RGB to (H, W, C)
         if arr.shape[0] in (3, 4):
@@ -430,6 +481,14 @@ def xarray_to_image_overlay(
             yvals = np.asarray(da.coords[name].values, dtype=float)
             if yvals.size >= 2 and yvals[0] < yvals[-1]:
                 rgba = np.flipud(rgba)
+            break
+
+    # Flip horizontally if x coordinate decreases left-to-right
+    for name in ("x", "lon", "longitude"):
+        if name in da.coords:
+            xvals = np.asarray(da.coords[name].values, dtype=float)
+            if xvals.size >= 2 and xvals[0] > xvals[-1]:
+                rgba = np.fliplr(rgba)
             break
 
     buf = io.BytesIO()

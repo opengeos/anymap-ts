@@ -235,7 +235,7 @@ BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
         "zarr_multidim": False,
         "deckgl_layers": False,
         "lidar_point_clouds": True,
-        "terrain_3d": True,
+        "terrain_3d": False,
         "globe_3d": False,
         "gaussian_splatting": False,
         "drawing_editing": False,

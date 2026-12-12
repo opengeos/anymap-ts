@@ -279,6 +279,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     let edited = false;
     let timer = 0;
     let previous = '';
+    let previousSelection = '';
     function snapshot() {
       return k.KeplerGlSchema.getConfigToSave(store.getState().keplerGl.map);
     }
@@ -292,35 +293,44 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       if (!edited || configPending || !model.save_changes) return;
       const saved = snapshot();
       const serialized = JSON.stringify(saved);
-      if (previous === serialized) return;
-      previous = serialized;
-      const local = JSON.parse(serialized);
-      config = local.config;
+      const vis = store.getState()?.keplerGl?.map?.visState;
+      const clickedObj = vis?.clicked?.object ?? null;
+      const selectionSerialized = JSON.stringify(clickedObj);
+      const configChanged = previous !== serialized;
+      const selectionChanged = previousSelection !== selectionSerialized;
+      if (!configChanged && !selectionChanged) return;
       syncing = true;
       try {
-        if (cameraPending) {
-          // The editor snapshot predates the Python move. Preserve the new
-          // camera in config as well as in the standalone traits.
-          Object.assign(local.config.mapState, { longitude: center[0], latitude: center[1], zoom });
-        } else {
-          const { longitude, latitude, zoom: level } = saved.config.mapState;
-          center = [longitude, latitude];
-          zoom = level;
-          model.set('center', center);
-          model.set('zoom', zoom);
+        if (configChanged) {
+          previous = serialized;
+          const local = JSON.parse(serialized);
+          config = local.config;
+          if (cameraPending) {
+            // The editor snapshot predates the Python move. Preserve the new
+            // camera in config as well as in the standalone traits.
+            Object.assign(local.config.mapState, { longitude: center[0], latitude: center[1], zoom });
+          } else {
+            const { longitude, latitude, zoom: level } = saved.config.mapState;
+            center = [longitude, latitude];
+            zoom = level;
+            model.set('center', center);
+            model.set('zoom', zoom);
+          }
+          model.set('config', model.get('config')?.config ? local : config);
         }
-        model.set('config', model.get('config')?.config ? local : config);
-        const vis = store.getState()?.keplerGl?.map?.visState;
         if (vis) {
-          if (Array.isArray(vis.filters)) {
+          if (configChanged && Array.isArray(vis.filters)) {
             model.set('active_filters', vis.filters);
           }
-          if (vis.clicked && vis.clicked.object) {
-            model.set('selected_features', [vis.clicked.object]);
+          if (selectionChanged) {
+            previousSelection = selectionSerialized;
+            model.set('selected_features', clickedObj ? [clickedObj] : []);
           }
         }
         model.save_changes();
-        describeView();
+        if (configChanged) {
+          describeView();
+        }
       } finally {
         syncing = false;
       }

@@ -3050,6 +3050,6 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
             "layers": self._layers,
             "controls": _redact_controls_for_export(self._controls),
             "deckLayers": self._deck_layers,
-            "js_calls": _redact_calls_for_export(self._js_calls),
+            "js_calls": _redact_calls_for_export(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

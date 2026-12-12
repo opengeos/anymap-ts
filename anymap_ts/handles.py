@@ -38,8 +38,12 @@ class LayerHandle:
     def config(self) -> dict[str, Any] | None:
         """Current layer metadata stored on the widget, if available."""
         layers = getattr(self._widget, "_layers", {})
-        if isinstance(layers, dict):
+        if isinstance(layers, dict) and self._layer_id in layers:
             val = layers.get(self._layer_id)
+            return dict(val) if isinstance(val, dict) else None
+        deck_layers = getattr(self._widget, "_deck_layers", {})
+        if isinstance(deck_layers, dict) and self._layer_id in deck_layers:
+            val = deck_layers.get(self._layer_id)
             return dict(val) if isinstance(val, dict) else None
         return None
 

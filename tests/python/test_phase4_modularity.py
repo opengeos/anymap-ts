@@ -57,7 +57,9 @@ class TestLocalStaticServer:
         stop_static_server()
         (tmp_path / "hello.js").write_text("export default 42;", encoding="utf-8")
         try:
-            url = start_static_server(static_dir=tmp_path)
+            with pytest.raises(ValueError, match="allow_custom_dir"):
+                start_static_server(static_dir=tmp_path)
+            url = start_static_server(static_dir=tmp_path, allow_custom_dir=True)
             assert url.startswith("http://127.0.0.1:")
             assert get_static_server_url() == url
             with urlopen(f"{url}/hello.js", timeout=5) as resp:
@@ -87,11 +89,13 @@ class TestLocalStaticServer:
         dir_a.mkdir()
         dir_b.mkdir()
         try:
-            url_a = start_static_server(static_dir=dir_a)
-            assert start_static_server(static_dir=dir_a) == url_a
+            url_a = start_static_server(static_dir=dir_a, allow_custom_dir=True)
+            assert start_static_server(static_dir=dir_a, allow_custom_dir=True) == url_a
             with pytest.raises(ValueError, match="already running"):
-                start_static_server(static_dir=dir_b)
-            url_b = start_static_server(static_dir=dir_b, restart=True)
+                start_static_server(static_dir=dir_b, allow_custom_dir=True)
+            url_b = start_static_server(
+                static_dir=dir_b, restart=True, allow_custom_dir=True
+            )
             assert url_b.startswith("http://127.0.0.1:")
         finally:
             stop_static_server()

@@ -37,6 +37,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     return token;
   }
 
+  private pendingClippingPlanes: Map<string, Cesium.ClippingPlaneCollection> = new Map();
+
   private isAsyncOpActive(key: string, token: number): boolean {
     return !this.destroyed && this.viewer !== null && this.pendingAsyncOps.get(key) === token;
   }
@@ -186,6 +188,24 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
 
     this.viewer.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(center[0], center[1], height),
+    });
+
+    // Sync user camera movements back to current_center / current_zoom traits
+    this.viewer.camera.moveEnd.addEventListener(() => {
+      if (!this.viewer || this.destroyed) return;
+      try {
+        const carto = this.viewer.camera.positionCartographic;
+        if (!carto) return;
+        const lng = Cesium.Math.toDegrees(carto.longitude);
+        const lat = Cesium.Math.toDegrees(carto.latitude);
+        const h = Math.max(1, carto.height);
+        const z = Math.max(0, Math.min(22, Math.log2(40000000 / h)));
+        this.model.set('current_center', [lng, lat]);
+        this.model.set('current_zoom', z);
+        this.model.save_changes();
+      } catch {
+        // Ignore camera sync errors during teardown
+      }
     });
 
     this.isMapReady = true;
@@ -359,6 +379,11 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
 
       this.viewer.scene.primitives.add(tileset);
       this.tilesets.set(name, tileset);
+      const pendingClip = this.pendingClippingPlanes.get(name);
+      if (pendingClip) {
+        tileset.clippingPlanes = pendingClip;
+        this.pendingClippingPlanes.delete(name);
+      }
 
       if (kwargs.flyTo !== false) {
         this.viewer.zoomTo(tileset);
@@ -430,6 +455,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private handleRemoveDataSource(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [name] = args as [string];
     this.cancelAsyncOp(`geojson:${name}`);
+    this.cancelAsyncOp(`datasource:${name}`);
     if (!this.viewer) return;
 
     const dataSource = this.dataSources.get(name);
@@ -578,7 +604,15 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     try {
       const ds = await Cesium.CzmlDataSource.load(source);
       if (!this.isAsyncOpActive(opKey, token) || !this.viewer) return;
+      const existing = this.dataSources.get(name);
+      if (existing) {
+        this.viewer.dataSources.remove(existing);
+      }
       await this.viewer.dataSources.add(ds);
+      if (!this.isAsyncOpActive(opKey, token) || !this.viewer) {
+        this.viewer?.dataSources.remove(ds);
+        return;
+      }
       this.dataSources.set(name, ds);
       if (kwargs.flyTo) {
         await this.viewer.zoomTo(ds);
@@ -602,7 +636,15 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         clampToGround: kwargs.clampToGround !== false,
       });
       if (!this.isAsyncOpActive(opKey, token) || !this.viewer) return;
+      const existing = this.dataSources.get(name);
+      if (existing) {
+        this.viewer.dataSources.remove(existing);
+      }
       await this.viewer.dataSources.add(ds);
+      if (!this.isAsyncOpActive(opKey, token) || !this.viewer) {
+        this.viewer?.dataSources.remove(ds);
+        return;
+      }
       this.dataSources.set(name, ds);
       if (kwargs.flyTo) {
         await this.viewer.zoomTo(ds);
@@ -766,6 +808,9 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       const tileset = this.tilesets.get(target);
       if (tileset) {
         tileset.clippingPlanes = collection;
+        this.pendingClippingPlanes.delete(target);
+      } else {
+        this.pendingClippingPlanes.set(target, collection);
       }
     }
   }
@@ -776,6 +821,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     if (target === 'globe') {
       this.viewer.scene.globe.clippingPlanes?.removeAll();
     } else {
+      this.pendingClippingPlanes.delete(target);
       const tileset = this.tilesets.get(target);
       tileset?.clippingPlanes?.removeAll();
     }

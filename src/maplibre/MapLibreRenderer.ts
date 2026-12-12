@@ -7136,6 +7136,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const url = kwargs.url as string | undefined;
     if (!url) return;
 
+    const token = this.beginAsyncLayerOp(id);
     this.runDetached(
       'addGeoParquetLayer',
       queryRemoteGeoParquet({
@@ -7143,9 +7144,10 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         sql: kwargs.sql as string | undefined,
         where: kwargs.where as string | undefined,
         limit: typeof kwargs.limit === 'number' ? kwargs.limit : undefined,
+        columns: Array.isArray(kwargs.columns) ? (kwargs.columns as string[]) : undefined,
         geometryColumn: kwargs.geometryColumn as string | undefined,
       }).then((geojson) => {
-        if (!this.map) return;
+        if (!this.isAsyncLayerOpActive(id, token) || !this.map) return;
         this.handleAddGeoJSON([], {
           name: id,
           data: geojson,
@@ -7163,10 +7165,11 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const sql = kwargs.sql as string | undefined;
     if (!sql) return;
 
+    const token = this.beginAsyncLayerOp(id);
     this.runDetached(
       'querySql',
       executeDuckDBSpatialSql(sql).then((geojson) => {
-        if (!this.map) return;
+        if (!this.isAsyncLayerOpActive(id, token) || !this.map) return;
         this.handleAddGeoJSON([], {
           name: id,
           data: geojson,
@@ -7187,6 +7190,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const url = kwargs.url as string | undefined;
     if (!url) return;
 
+    const token = this.beginAsyncLayerOp(id);
     this.runDetached(
       'addGaussianSplat',
       createGaussianSplatLayer({
@@ -7200,7 +7204,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         opacity: Number(kwargs.opacity ?? 0.95),
         maxSplats: Number(kwargs.maxSplats ?? 500_000),
       }).then((layer) => {
-        if (!this.map) return;
+        if (!this.isAsyncLayerOpActive(id, token) || !this.map) return;
         if (this.map.getLayer(id)) {
           this.map.removeLayer(id);
         }

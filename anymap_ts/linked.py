@@ -60,7 +60,16 @@ class MapLink:
                     if isinstance(value, (list, tuple)) and len(value) >= 2:
                         coords = [float(value[0]), float(value[1])]
                         if target.center != coords:
-                            target.center = coords
+                            with target.hold_sync():
+                                target.center = coords
+                                if self._sync_zoom and hasattr(source, "zoom"):
+                                    src_z = (
+                                        source.current_zoom
+                                        if getattr(source, "current_center", None)
+                                        else source.zoom
+                                    )
+                                    if isinstance(src_z, (int, float)):
+                                        target.zoom = float(src_z)
                 elif trait in ("zoom", "current_zoom"):
                     if isinstance(value, (int, float)):
                         z = float(value)

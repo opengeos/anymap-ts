@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..adapters import geoparquet_to_geojson, xarray_to_image_overlay
-from ..geoarrow import encode_buffers_base64, pack_geoarrow_points
+from ..geoarrow import pack_geoarrow_points
 
 
 class DataPipelineMixin:
@@ -72,10 +72,14 @@ class DataPipelineMixin:
             "fitBounds": fit_bounds,
             **kwargs,
         }
-        if embed_html_fallback:
-            call_kwargs["buffersBase64"] = encode_buffers_base64(buffers)
-
+        # Note: buffersBase64 is computed lazily in MapWidget._get_export_js_calls()
+        # during to_html()/to_dict() so live notebook sessions avoid duplicating
+        # large binary payloads inside _js_calls.
         self.call_js_method_binary("addGeoArrowLayer", buffers, **call_kwargs)  # type: ignore[attr-defined]
+        if not embed_html_fallback:
+            last_id = self._js_calls[-1].get("id")  # type: ignore[attr-defined]
+            if isinstance(last_id, int):
+                self._binary_replay_buffers.pop(last_id, None)  # type: ignore[attr-defined]
         layers = getattr(self, "_layers", {})
         self._layers = {  # type: ignore[attr-defined]
             **layers,
@@ -134,6 +138,7 @@ class DataPipelineMixin:
                 sql=sql,
                 where=where,
                 limit=limit,
+                columns=columns,
                 geometryColumn=geometry_column,
                 layerType=layer_type,
                 paint=paint,
@@ -148,7 +153,12 @@ class DataPipelineMixin:
             return layer_id
 
         geojson = geoparquet_to_geojson(
-            src_str, sql=sql, where=where, limit=limit, columns=columns
+            src_str,
+            sql=sql,
+            where=where,
+            limit=limit,
+            columns=columns,
+            geometry_column=geometry_column,
         )
         add_fn = getattr(self, "add_geojson", None)
         if callable(add_fn):
@@ -242,6 +252,7 @@ class DataPipelineMixin:
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
+        indexes: list[int] | int | None = None,
         opacity: float = 0.85,
         fit_bounds: bool = True,
         **kwargs: Any,
@@ -253,7 +264,12 @@ class DataPipelineMixin:
         """
         layer_id: str = name or self._next_id("xarray")  # type: ignore[attr-defined]
         data_url, bounds = xarray_to_image_overlay(
-            da, colormap=colormap, vmin=vmin, vmax=vmax, nodata=nodata
+            da,
+            colormap=colormap,
+            vmin=vmin,
+            vmax=vmax,
+            nodata=nodata,
+            indexes=indexes,
         )
         west, south, east, north = bounds
         if hasattr(self, "add_image_layer"):

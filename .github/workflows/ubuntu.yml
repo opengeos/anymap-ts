@@ -33,9 +33,6 @@ jobs:
             - name: Run TypeScript tests
               run: npm test
 
-            - name: Check bundle size budgets
-              run: node scripts/check_bundle_size.mjs
-
             # - name: Install GDAL system dependencies
             #   run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
 
@@ -51,6 +48,9 @@ jobs:
               run: |
                   uv venv --python ${{ matrix.python-version }}
                   uv pip install .[all]
+
+            - name: Check bundle size budgets
+              run: node scripts/check_bundle_size.mjs
 
             - name: Install test dependencies
               run: |

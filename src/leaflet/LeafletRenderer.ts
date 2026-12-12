@@ -456,6 +456,12 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     if (!this.map) return;
     const [layerId] = args as [string];
 
+    const clusterOff = this.clusterHandlers.get(layerId);
+    if (clusterOff) {
+      clusterOff();
+      this.clusterHandlers.delete(layerId);
+    }
+
     const layer = this.layersMap.get(layerId);
     if (layer) {
       if (this.layerControl) {
@@ -1167,7 +1173,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   private drawLayerGroup: L.LayerGroup | null = null;
   private drawnFeatures: Feature[] = [];
   private minimapInstance: LeafletMap | null = null;
-  private clusterHandlers: Array<() => void> = [];
+  private clusterHandlers: Map<string, () => void> = new Map();
   private drawCleanup: (() => void) | null = null;
   private measureCleanup: (() => void) | null = null;
 
@@ -1236,9 +1242,13 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       });
     };
 
+    const prevClusterOff = this.clusterHandlers.get(name);
+    if (prevClusterOff) {
+      prevClusterOff();
+    }
     renderClusters();
     this.map.on('zoomend moveend', renderClusters);
-    this.clusterHandlers.push(() => this.map?.off('zoomend moveend', renderClusters));
+    this.clusterHandlers.set(name, () => this.map?.off('zoomend moveend', renderClusters));
     if (this.layerControl) {
       this.layerControl.addOverlay(group, name);
     }
@@ -1365,7 +1375,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   private syncDrawnFeatures(): void {
     const fc: FeatureCollection = {
       type: 'FeatureCollection',
-      features: this.drawnFeatures,
+      features: [...this.drawnFeatures],
     };
     this.model.set('_draw_data', fc);
     this.model.save_changes();
@@ -1615,7 +1625,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       this.measureCleanup = null;
     }
     this.clusterHandlers.forEach((off) => off());
-    this.clusterHandlers = [];
+    this.clusterHandlers.clear();
     if (this.minimapInstance) {
       this.minimapInstance.remove();
       this.minimapInstance = null;

@@ -429,6 +429,7 @@ class MapboxMap(
                 vmin=vmin,
                 vmax=vmax,
                 nodata=nodata,
+                indexes=indexes,
                 fit_bounds=fit_bounds,
                 **kwargs,
             )
@@ -2462,7 +2463,7 @@ class MapboxMap(
             "controls": self._controls,
             "draw_data": self._draw_data,
             "plugins": self._plugins,
-            "js_calls": self._js_calls,
+            "js_calls": self._get_export_js_calls(),
             "access_token": self.access_token,
         }
         return self._generate_bundle_html(state)

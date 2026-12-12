@@ -134,12 +134,21 @@ def add_time_control(
         loop=loop,
         position=position,
     )
-    widget.on_map_event(
-        "time_control_change",
-        lambda data: (
-            ctrl.set_step(int(data.get("index", 0))) if isinstance(data, dict) else None
-        ),
-    )
+    # Retire any previously registered time_control_change callback on this widget
+    prev_cb = getattr(widget, "_timeline_event_cb", None)
+    if prev_cb is not None and hasattr(widget, "_event_handlers"):
+        handlers = widget._event_handlers.get("time_control_change")
+        if isinstance(handlers, list) and prev_cb in handlers:
+            handlers.remove(prev_cb)
+
+    def _on_time_event(data: Any) -> None:
+        if isinstance(data, dict):
+            ctrl.set_step(int(data.get("index", 0)))
+
+    widget._timeline_event_cb = _on_time_event  # type: ignore[attr-defined]
+    widget.on_map_event("time_control_change", _on_time_event)
+    # Apply the initial step immediately so filter/opacity/callback state matches the bar
+    ctrl.set_step(0)
     return ctrl
 
 

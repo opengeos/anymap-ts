@@ -280,6 +280,7 @@ describe('renderSafeHtml, sanitizeHtml, and sanitizeCssColor', () => {
     expect(sanitizeCssColor('#ff00aa')).toBe('#ff00aa');
     expect(sanitizeCssColor('rgba(10, 20, 30, 0.5)')).toBe('rgba(10, 20, 30, 0.5)');
     expect(sanitizeCssColor('red; background:url(javascript:alert(1))')).toBe('#888888');
+    expect(sanitizeCssColor('red}body{background:red')).toBe('#888888');
     expect(sanitizeCssColor('"><img src=x onerror=alert(1)>')).toBe('#888888');
   });
 });
