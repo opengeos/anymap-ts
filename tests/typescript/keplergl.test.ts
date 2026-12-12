@@ -30,7 +30,7 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
     };
     const updateMap = vi.fn();
     const processRowObject = vi.fn((rows) => rows);
-    Object.assign(win, {
+    const runtime = Object.assign(win, {
       React: { createElement: vi.fn() },
       ReactDOM: {
         createRoot: () => ({ render: vi.fn(), unmount: vi.fn() }),
@@ -48,7 +48,7 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
       },
     });
     frame.dispatchEvent(new Event('load'));
-    frame.onload = null;
+
     win.dispatchEvent(new Event('pointerdown'));
     config.visState.layers[0].config.label = 'After';
     notify();
@@ -71,12 +71,22 @@ it('publishes a pending edit with the newer Python camera and ignores a config e
       vi.advanceTimersByTime(50);
     }
     expect(processRowObject).toHaveBeenCalledTimes(2);
+
+    // Moving an output can reload its iframe without any trait changes.
+    frame.dispatchEvent(new Event('load'));
+    expect(processRowObject).toHaveBeenCalledTimes(3);
+    expect(runtime.KeplerGl.addDataToMap).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        config: { version: 'v1', config: { mapState: camera, visState: config.visState } },
+        datasets: [expect.objectContaining({ data: [{ valueOf: 2, toString: 'field' }] })],
+      }),
+    );
   } finally {
     cleanup();
     el.remove();
     vi.useRealTimers();
   }
-  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  expect(unsubscribe).toHaveBeenCalledTimes(2);
 });
 
 it('handles zoom-only commands and replays unseen lower IDs once', () => {

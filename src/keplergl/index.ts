@@ -188,6 +188,13 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
   }
 
   function mount() {
+    // Moving a notebook output can recreate the iframe document. Retire
+    // the old subscription and populate the fresh store from this view.
+    dispose?.();
+    dispose = undefined;
+    update = undefined;
+    dirty = true;
+    configPending = true;
     const win = frame.contentWindow as Runtime;
     const { React, ReactDOM, ReactRedux, Redux, KeplerGl: k } = win;
     const app = win.document.getElementById('app');

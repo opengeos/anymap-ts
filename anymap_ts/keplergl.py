@@ -345,9 +345,10 @@ class KeplerGLMap(MapWidget):
     def set_config(self, config: Dict) -> None:
         """Replace the KeplerGL configuration.
 
-        Use this method before adding layers and filters from Python.
+        This replaces existing layers and filters. Add new ones afterward.
         A raw call_js_method only updates JavaScript, so a later Python
-        config update replaces its effects.
+        config update replaces its effects, including when a camera change
+        updates the saved map state.
 
         Args:
             config: Configuration dict.
@@ -476,7 +477,7 @@ class KeplerGLMap(MapWidget):
         lat: float,
         zoom: Optional[float] = None,
     ) -> None:
-        """Fly to a location.
+        """Move the camera immediately without animation.
 
         Args:
             lng: Target longitude.
