@@ -145,8 +145,9 @@ class DeckGLMap(MapWidget):
         default_value=True,
     ).tag(sync=True)
 
-    # DeckGL layer tracking
+    # DeckGL layer tracking & initial camera snapshot for live + exported resets
     _deck_layers = traitlets.Dict({}).tag(sync=True)
+    initial_view_state = traitlets.Dict({}).tag(sync=True)
 
     def __init__(
         self,
@@ -213,7 +214,7 @@ class DeckGLMap(MapWidget):
         )
         self._deck_layers = {}
         self._cog_layer_counter = 0
-        self._initial_view_state: Dict[str, Any] = {
+        self.initial_view_state = {
             "longitude": float(center[0]),
             "latitude": float(center[1]),
             "zoom": float(zoom),
@@ -299,11 +300,15 @@ class DeckGLMap(MapWidget):
         Args:
             name: Basemap name or ``basemap-<name>`` layer ID.
         """
-        target_id = (
-            name
-            if name in self._layers
-            else (f"basemap-{name}" if f"basemap-{name}" in self._layers else None)
-        )
+        exact = self._layers.get(name)
+        prefixed_id = f"basemap-{name}"
+        prefixed = self._layers.get(prefixed_id)
+        if isinstance(exact, dict) and exact.get("type") == "basemap":
+            target_id: Optional[str] = name
+        elif isinstance(prefixed, dict) and prefixed.get("type") == "basemap":
+            target_id = prefixed_id
+        else:
+            target_id = None
         if target_id is not None:
             layers = dict(self._layers)
             del layers[target_id]
@@ -3026,7 +3031,7 @@ class DeckGLMap(MapWidget):
             "max_zoom": self.max_zoom,
             "min_pitch": self.min_pitch,
             "max_pitch": self.max_pitch,
-            "initial_view_state": self._initial_view_state,
+            "initial_view_state": self.initial_view_state,
             "view_type": self.view_type,
             "background_color": self.background_color,
             "hover_tooltip": self.hover_tooltip,

@@ -42,6 +42,7 @@ import {
   createBasemapTileLayer,
   createDeckLayer,
   makeAccessor,
+  makeColorAccessor,
   parseColorToRgba,
 } from './DeckGLLayerFactory';
 import { DeckGLUI } from './DeckGLUI';
@@ -56,6 +57,7 @@ interface LayerEntry {
   opacity: number;
   isBasemap: boolean;
   attribution?: string;
+  dataLoadToken: number;
 }
 
 interface TripsAnimationState {
@@ -179,6 +181,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private isSyncingFromView: boolean = false;
   private isDestroyed: boolean = false;
   private isHoveringPickable: boolean = false;
+  private nextDataLoadToken: number = 0;
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     super(model, el);
@@ -443,8 +446,15 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         if (this.isDestroyed) return;
         this.isHoveringPickable = Boolean(info.picked);
         if (info.picked && info.layer?.id === MARKERS_LAYER_ID && info.object) {
+          const tooltipsEnabled =
+            this.tooltipConfig !== false &&
+            !(
+              typeof this.tooltipConfig === 'object' &&
+              this.tooltipConfig !== null &&
+              this.tooltipConfig.enabled === false
+            );
           const marker = info.object as DeckMarkerItem;
-          if (marker.tooltip) {
+          if (tooltipsEnabled && marker.tooltip) {
             this.ui?.showTextTooltip(marker.tooltip, info.x, info.y);
           } else {
             this.ui?.hideTooltip();
@@ -653,13 +663,17 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       if (
         options?.duration &&
         options.duration > 0 &&
-        this.viewType !== 'orthographic'
+        (this.viewType === 'map' || this.viewType === 'globe')
       ) {
         deckViewState.transitionDuration = options.duration;
         deckViewState.transitionInterpolator =
           options.interpolator === 'fly'
             ? new FlyToInterpolator()
-            : new LinearInterpolator(['longitude', 'latitude', 'zoom', 'pitch', 'bearing']);
+            : new LinearInterpolator(
+                this.viewType === 'globe'
+                  ? ['longitude', 'latitude', 'zoom']
+                  : ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
+              );
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       this.map.setProps({ viewState: deckViewState as any });
@@ -858,6 +872,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     layerType: string,
     kwargs: Record<string, unknown>,
     layer: Layer,
+    dataLoadToken?: number,
   ): void {
     const id = layer.id;
     if (layerType !== 'TripsLayer') {
@@ -874,6 +889,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       opacity: (kwargs.opacity as number) ?? (layer.props?.opacity as number | undefined) ?? 1,
       isBasemap: false,
       attribution: kwargs.attribution as string | undefined,
+      dataLoadToken: dataLoadToken ?? ++this.nextDataLoadToken,
     };
     this.layerEntries.set(id, entry);
     this.renderLayers();
@@ -922,6 +938,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       opacity,
       isBasemap: true,
       attribution,
+      dataLoadToken: ++this.nextDataLoadToken,
     });
     this.renderLayers();
   }
@@ -955,16 +972,17 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private handleAddGeoJsonLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
     const wantsFitBounds = kwargs.fitBounds === true;
     const isRemote = typeof kwargs.data === 'string';
-    let createdLayer: Layer | null = null;
+    const loadToken = ++this.nextDataLoadToken;
+    let layerId: string | null = null;
     const layer = createDeckLayer(
       'GeoJsonLayer',
       kwargs,
       wantsFitBounds && isRemote
         ? {
             onDataLoad: (loadedData: unknown) => {
-              if (this.isDestroyed || !createdLayer) return;
-              const current = this.layerEntries.get(createdLayer.id);
-              if (!current || current.layer !== createdLayer) return;
+              if (this.isDestroyed || !layerId) return;
+              const current = this.layerEntries.get(layerId);
+              if (!current || current.dataLoadToken !== loadToken) return;
               const bounds = computeGeoJsonBounds(loadedData);
               if (bounds) {
                 this.handleFitBounds([bounds], { padding: 50, duration: 800 });
@@ -974,8 +992,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         : undefined,
     );
     if (!layer) return;
-    createdLayer = layer;
-    this.addOrReplaceDataLayer('GeoJsonLayer', kwargs, layer);
+    layerId = layer.id;
+    this.addOrReplaceDataLayer('GeoJsonLayer', kwargs, layer, loadToken);
 
     if (wantsFitBounds && !isRemote && kwargs.data && typeof kwargs.data === 'object') {
       const bounds = computeGeoJsonBounds(kwargs.data);
@@ -1062,7 +1080,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       'waypoints',
       (d) => d.waypoints || d.path || d.coordinates,
     );
-    const getColor = makeAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [253, 128, 93]);
+    const getColor = makeColorAccessor(kwargs.getColor ?? kwargs.color, 'color', () => [253, 128, 93]);
     const fadeTrail = (kwargs.fadeTrail as boolean) ?? true;
     const jointRounded = (kwargs.jointRounded as boolean) ?? true;
     const capRounded = (kwargs.capRounded as boolean) ?? true;
@@ -1288,6 +1306,15 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (!entry) return;
 
     const mergedKwargs: Record<string, unknown> = { ...entry.kwargs, ...kwargs, id };
+    const existingTripsCfg =
+      entry.type === 'TripsLayer' ? this.tripsConfigs.get(id) : undefined;
+    if (
+      entry.type === 'TripsLayer' &&
+      typeof kwargs.currentTime !== 'number' &&
+      existingTripsCfg
+    ) {
+      mergedKwargs.currentTime = existingTripsCfg.currentTime;
+    }
     const callbacks =
       entry.type === 'COGLayer'
         ? this.buildCogCallbacks(id, mergedKwargs.fitBounds !== false)
@@ -1301,7 +1328,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (typeof kwargs.opacity === 'number') entry.opacity = kwargs.opacity;
 
     if (entry.type === 'TripsLayer') {
-      const existingCfg = this.tripsConfigs.get(id);
+      const existingCfg = existingTripsCfg;
       const data = (mergedKwargs.data as unknown[]) || existingCfg?.data || [];
       const getTimestamps = makeAccessor(
         mergedKwargs.getTimestamps,
@@ -1313,7 +1340,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         'waypoints',
         (d) => d.waypoints || d.path || d.coordinates,
       );
-      const getColor = makeAccessor(
+      const getColor = makeColorAccessor(
         mergedKwargs.getColor ?? mergedKwargs.color,
         'color',
         () => [253, 128, 93],

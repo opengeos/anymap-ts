@@ -147,6 +147,43 @@ export function expandTileUrls(
 /**
  * Parse a hex color, rgb/rgba string, or RGB/RGBA array into `[r, g, b, a]`.
  */
+function tryParseCssColor(color: string): [number, number, number, number] | null {
+  const trimmed = color.trim();
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(trimmed);
+  if (hexMatch) {
+    let hex = hexMatch[1];
+    if (hex.length === 3) {
+      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) : 255;
+    return [r, g, b, a];
+  }
+  const rgbMatch =
+    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(
+      trimmed,
+    );
+  if (rgbMatch) {
+    const alpha =
+      rgbMatch[4] !== undefined
+        ? Math.round(
+            Number(rgbMatch[4]) <= 1
+              ? Number(rgbMatch[4]) * 255
+              : Number(rgbMatch[4]),
+          )
+        : 255;
+    return [
+      Number(rgbMatch[1]),
+      Number(rgbMatch[2]),
+      Number(rgbMatch[3]),
+      alpha,
+    ];
+  }
+  return null;
+}
+
 export function parseColorToRgba(
   color: unknown,
   fallback: [number, number, number, number] = [51, 136, 255, 220],
@@ -160,41 +197,36 @@ export function parseColorToRgba(
     ];
   }
   if (typeof color === 'string') {
-    const trimmed = color.trim();
-    const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(trimmed);
-    if (hexMatch) {
-      let hex = hexMatch[1];
-      if (hex.length === 3) {
-        hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
-      }
-      const r = parseInt(hex.slice(0, 2), 16);
-      const g = parseInt(hex.slice(2, 4), 16);
-      const b = parseInt(hex.slice(4, 6), 16);
-      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) : 255;
-      return [r, g, b, a];
-    }
-    const rgbMatch =
-      /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(
-        trimmed,
-      );
-    if (rgbMatch) {
-      const alpha =
-        rgbMatch[4] !== undefined
-          ? Math.round(
-              Number(rgbMatch[4]) <= 1
-                ? Number(rgbMatch[4]) * 255
-                : Number(rgbMatch[4]),
-            )
-          : 255;
-      return [
-        Number(rgbMatch[1]),
-        Number(rgbMatch[2]),
-        Number(rgbMatch[3]),
-        alpha,
-      ];
-    }
+    const parsed = tryParseCssColor(color);
+    if (parsed) return parsed;
   }
   return fallback;
+}
+
+/**
+ * Build a deck.gl color accessor that parses CSS hex/rgb(a) color strings as
+ * constant RGBA tuples while preserving field-name property lookup and
+ * function/array accessors.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function makeColorAccessor(value: unknown, defaultProp: string, fallbackFn?: (d: any) => any): any {
+  if (typeof value === 'string') {
+    const parsed = tryParseCssColor(value);
+    if (parsed) {
+      return parsed;
+    }
+    const fieldAccessor = makeAccessor(value, defaultProp, fallbackFn);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (d: any) => {
+      const resolved = fieldAccessor(d);
+      if (typeof resolved === 'string') {
+        const parsedField = tryParseCssColor(resolved);
+        if (parsedField) return parsedField;
+      }
+      return resolved ?? (fallbackFn ? fallbackFn(d) : undefined);
+    };
+  }
+  return makeAccessor(value, defaultProp, fallbackFn);
 }
 
 /**
@@ -373,12 +405,12 @@ export function createDeckLayer(
         lineWidthMinPixels: (kwargs.lineWidthMinPixels as number) ?? 1,
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
         getRadius: makeAccessor(kwargs.getRadius ?? kwargs.radius, 'radius', () => 5),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 200],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [255, 255, 255, 255],
@@ -410,12 +442,12 @@ export function createDeckLayer(
           'target',
           (d) => d.target || d.to || d.targetPosition,
         ),
-        getSourceColor: makeAccessor(
+        getSourceColor: makeColorAccessor(
           kwargs.getSourceColor ?? kwargs.sourceColor,
           'sourceColor',
           () => [51, 136, 255, 255],
         ),
-        getTargetColor: makeAccessor(
+        getTargetColor: makeColorAccessor(
           kwargs.getTargetColor ?? kwargs.targetColor,
           'targetColor',
           () => [255, 136, 51, 255],
@@ -446,7 +478,7 @@ export function createDeckLayer(
           'targetPosition',
           (d) => d.targetPosition || d.target || d.to,
         ),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [51, 136, 255, 200],
@@ -470,7 +502,7 @@ export function createDeckLayer(
         widthScale: (kwargs.widthScale as number) ?? 1,
         widthMinPixels: (kwargs.widthMinPixels as number) ?? 1,
         getPath: makeAccessor(kwargs.getPath, 'path', (d) => d.path || d.coordinates),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [51, 136, 255, 200],
@@ -504,12 +536,12 @@ export function createDeckLayer(
           (d) => d.polygon || d.contour || d.coordinates,
         ),
         getElevation: makeAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 255, 255],
@@ -540,12 +572,12 @@ export function createDeckLayer(
           'polygon',
           (d) => d.polygon || d.contour || d.coordinates,
         ),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -658,7 +690,7 @@ export function createDeckLayer(
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
         getIcon: useDefaultAtlas ? () => 'marker' : iconAccessor,
         getSize: makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 24),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [255, 255, 255, 255],
@@ -686,7 +718,7 @@ export function createDeckLayer(
           (d) => String(d.text ?? d.label ?? d.name ?? ''),
         ),
         getSize: makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 14),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [255, 255, 255, 255],
@@ -721,12 +753,12 @@ export function createDeckLayer(
         wireframe: (kwargs.wireframe as boolean) ?? false,
         lineWidthMinPixels: (kwargs.lineWidthMinPixels as number) ?? 1,
         pointRadiusMinPixels: (kwargs.pointRadiusMinPixels as number) ?? 2,
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -807,7 +839,7 @@ export function createDeckLayer(
           (d) => d.position || d.coordinates || [d.x, d.y, d.z],
         ),
         getNormal: makeAccessor(kwargs.getNormal, 'normal', () => [0, 0, 1]),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [255, 255, 255, 255],
@@ -848,7 +880,7 @@ export function createDeckLayer(
           (d) => d.waypoints || d.path || d.coordinates,
         ),
         getTimestamps: makeAccessor(kwargs.getTimestamps, 'timestamps', (d) => d.timestamps),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [253, 128, 93],
@@ -900,12 +932,12 @@ export function createDeckLayer(
         stroked: (kwargs.stroked as boolean) ?? false,
         wireframe: (kwargs.wireframe as boolean) ?? false,
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [255, 140, 0, 200],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -932,7 +964,7 @@ export function createDeckLayer(
         elevationScale: (kwargs.elevationScale as number) ?? 1,
         coverage: (kwargs.coverage as number) ?? 1,
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [255, 140, 0, 200],
@@ -994,12 +1026,12 @@ export function createDeckLayer(
         visible,
         opacity: (kwargs.opacity as number) ?? 1,
         binary: (kwargs.binary as boolean) ?? true,
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -1086,12 +1118,12 @@ export function createDeckLayer(
           'target',
           (d) => d.target || d.to || d.targetPosition,
         ),
-        getSourceColor: makeAccessor(
+        getSourceColor: makeColorAccessor(
           kwargs.getSourceColor ?? kwargs.sourceColor,
           'sourceColor',
           () => [51, 136, 255, 255],
         ),
-        getTargetColor: makeAccessor(
+        getTargetColor: makeColorAccessor(
           kwargs.getTargetColor ?? kwargs.targetColor,
           'targetColor',
           () => [255, 136, 51, 255],
@@ -1128,12 +1160,12 @@ export function createDeckLayer(
           'hexagon',
           (d) => d.hexagon || d.h3 || d.h3Index,
         ),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -1164,12 +1196,12 @@ export function createDeckLayer(
           'hexagons',
           (d) => d.hexagons || d.h3Indexes,
         ),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -1202,12 +1234,12 @@ export function createDeckLayer(
           's2Token',
           (d) => d.s2Token || d.token || d.s2,
         ),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -1237,12 +1269,12 @@ export function createDeckLayer(
         wireframe: (kwargs.wireframe as boolean) ?? false,
         elevationScale: (kwargs.elevationScale as number) ?? 1,
         getQuadkey: makeAccessor(kwargs.getQuadkey, 'quadkey', (d) => d.quadkey || d.key),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -1272,12 +1304,12 @@ export function createDeckLayer(
         wireframe: (kwargs.wireframe as boolean) ?? false,
         elevationScale: (kwargs.elevationScale as number) ?? 1,
         getGeohash: makeAccessor(kwargs.getGeohash, 'geohash', (d) => d.geohash || d.hash),
-        getFillColor: makeAccessor(
+        getFillColor: makeColorAccessor(
           kwargs.getFillColor ?? kwargs.fillColor,
           'fillColor',
           () => [51, 136, 255, 128],
         ),
-        getLineColor: makeAccessor(
+        getLineColor: makeColorAccessor(
           kwargs.getLineColor ?? kwargs.lineColor,
           'lineColor',
           () => [0, 0, 0, 255],
@@ -1323,7 +1355,7 @@ export function createDeckLayer(
         wireframe: (kwargs.wireframe as boolean) ?? false,
         material: kwargs.material ?? true,
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [255, 255, 255, 255],
@@ -1361,7 +1393,7 @@ export function createDeckLayer(
         sizeMaxPixels: (kwargs.sizeMaxPixels as number) ?? Number.MAX_SAFE_INTEGER,
         _lighting: (kwargs._lighting as string) ?? 'pbr',
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
-        getColor: makeAccessor(
+        getColor: makeColorAccessor(
           kwargs.getColor ?? kwargs.color,
           'color',
           () => [255, 255, 255, 255],

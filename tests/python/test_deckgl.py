@@ -27,6 +27,7 @@ class TestDeckGLInit:
         assert m.view_type == "map"
         assert m.background_color == "#0d1117"
         assert m.hover_tooltip is True
+        # Inherited from ipywidgets.DOMWidget; must stay None (not clobbered)
         assert m.tooltip is None
 
     def test_custom_init(self):
@@ -47,6 +48,7 @@ class TestDeckGLInit:
         assert m.view_type == "globe"
         assert m.background_color == "#111111"
         assert m.hover_tooltip is False
+        # Inherited from ipywidgets.DOMWidget; must stay None (not clobbered)
         assert m.tooltip is None
 
     def test_default_controls_and_initial_basemap(self):
@@ -302,7 +304,7 @@ class TestDeckGLControlsAndCamera:
         m2.add_basemap("flatten")
         assert "basemap-flatten" in m2._layers
 
-    def test_remove_basemap_with_basemap_prefix(self):
+    def test_remove_basemap_with_basemap_prefix(self, geojson_point):
         m = DeckGLMap(controls={})
         m.add_basemap(
             "https://tile.openstreetmap.org/{z}/{x}/{y}.png", name="basemap-custom"
@@ -310,6 +312,15 @@ class TestDeckGLControlsAndCamera:
         assert "basemap-basemap-custom" in m._layers
         m.remove_basemap("basemap-custom")
         assert "basemap-basemap-custom" not in m._layers
+
+        # Removing a basemap with the same name as a vector preserves the vector
+        m.add_vector(geojson_point, name="shared")
+        m.add_basemap("https://tile.openstreetmap.org/{z}/{x}/{y}.png", name="shared")
+        assert "shared" in m._layers
+        assert "basemap-shared" in m._layers
+        m.remove_basemap("shared")
+        assert "basemap-shared" not in m._layers
+        assert "shared" in m._layers
 
     def test_stac_layer_route_and_repeated_assets(self):
         m = DeckGLMap(controls={})
@@ -353,6 +364,7 @@ class TestDeckGLControlsAndCamera:
             center=(-122.4, 37.8), zoom=10, pitch=35, view_type="map", controls={}
         )
         m.set_pitch(60)
+        assert m.initial_view_state["pitch"] == 35.0
         m.add_basemap("CartoDB.DarkMatter")
         m.add_scatterplot_layer([{"coordinates": [-122.4, 37.8]}], name="pts")
         html = m.to_html(title="Standalone DeckGL")

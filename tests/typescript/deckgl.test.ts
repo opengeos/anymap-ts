@@ -697,6 +697,98 @@ describe('DeckGLRenderer standalone integration', () => {
     expect(attrEl.textContent).not.toContain('<a');
     expect(attrEl.textContent).not.toContain('&copy;');
 
+    // 6. Disabled tooltips suppress marker tooltips too
+    sendCall(model, 11, 'setTooltip', [false]);
+    onHover({
+      picked: true,
+      x: 80,
+      y: 80,
+      layer: { id: '__anymap_deckgl_markers__' },
+      object: { id: 'mk-tip', tooltip: 'Should Stay Hidden' },
+    });
+    expect(tipEl.style.display).toBe('none');
+
+    sendCall(model, 12, 'setTooltip', [{ enabled: false }]);
+    onHover({
+      picked: true,
+      x: 80,
+      y: 80,
+      layer: { id: '__anymap_deckgl_markers__' },
+      object: { id: 'mk-tip', tooltip: 'Still Hidden' },
+    });
+    expect(tipEl.style.display).toBe('none');
+
+    // 7. Transitions are skipped for orbit/first-person views to avoid interpolator errors
+    sendCall(model, 13, 'setView', ['orbit']);
+    sendCall(model, 14, 'flyTo', [-122.4, 37.8], { zoom: 8, duration: 500 });
+    const orbitProps = deck.setProps.mock.calls.at(-1)?.[0] as {
+      viewState: Record<string, unknown>;
+    };
+    expect(orbitProps.viewState.transitionDuration).toBeUndefined();
+    expect(orbitProps.viewState.transitionInterpolator).toBeUndefined();
+
+    sendCall(model, 15, 'setView', ['first-person']);
+    sendCall(model, 16, 'flyTo', [-122.4, 37.8], { zoom: 8, duration: 500 });
+    const fpFlyProps = deck.setProps.mock.calls.at(-1)?.[0] as {
+      viewState: Record<string, unknown>;
+    };
+    expect(fpFlyProps.viewState.transitionDuration).toBeUndefined();
+    expect(fpFlyProps.viewState.transitionInterpolator).toBeUndefined();
+
+    // 8. Remote GeoJSON fitBounds survives opacity/visibility clones before onDataLoad resolves
+    sendCall(model, 17, 'setView', ['map']);
+    sendCall(model, 18, 'addGeoJsonLayer', [], {
+      id: 'remote-geo',
+      data: 'https://example.com/data.geojson',
+      fitBounds: true,
+    });
+    const layersBeforeOpacity = deck.setProps.mock.calls.at(-1)?.[0]?.layers as Array<{
+      id: string;
+      props?: { onDataLoad?: (d: unknown) => void };
+    }>;
+    const remoteGeoLayer = layersBeforeOpacity.find((l) => l.id === 'remote-geo');
+    expect(remoteGeoLayer?.props?.onDataLoad).toBeTypeOf('function');
+
+    // Clone layer via opacity update before data finishes loading
+    sendCall(model, 19, 'setDeckLayerOpacity', ['remote-geo', 0.4]);
+    const lngBeforeLoad = renderer.getViewState().longitude;
+    remoteGeoLayer?.props?.onDataLoad?.({
+      type: 'FeatureCollection',
+      features: [
+        { type: 'Feature', geometry: { type: 'Point', coordinates: [10, 20] }, properties: {} },
+        { type: 'Feature', geometry: { type: 'Point', coordinates: [12, 22] }, properties: {} },
+      ],
+    });
+    expect(renderer.getViewState().longitude).not.toBe(lngBeforeLoad);
+    expect(Math.round(renderer.getViewState().longitude)).toBe(11);
+
+    // 9. Static TripsLayer keeps seeked currentTime across updateDeckLayer
+    sendCall(model, 20, 'addTripsLayer', [], {
+      id: 'static-trips',
+      data: [{ waypoints: [[-122.4, 37.8], [-122.5, 37.7]], timestamps: [0, 100] }],
+      animate: false,
+      currentTime: 0,
+    });
+    sendCall(model, 21, 'setTripsTime', ['static-trips', 75]);
+    sendCall(model, 22, 'updateDeckLayer', [], { id: 'static-trips', getColor: '#00ff88' });
+    const rebuiltLayers = deck.setProps.mock.calls.at(-1)?.[0]?.layers as Array<{
+      id: string;
+      props?: { currentTime?: number };
+    }>;
+    const rebuiltTrips = rebuiltLayers.find((l) => l.id === 'static-trips');
+    expect(rebuiltTrips?.props?.currentTime).toBe(75);
+
+    // 10. CSS hex color strings are parsed to RGBA tuples in color accessors
+    const hexScatter = createDeckLayer('ScatterplotLayer', {
+      id: 'hex-scatter',
+      data: [{ coordinates: [-122.4, 37.8], myColor: '#00ff00' }],
+      getFillColor: '#ff8800',
+      getLineColor: 'myColor',
+    });
+    expect(hexScatter?.props.getFillColor).toEqual([255, 136, 0, 255]);
+    const lineColorAccessor = hexScatter?.props.getLineColor as (d: unknown) => unknown;
+    expect(lineColorAccessor({ myColor: '#00ff00' })).toEqual([0, 255, 0, 255]);
+
     renderer.destroy();
   });
 });
