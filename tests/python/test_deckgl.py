@@ -161,11 +161,19 @@ class TestDeckGLLayers:
         m.add_grid_layer(data, name="grid")
         assert "grid" in m._deck_layers
 
-    def test_add_geojson_layer(self, geojson_point):
+    def test_add_geojson_layer(self, geojson_point, tmp_path, monkeypatch):
         m = DeckGLMap(controls={})
         fc = {"type": "FeatureCollection", "features": [geojson_point]}
         m.add_geojson_layer(fc, name="deck-geo")
         assert "deck-geo" in m._deck_layers
+
+        # Non-JSON local vector file paths route through to_geojson
+        gpkg = tmp_path / "sample.gpkg"
+        gpkg.write_bytes(b"placeholder")
+        monkeypatch.setattr("anymap_ts.deckgl.to_geojson", lambda _p: fc)
+        m.add_geojson_layer(gpkg, name="deck-gpkg")
+        call = [c for c in m._js_calls if c["method"] == "addGeoJsonLayer"][-1]
+        assert call["kwargs"]["data"] == fc
 
     def test_add_trips_and_animation_controls(self):
         m = DeckGLMap(controls={})

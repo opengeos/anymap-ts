@@ -860,6 +860,10 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     layer: Layer,
   ): void {
     const id = layer.id;
+    if (layerType !== 'TripsLayer') {
+      this.stopTripsAnimation(id);
+      this.tripsConfigs.delete(id);
+    }
     const entry: LayerEntry = {
       id,
       type: layerType,

@@ -645,6 +645,58 @@ describe('DeckGLRenderer standalone integration', () => {
     expect(dragProps.viewState.transitionDuration).toBeUndefined();
     expect(dragProps.viewState.transitionInterpolator).toBeUndefined();
 
+    // 4. Replacing a running TripsLayer with another layer type stops its animation
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    globalThis.cancelAnimationFrame = vi.fn();
+    try {
+      sendCall(model, 7, 'addTripsLayer', [], {
+        id: 'shared-id',
+        data: [{ waypoints: [[-122.4, 37.8], [-122.5, 37.7]], timestamps: [0, 100] }],
+        animate: true,
+        speed: 10,
+      });
+      expect(rafCallbacks.length).toBeGreaterThan(0);
+
+      // Replace with a ScatterplotLayer using the same ID
+      sendCall(model, 8, 'addScatterplotLayer', [], {
+        id: 'shared-id',
+        data: [{ coordinates: [-122.4, 37.8] }],
+      });
+      expect(globalThis.cancelAnimationFrame).toHaveBeenCalled();
+
+      // Even if a stale queued rAF fires, it must not overwrite the ScatterplotLayer
+      const staleCb = rafCallbacks[0];
+      staleCb(performance.now() + 500);
+      const finalLayers = deck.setProps.mock.calls.at(-1)?.[0]?.layers as Array<{
+        id: string;
+        constructor?: { name?: string };
+      }>;
+      const replaced = finalLayers.find((l) => l.id === 'shared-id');
+      expect(replaced).toBeDefined();
+      expect(replaced?.constructor?.name).toBe('ScatterplotLayer');
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    }
+
+    // 5. HTML attribution markup is decoded to plain text without raw tags
+    sendCall(model, 9, 'addControl', ['attribution'], { position: 'bottom-right' });
+    sendCall(model, 10, 'addBasemap', ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], {
+      id: 'basemap-html-attr',
+      name: 'OSM',
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    });
+    const attrEl = container.querySelector('.anymap-deckgl-attribution') as HTMLDivElement;
+    expect(attrEl.textContent).toContain('© OpenStreetMap contributors');
+    expect(attrEl.textContent).not.toContain('<a');
+    expect(attrEl.textContent).not.toContain('&copy;');
+
     renderer.destroy();
   });
 });

@@ -467,6 +467,18 @@ class DeckGLMap(MapWidget):
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity (0-1).
             **kwargs: Additional PointCloudLayer props.
+
+        Example:
+            >>> m = DeckGLMap()
+            >>> points = [
+            ...     {"position": [-122.4, 37.8, 100], "color": [255, 0, 0]},
+            ...     {"position": [-122.5, 37.7, 200], "color": [0, 255, 0]},
+            ... ]
+            >>> m.add_point_cloud_layer(
+            ...     data=points,
+            ...     point_size=5,
+            ...     get_color="color",
+            ... )
         """
         layer_id = name or self._next_id("pointcloud")
         processed_data = self._process_deck_data(data)
@@ -890,7 +902,8 @@ class DeckGLMap(MapWidget):
             get_color: Accessor for text color ``[r, g, b, a]``.
             get_angle: Accessor for text rotation in degrees.
             text_anchor: Horizontal alignment (``'start'``, ``'middle'``, ``'end'``).
-            alignment_baseline: Vertical alignment (``'top'``, ``'center'``, ``'bottom'``).
+            alignment_baseline: Vertical alignment
+                (``'top'``, ``'center'``, ``'bottom'``).
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity.
             **kwargs: Additional layer props.
@@ -965,7 +978,15 @@ class DeckGLMap(MapWidget):
             **kwargs: Additional layer props.
         """
         layer_id = name or self._next_id("geojson")
-        processed_data = self._process_deck_data(data)
+        if (
+            isinstance(data, (str, Path))
+            and not str(data).startswith(("http://", "https://"))
+            and Path(data).exists()
+            and Path(data).suffix.lower() not in (".geojson", ".json")
+        ):
+            processed_data = to_geojson(data)
+        else:
+            processed_data = self._process_deck_data(data)
 
         self.call_js_method(
             "addGeoJsonLayer",
@@ -1172,6 +1193,16 @@ class DeckGLMap(MapWidget):
             data: Array of data objects, GeoJSON, or URL.
             name: Layer ID. If None, auto-generated from ``layer_type``.
             **kwargs: Layer-specific properties passed directly to deck.gl.
+
+        Example:
+            >>> m = DeckGLMap()
+            >>> m.add_deckgl_layer(
+            ...     "LineLayer",
+            ...     data=lines_data,
+            ...     getSourcePosition="source",
+            ...     getTargetPosition="target",
+            ...     getColor=[0, 128, 255],
+            ... )
         """
         layer_type_clean = layer_type.replace("Layer", "")
         prefix = layer_type_clean.lower()
@@ -1227,6 +1258,16 @@ class DeckGLMap(MapWidget):
             animate: Whether to continuously animate the trips loop.
             animation_speed: Timestamp units per second when animating.
             **kwargs: Additional TripsLayer props.
+
+        Example:
+            >>> m = DeckGLMap()
+            >>> trips = [
+            ...     {
+            ...         "waypoints": [[-122.4, 37.8], [-122.5, 37.7]],
+            ...         "timestamps": [0, 100],
+            ...     }
+            ... ]
+            >>> m.add_trips_layer(data=trips, trail_length=180, current_time=50)
         """
         layer_id = name or self._next_id("trips")
         processed_data = self._process_deck_data(data)
@@ -1305,6 +1346,16 @@ class DeckGLMap(MapWidget):
             pickable: Whether layer responds to hover/click.
             opacity: Layer opacity (0-1).
             **kwargs: Additional LineLayer props.
+
+        Example:
+            >>> m = DeckGLMap()
+            >>> lines = [
+            ...     {
+            ...         "sourcePosition": [-122.4, 37.8],
+            ...         "targetPosition": [-122.5, 37.7],
+            ...     },
+            ... ]
+            >>> m.add_line_layer(data=lines, get_color=[0, 128, 255], get_width=2)
         """
         layer_id = name or self._next_id("line")
         processed_data = self._process_deck_data(data)
@@ -1359,6 +1410,14 @@ class DeckGLMap(MapWidget):
             before_id: Deprecated. Standalone DeckGL renders layers in insertion
                 order; passing ``before_id`` emits a ``DeprecationWarning``.
             **kwargs: Additional COGLayer props.
+
+        Example:
+            >>> m = DeckGLMap()
+            >>> m.add_cog_layer(
+            ...     "https://example.com/landcover.tif",
+            ...     name="landcover",
+            ...     opacity=0.8,
+            ... )
         """
         if before_id is not None:
             warnings.warn(
@@ -1443,11 +1502,13 @@ class DeckGLMap(MapWidget):
                             break
                 if not stac_url:
                     raise ValueError(
-                        "STAC item must have a self_href or self link for tile generation"
+                        "STAC item must have a self_href or self link for "
+                        "tile generation"
                     )
             else:
                 raise ValueError(
-                    "Item must be a pystac Item object with to_dict() and self_href attributes"
+                    "Item must be a pystac Item object with to_dict() and "
+                    "self_href attributes"
                 )
         else:
             stac_url = url
@@ -1464,8 +1525,9 @@ class DeckGLMap(MapWidget):
                 raise ValueError("rescale must be a list of two values [min, max]")
 
         query_string = urlencode(tile_params, doseq=True)
+        endpoint = titiler_endpoint.rstrip("/")
         tile_url = (
-            f"{titiler_endpoint.rstrip('/')}/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}"
+            f"{endpoint}/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}"
             f"?{query_string}"
         )
         layer_name = layer_id or self._next_id("stac")
@@ -1555,7 +1617,27 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a column layer for 3D column/bar visualization."""
+        """Add a column layer for 3D column/bar visualization.
+
+        Args:
+            data: Array of data objects with position coordinates.
+            name: Layer ID.
+            get_position: Accessor for column position ``[lng, lat]``.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_elevation: Accessor for column height.
+            radius: Column radius in meters.
+            disk_resolution: Number of sides for column polygon.
+            elevation_scale: Elevation multiplier.
+            coverage: Column coverage (0-1).
+            extruded: Whether to extrude columns.
+            filled: Whether to fill columns.
+            stroked: Whether to stroke columns.
+            wireframe: Whether to render as wireframe.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional ColumnLayer props.
+        """
         layer_id = name or self._next_id("column")
         processed_data = self._process_deck_data(data)
 
@@ -1600,7 +1682,22 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a grid cell layer for pre-aggregated grid visualization."""
+        """Add a grid cell layer for pre-aggregated grid visualization.
+
+        Args:
+            data: Array of data objects with position coordinates.
+            name: Layer ID.
+            get_position: Accessor for cell position ``[lng, lat]``.
+            get_color: Accessor for cell color ``[r, g, b, a]``.
+            get_elevation: Accessor for cell height.
+            cell_size: Cell size in meters.
+            coverage: Cell coverage (0-1).
+            elevation_scale: Elevation multiplier.
+            extruded: Whether to extrude cells.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional GridCellLayer props.
+        """
         layer_id = name or self._next_id("gridcell")
         processed_data = self._process_deck_data(data)
 
@@ -1641,7 +1738,23 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a solid polygon layer for filled polygon visualization."""
+        """Add a solid polygon layer for filled polygon visualization.
+
+        Args:
+            data: Array of data objects with polygon coordinates.
+            name: Layer ID.
+            get_polygon: Accessor for polygon coordinates.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_elevation: Accessor for 3D extrusion height.
+            filled: Whether to fill polygons.
+            extruded: Whether to render as 3D polygons.
+            wireframe: Whether to render wireframe.
+            elevation_scale: Elevation multiplier.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional SolidPolygonLayer props.
+        """
         layer_id = name or self._next_id("solidpolygon")
         processed_data = self._process_deck_data(data)
 
@@ -1679,7 +1792,19 @@ class DeckGLMap(MapWidget):
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
-        """Add a tile layer for raster tile visualization."""
+        """Add a tile layer for raster tile visualization.
+
+        Args:
+            data: Tile URL template with ``{z}/{x}/{y}`` placeholders.
+            name: Layer ID.
+            min_zoom: Minimum zoom level.
+            max_zoom: Maximum zoom level.
+            tile_size: Tile size in pixels.
+            pickable: Whether layer responds to hover/click.
+            visible: Whether layer is visible.
+            opacity: Layer opacity (0-1).
+            **kwargs: Additional TileLayer props.
+        """
         layer_id = name or self._next_id("tile")
 
         self.call_js_method(
@@ -1718,7 +1843,25 @@ class DeckGLMap(MapWidget):
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
-        """Add a Mapbox Vector Tile (MVT) layer."""
+        """Add a Mapbox Vector Tile (MVT) layer.
+
+        Args:
+            data: MVT tile URL template with ``{z}/{x}/{y}`` placeholders.
+            name: Layer ID.
+            min_zoom: Minimum zoom level.
+            max_zoom: Maximum zoom level.
+            binary: Whether to use binary format.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_line_width: Accessor for line width.
+            get_point_radius: Accessor for point radius.
+            line_width_min_pixels: Minimum line width in pixels.
+            point_radius_min_pixels: Minimum point radius in pixels.
+            pickable: Whether layer responds to hover/click.
+            visible: Whether layer is visible.
+            opacity: Layer opacity (0-1).
+            **kwargs: Additional MVTLayer props.
+        """
         layer_id = name or self._next_id("mvt")
 
         self.call_js_method(
@@ -1756,7 +1899,18 @@ class DeckGLMap(MapWidget):
         load_options: Optional[Dict] = None,
         **kwargs,
     ) -> None:
-        """Add a 3D Tiles layer for 3D building/terrain visualization."""
+        """Add a 3D Tiles layer for 3D building/terrain visualization.
+
+        Args:
+            data: URL to ``tileset.json``.
+            name: Layer ID.
+            point_size: Point size for point cloud tiles.
+            pickable: Whether layer responds to hover/click.
+            visible: Whether layer is visible.
+            opacity: Layer opacity (0-1).
+            load_options: Loader options for tile loading.
+            **kwargs: Additional Tile3DLayer props.
+        """
         layer_id = name or self._next_id("tile3d")
 
         self.call_js_method(
@@ -1790,7 +1944,21 @@ class DeckGLMap(MapWidget):
         wireframe: bool = False,
         **kwargs,
     ) -> None:
-        """Add a terrain layer for 3D terrain visualization."""
+        """Add a terrain layer for 3D terrain visualization.
+
+        Args:
+            elevation_data: URL to elevation tiles.
+            name: Layer ID.
+            texture: URL to texture tiles for terrain surface.
+            mesh_max_error: Maximum mesh error in meters.
+            bounds: Bounding box ``[west, south, east, north]``.
+            elevation_decoder: Decoder for elevation data format.
+            pickable: Whether layer responds to hover/click.
+            visible: Whether layer is visible.
+            opacity: Layer opacity (0-1).
+            wireframe: Whether to render as wireframe.
+            **kwargs: Additional TerrainLayer props.
+        """
         layer_id = name or self._next_id("terrain")
 
         default_decoder = {
@@ -1835,7 +2003,22 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a great circle layer for geodesic arc visualization."""
+        """Add a great circle layer for geodesic arc visualization.
+
+        Args:
+            data: Array of data objects with source/target coordinates.
+            name: Layer ID.
+            get_source_position: Accessor for source position ``[lng, lat]``.
+            get_target_position: Accessor for target position ``[lng, lat]``.
+            get_source_color: Accessor for source color ``[r, g, b, a]``.
+            get_target_color: Accessor for target color ``[r, g, b, a]``.
+            get_width: Accessor for line width.
+            width_min_pixels: Minimum line width in pixels.
+            width_max_pixels: Maximum line width in pixels.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional GreatCircleLayer props.
+        """
         layer_id = name or self._next_id("greatcircle")
         processed_data = self._process_deck_data(data)
 
@@ -1879,7 +2062,26 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add an H3 hexagon layer for H3 spatial index visualization."""
+        """Add an H3 hexagon layer for H3 spatial index visualization.
+
+        Args:
+            data: Array of data objects with H3 index.
+            name: Layer ID.
+            get_hexagon: Accessor for H3 index string.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_elevation: Accessor for 3D extrusion height.
+            filled: Whether to fill hexagons.
+            stroked: Whether to stroke hexagons.
+            extruded: Whether to render as 3D hexagons.
+            wireframe: Whether to render wireframe.
+            elevation_scale: Elevation multiplier.
+            coverage: Hexagon coverage (0-1).
+            high_precision: Use high precision rendering.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional H3HexagonLayer props.
+        """
         layer_id = name or self._next_id("h3hexagon")
         processed_data = self._process_deck_data(data)
 
@@ -1924,7 +2126,23 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add an H3 cluster layer for grouped H3 cell visualization."""
+        """Add an H3 cluster layer for grouped H3 cell visualization.
+
+        Args:
+            data: Array of data objects with H3 index arrays.
+            name: Layer ID.
+            get_hexagons: Accessor for array of H3 index strings.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_line_width: Accessor for line width.
+            filled: Whether to fill clusters.
+            stroked: Whether to stroke clusters.
+            extruded: Whether to render as 3D.
+            elevation_scale: Elevation multiplier.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional H3ClusterLayer props.
+        """
         layer_id = name or self._next_id("h3cluster")
         processed_data = self._process_deck_data(data)
 
@@ -1968,7 +2186,25 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add an S2 layer for S2 geometry cell visualization."""
+        """Add an S2 layer for S2 geometry cell visualization.
+
+        Args:
+            data: Array of data objects with S2 token.
+            name: Layer ID.
+            get_s2_token: Accessor for S2 token string.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_line_width: Accessor for line width.
+            get_elevation: Accessor for 3D extrusion height.
+            filled: Whether to fill cells.
+            stroked: Whether to stroke cells.
+            extruded: Whether to render as 3D.
+            wireframe: Whether to render wireframe.
+            elevation_scale: Elevation multiplier.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional S2Layer props.
+        """
         layer_id = name or self._next_id("s2")
         processed_data = self._process_deck_data(data)
 
@@ -2014,7 +2250,25 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a Quadkey layer for Bing Maps tile index visualization."""
+        """Add a Quadkey layer for Bing Maps tile index visualization.
+
+        Args:
+            data: Array of data objects with quadkey.
+            name: Layer ID.
+            get_quadkey: Accessor for quadkey string.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_line_width: Accessor for line width.
+            get_elevation: Accessor for 3D extrusion height.
+            filled: Whether to fill cells.
+            stroked: Whether to stroke cells.
+            extruded: Whether to render as 3D.
+            wireframe: Whether to render wireframe.
+            elevation_scale: Elevation multiplier.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional QuadkeyLayer props.
+        """
         layer_id = name or self._next_id("quadkey")
         processed_data = self._process_deck_data(data)
 
@@ -2060,7 +2314,25 @@ class DeckGLMap(MapWidget):
         opacity: float = 0.8,
         **kwargs,
     ) -> None:
-        """Add a Geohash layer for geohash cell visualization."""
+        """Add a Geohash layer for geohash cell visualization.
+
+        Args:
+            data: Array of data objects with geohash.
+            name: Layer ID.
+            get_geohash: Accessor for geohash string.
+            get_fill_color: Accessor for fill color ``[r, g, b, a]``.
+            get_line_color: Accessor for stroke color ``[r, g, b, a]``.
+            get_line_width: Accessor for line width.
+            get_elevation: Accessor for 3D extrusion height.
+            filled: Whether to fill cells.
+            stroked: Whether to stroke cells.
+            extruded: Whether to render as 3D.
+            wireframe: Whether to render wireframe.
+            elevation_scale: Elevation multiplier.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity.
+            **kwargs: Additional GeohashLayer props.
+        """
         layer_id = name or self._next_id("geohash")
         processed_data = self._process_deck_data(data)
 
@@ -2100,7 +2372,19 @@ class DeckGLMap(MapWidget):
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
-        """Add a WMS layer for OGC Web Map Service visualization."""
+        """Add a WMS layer for OGC Web Map Service visualization.
+
+        Args:
+            data: WMS base URL.
+            name: Layer ID.
+            service_type: Service type (``'wms'`` or ``'template'``).
+            layers: WMS layer names to request.
+            srs: Spatial reference system (e.g., ``'EPSG:4326'``).
+            pickable: Whether layer responds to hover/click.
+            visible: Whether layer is visible.
+            opacity: Layer opacity (0-1).
+            **kwargs: Additional WMSLayer props.
+        """
         layer_id = name or self._next_id("wms")
 
         self.call_js_method(
@@ -2138,7 +2422,24 @@ class DeckGLMap(MapWidget):
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
-        """Add a simple mesh layer for 3D mesh visualization."""
+        """Add a simple mesh layer for 3D mesh visualization.
+
+        Args:
+            data: Array of data objects with position coordinates.
+            mesh: URL to OBJ/glTF mesh file.
+            name: Layer ID.
+            texture: URL to texture image.
+            get_position: Accessor for mesh position ``[lng, lat, z]``.
+            get_color: Accessor for mesh color ``[r, g, b, a]``.
+            get_orientation: Accessor for mesh orientation ``[pitch, yaw, roll]``.
+            get_scale: Accessor for mesh scale ``[x, y, z]``.
+            get_translation: Accessor for mesh translation ``[x, y, z]``.
+            size_scale: Global size multiplier.
+            wireframe: Whether to render as wireframe.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity (0-1).
+            **kwargs: Additional SimpleMeshLayer props.
+        """
         layer_id = name or self._next_id("simplemesh")
         processed_data = self._process_deck_data(data)
 
@@ -2188,7 +2489,24 @@ class DeckGLMap(MapWidget):
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
-        """Add a scenegraph layer for glTF model visualization."""
+        """Add a scenegraph layer for glTF model visualization.
+
+        Args:
+            data: Array of data objects with position coordinates.
+            scenegraph: URL to glTF/GLB model file.
+            name: Layer ID.
+            get_position: Accessor for model position ``[lng, lat, z]``.
+            get_color: Accessor for model tint color ``[r, g, b, a]``.
+            get_orientation: Accessor for model orientation ``[pitch, yaw, roll]``.
+            get_scale: Accessor for model scale ``[x, y, z]``.
+            get_translation: Accessor for model translation ``[x, y, z]``.
+            size_scale: Global size multiplier.
+            size_min_pixels: Minimum model size in pixels.
+            size_max_pixels: Maximum model size in pixels.
+            pickable: Whether layer responds to hover/click.
+            opacity: Layer opacity (0-1).
+            **kwargs: Additional ScenegraphLayer props.
+        """
         layer_id = name or self._next_id("scenegraph")
         processed_data = self._process_deck_data(data)
 
@@ -2619,7 +2937,8 @@ class DeckGLMap(MapWidget):
         """Add a continuous gradient colorbar overlay.
 
         Args:
-            colors: Explicit list of CSS color stops. If None, derived from ``colormap``.
+            colors: Explicit list of CSS color stops. If None, derived from
+                ``colormap``.
             colormap: Colormap name used when ``colors`` is None.
             vmin: Minimum value label.
             vmax: Maximum value label.
@@ -2668,6 +2987,12 @@ class DeckGLMap(MapWidget):
 
         Handles GeoDataFrame (reprojected to EPSG:4326), ``__geo_interface__``,
         local JSON/GeoJSON file paths, URLs, dicts, and lists.
+
+        Args:
+            data: Input data in various formats.
+
+        Returns:
+            Processed data suitable for deck.gl.
         """
         if hasattr(data, "to_crs") and hasattr(data, "to_json"):
             return gdf_to_geojson(data)

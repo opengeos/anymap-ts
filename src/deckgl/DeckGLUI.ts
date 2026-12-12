@@ -600,7 +600,11 @@ export class DeckGLUI {
     const seen = new Set<string>(['deck.gl']);
     for (const layer of this.currentLayers) {
       if (layer.visible && layer.attribution) {
-        const clean = layer.attribution.trim();
+        const clean =
+          typeof DOMParser !== 'undefined'
+            ? (new DOMParser().parseFromString(layer.attribution, 'text/html').body.textContent?.trim() ??
+              '')
+            : layer.attribution.replace(/<[^>]*>/g, '').trim();
         if (clean && !seen.has(clean)) {
           seen.add(clean);
           parts.push(clean);
