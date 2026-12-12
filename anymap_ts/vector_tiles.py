@@ -252,7 +252,9 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
         if (
             not expected_token
             or not parts
-            or not hmac.compare_digest(parts[0], expected_token)
+            or not hmac.compare_digest(
+                parts[0].encode("utf-8"), expected_token.encode("utf-8")
+            )
         ):
             self.send_error(403, "Invalid or missing session token")
             return
@@ -302,6 +304,8 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
             if bbox_raw:
                 try:
                     w, s, e, n = (float(v) for v in bbox_raw.split(","))
+                    if not all(math.isfinite(v) for v in (w, s, e, n)):
+                        raise ValueError("non-finite bbox")
                 except ValueError:
                     self.send_error(400, "Invalid bbox parameter")
                     return

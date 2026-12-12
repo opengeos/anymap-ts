@@ -185,9 +185,10 @@ class DataPipelineMixin:
         if info["feature_count"] > max_features_per_tile:
             warnings.warn(
                 f"Layer {layer_id!r} has {info['feature_count']} features, exceeding "
-                f"max_features_per_tile={max_features_per_tile}. Initial bbox fetch "
-                f"is capped at {max_features_per_tile}; query info['tile_url'] or "
-                f"info['bbox_url'] with a viewport bbox for tile slicing.",
+                f"max_features_per_tile={max_features_per_tile}. The initial map layer "
+                f"displays only the first {max_features_per_tile} features in insertion "
+                f"order and does not auto-refetch on pan/zoom; query "
+                f"m._layers[{layer_id!r}]['tile_url'] or ['bbox_url'] for viewport slicing.",
                 UserWarning,
                 stacklevel=2,
             )

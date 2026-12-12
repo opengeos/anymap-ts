@@ -4375,7 +4375,10 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
       };
     }
 
-    const paint = (kwargs.paint as Record<string, unknown> | undefined) || defaultPaint;
+    const paint =
+      payload.geometryType === 'Point' && kwargs.paint
+        ? (kwargs.paint as Record<string, unknown>)
+        : defaultPaint;
     this.handleAddGeoJSON([], {
       name: id,
       data: geojson,

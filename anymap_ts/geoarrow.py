@@ -358,6 +358,9 @@ def pack_geoarrow_points(
         prop_records: list[dict[str, Any]] | None = None
         if collect_props:
             non_geom_cols = [c for c in gdf.columns if c != gdf.geometry.name]
+            if isinstance(tooltip_properties, list):
+                requested = set(tooltip_properties)
+                non_geom_cols = [c for c in non_geom_cols if c in requested]
             prop_records = (
                 gdf[non_geom_cols].to_dict(orient="records")
                 if non_geom_cols
@@ -422,7 +425,17 @@ def pack_geoarrow_points(
                 if color_column and color_column in cols
                 else None
             )
-            all_rows = data.to_pylist() if collect_props else None
+            all_rows: list[dict[str, Any]] | None = None
+            if collect_props:
+                if isinstance(tooltip_properties, list):
+                    keep_cols = [c for c in tooltip_properties if c in cols]
+                    all_rows = (
+                        data.select(keep_cols).to_pylist()
+                        if keep_cols
+                        else [{} for _ in range(len(raw_lngs))]
+                    )
+                else:
+                    all_rows = data.to_pylist()
             for idx, (x, y) in enumerate(zip(raw_lngs, raw_lats)):
                 if x is not None and y is not None:
                     fx, fy = float(x), float(y)
@@ -730,6 +743,7 @@ def pack_geoarrow_polygons(
     max_x = float("-inf")
     max_y = float("-inf")
 
+    warned_holes = False
     for feat in features:
         geom = feat.get("geometry") or {}
         gtype = geom.get("type")
@@ -745,7 +759,6 @@ def pack_geoarrow_polygons(
         ev = props.get(elevation_column) if elevation_column else None
         resolved_e = float(ev) if ev is not None else float(elevation)
 
-        warned_holes = False
         for poly in raw_polys:
             if not poly:
                 continue
@@ -842,46 +855,73 @@ def pack_geoarrow_polygons(
     return meta, buffers
 
 
+def _classify_geom_type(gtype: str) -> str | None:
+    if not gtype:
+        return None
+    if "Polygon" in gtype:
+        return "Polygon"
+    if "LineString" in gtype:
+        return "LineString"
+    if "Point" in gtype:
+        return "Point"
+    return None
+
+
+def _pick_family_with_warning(families: list[str]) -> str:
+    if not families:
+        return "Point"
+    first = families[0]
+    distinct = set(families)
+    if len(distinct) > 1:
+        warnings.warn(
+            f"Mixed geometry families detected ({sorted(distinct)}); "
+            f"packing {first!r} geometries and skipping other families.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return first
+
+
 def _infer_geometry_family(data: Any) -> str:
     """Detect whether dataset contains Point, LineString, or Polygon geometries."""
     if is_geodataframe(data):
+        found: list[str] = []
         for geom in data.geometry:
             if geom is not None and not geom.is_empty:
-                gt = str(geom.geom_type)
-                if "Polygon" in gt:
-                    return "Polygon"
-                if "LineString" in gt:
-                    return "LineString"
-                return "Point"
-        return "Point"
+                fam = _classify_geom_type(str(geom.geom_type))
+                if fam is not None:
+                    found.append(fam)
+        return _pick_family_with_warning(found)
     if isinstance(data, dict):
         feats = (
             data.get("features") or []
             if data.get("type") == "FeatureCollection"
             else ([data] if data.get("type") == "Feature" else [])
         )
+        found = []
         for feat in feats:
-            gtype = str((feat.get("geometry") or {}).get("type") or "")
-            if "Polygon" in gtype:
-                return "Polygon"
-            if "LineString" in gtype:
-                return "LineString"
-            if gtype:
-                return "Point"
+            fam = _classify_geom_type(
+                str((feat.get("geometry") or {}).get("type") or "")
+            )
+            if fam is not None:
+                found.append(fam)
+        if found:
+            return _pick_family_with_warning(found)
     if (
         isinstance(data, list)
         and data
         and isinstance(data[0], dict)
         and data[0].get("type") == "Feature"
     ):
+        found = []
         for feat in data:
-            gtype = str((feat.get("geometry") or {}).get("type") or "")
-            if "Polygon" in gtype:
-                return "Polygon"
-            if "LineString" in gtype:
-                return "LineString"
-            if gtype:
-                return "Point"
+            fam = _classify_geom_type(
+                str((feat.get("geometry") or {}).get("type") or "")
+            )
+            if fam is not None:
+                found.append(fam)
+        if found:
+            return _pick_family_with_warning(found)
     # Inspect ONLY a 1-row sample for Arrow / DuckDB tables (avoids full GeoJSON conversion)
     if is_arrow_object(data):
         try:
@@ -964,16 +1004,21 @@ def pack_geoarrow(
             colormap=colormap,
             tooltip_properties=tooltip_properties,
         )
-    return pack_geoarrow_points(
-        data,
-        lng_column=lng_column,
-        lat_column=lat_column,
-        color=color,
-        radius=radius,
-        radius_column=radius_column,
-        color_column=color_column,
-        colormap=colormap,
-        tooltip_properties=tooltip_properties,
+    if fam_lower in ("point", "multipoint", "points"):
+        return pack_geoarrow_points(
+            data,
+            lng_column=lng_column,
+            lat_column=lat_column,
+            color=color,
+            radius=radius,
+            radius_column=radius_column,
+            color_column=color_column,
+            colormap=colormap,
+            tooltip_properties=tooltip_properties,
+        )
+    raise ValueError(
+        f"Unsupported geometry_type {geometry_type!r}; "
+        "expected 'auto', 'Point', 'LineString', or 'Polygon'."
     )
 
 

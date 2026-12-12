@@ -271,6 +271,18 @@ def test_local_vector_tile_server_bbox_tiles_and_host_validation():
             urllib.request.urlopen(wrong_token_url, timeout=5)
         assert exc_tok.value.code == 403
 
+        # Non-finite bbox coordinates return 400 cleanly
+        nan_bbox_url = f"{info['bbox_url']}?bbox=nan,nan,nan,nan"
+        with pytest.raises(urllib.error.HTTPError) as exc_nan:
+            urllib.request.urlopen(nan_bbox_url, timeout=5)
+        assert exc_nan.value.code == 400
+
+        # Non-ASCII token returns 403 cleanly (no TypeError crash)
+        non_ascii_url = "/".join(base_host) + "/t%C3%B6ken/bbox/test-parcels"
+        with pytest.raises(urllib.error.HTTPError) as exc_na:
+            urllib.request.urlopen(non_ascii_url, timeout=5)
+        assert exc_na.value.code == 403
+
         # Cross-origin non-loopback Origin header is rejected with 403
         req_origin = urllib.request.Request(
             info["bbox_url"], headers={"Origin": "https://evil.example.com"}
@@ -331,3 +343,20 @@ def test_geoarrow_positional_backwards_compat_and_edge_cases():
     meta_f, _ = pack_geoarrow(feat, tooltip_properties=["name"])
     assert meta_f["length"] == 1
     assert meta_f["properties"] == {"name": ["SF"]}
+
+    # Mixed geometry families emit a warning instead of silently dropping features
+    mixed_fc = {
+        "type": "FeatureCollection",
+        "features": [
+            feat,
+            _sample_polygons_fc()["features"][0],
+        ],
+    }
+    with pytest.warns(UserWarning, match="Mixed geometry families"):
+        meta_m, _ = pack_geoarrow(mixed_fc)
+    assert meta_m["geometryType"] == "Point"
+    assert meta_m["length"] == 1
+
+    # Invalid geometry_type raises ValueError instead of silently falling back
+    with pytest.raises(ValueError, match="Unsupported geometry_type"):
+        pack_geoarrow(feat, geometry_type="Polygn")

@@ -3550,8 +3550,12 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const updateFilter = (value: number) => {
       labelEl.textContent = `${label}: ${value}`;
-      if (this.map && layerId && property) {
-        this.map.setFilter(layerId, ['<=', property, value]);
+      if (this.map && layerId && property && !this.deckLayers.has(layerId)) {
+        try {
+          this.map.setFilter(layerId, ['<=', property, value]);
+        } catch {
+          // Layer may not be a native MapLibre style layer
+        }
       }
     };
 
