@@ -6,7 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from ..adapters import geoparquet_to_geojson, xarray_to_image_overlay
-from ..geoarrow import pack_geoarrow_points
+from ..geoarrow import pack_geoarrow
+from ..vector_tiles import register_local_vector_layer
 
 
 class DataPipelineMixin:
@@ -21,54 +22,89 @@ class DataPipelineMixin:
         self,
         data: Any,
         name: str | None = None,
+        geometry_type: str = "auto",
         lng_column: str | None = None,
         lat_column: str | None = None,
         color: list[int] | tuple[int, ...] | str | None = None,
+        color_column: str | None = None,
+        colormap: str = "viridis",
         radius: float = 5.0,
         radius_column: str | None = None,
+        width: float = 2.0,
+        width_column: str | None = None,
+        elevation: float = 0.0,
+        elevation_column: str | None = None,
+        extruded: bool | None = None,
+        pickable: bool = True,
+        tooltip_properties: list[str] | bool | None = None,
         opacity: float = 0.9,
         fit_bounds: bool = True,
         embed_html_fallback: bool = True,
         **kwargs: Any,
     ) -> str:
-        """Add point/columnar data using zero-copy binary comm buffers.
+        """Add Point, LineString, or Polygon columnar data via zero-copy binary comm buffers.
 
-        Avoids GeoJSON string serialization by packing coordinates, RGBA colors,
-        and per-feature radii into typed binary arrays sent via anywidget's
-        binary comm frames.
+        Avoids GeoJSON string serialization by packing coordinates, ``startIndices``,
+        per-feature RGBA colors, radii/widths/elevations, and compact columnar
+        tooltip properties into typed binary arrays rendered directly on the GPU.
 
         Args:
             data: GeoDataFrame, PyArrow Table, Polars/pandas DataFrame, DuckDB
                 relation, GeoJSON FeatureCollection, or list of dicts/coords.
             name: Optional layer name.
-            lng_column: Explicit longitude column name.
-            lat_column: Explicit latitude column name.
+            geometry_type: ``"auto"``, ``"Point"``, ``"LineString"``, or ``"Polygon"``.
+            lng_column: Explicit longitude column name (for point tables).
+            lat_column: Explicit latitude column name (for point tables).
             color: Hex color string or RGB/RGBA tuple/list.
+            color_column: Optional numeric or categorical column for per-feature colors.
+            colormap: Continuous color ramp name (``viridis``, ``plasma``, ``magma``,
+                ``coolwarm``, ``blues``, ``greens``, ``reds``).
             radius: Default point radius in pixels.
             radius_column: Optional numeric column for per-point radii.
+            width: Default line width in pixels (for LineStrings).
+            width_column: Optional numeric column for per-line widths.
+            elevation: Default 3D extrusion height in meters (for Polygons).
+            elevation_column: Optional numeric column for per-polygon elevations.
+            extruded: Enable 3D polygon extrusion (defaults to ``True`` when
+                ``elevation > 0`` or ``elevation_column`` is provided).
+            pickable: Enable GPU hover and click picking.
+            tooltip_properties: Column names to ship compactly for hover/click
+                tooltips (``True`` includes all scalar columns, ``None``/``False``
+                omits properties for maximum throughput).
             opacity: Layer opacity (0-1).
             fit_bounds: Fit the viewport to the layer bounds.
             embed_html_fallback: Include base64 fallback so ``to_html()`` works
                 standalone without a live Jupyter comm.
-            **kwargs: Additional renderer options.
+            **kwargs: Additional renderer options (e.g., ``radiusScale``,
+                ``widthScale``, ``elevationScale``, ``wireframe``).
 
         Returns:
             Layer identifier string.
         """
         layer_id: str = name or self._next_id("geoarrow")  # type: ignore[attr-defined]
-        meta, buffers = pack_geoarrow_points(
+        meta, buffers = pack_geoarrow(
             data,
+            geometry_type=geometry_type,
             lng_column=lng_column,
             lat_column=lat_column,
             color=color,
+            color_column=color_column,
+            colormap=colormap,
             radius=radius,
             radius_column=radius_column,
+            width=width,
+            width_column=width_column,
+            elevation=elevation,
+            elevation_column=elevation_column,
+            extruded=extruded,
+            tooltip_properties=tooltip_properties,
         )
         call_kwargs: dict[str, Any] = {
             **meta,
             "id": layer_id,
             "name": layer_id,
             "opacity": opacity,
+            "pickable": pickable,
             "fitBounds": fit_bounds,
             **kwargs,
         }
@@ -87,8 +123,80 @@ class DataPipelineMixin:
             layer_id: {
                 "id": layer_id,
                 "type": "geoarrow",
+                "geometry_type": meta.get("geometryType", "Point"),
                 "length": meta["length"],
                 "bounds": meta["bounds"],
+            },
+        }
+        return layer_id
+
+    def add_local_vector_tiles(
+        self,
+        data: Any,
+        name: str | None = None,
+        max_features_per_tile: int = 5000,
+        layer_type: str | None = None,
+        paint: dict[str, Any] | None = None,
+        fit_bounds: bool = True,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        **kwargs: Any,
+    ) -> str:
+        """Index a large local vector dataset behind the loopback spatial tile server.
+
+        Registers ``data`` with an in-memory bounding-box index served on localhost
+        (``/tiles/{id}/{z}/{x}/{y}.geojson`` and ``/bbox/{id}``) so oversized local
+        datasets avoid serializing giant GeoJSON payloads into notebook state.
+
+        Args:
+            data: GeoDataFrame, GeoJSON FeatureCollection, or feature list.
+            name: Optional layer name.
+            max_features_per_tile: Cap on features returned per tile/bbox request.
+            layer_type: Optional MapLibre/Mapbox layer type.
+            paint: Optional paint dictionary.
+            fit_bounds: Fit the map viewport to the indexed layer bounds.
+            host: Loopback bind host (default ``"127.0.0.1"``).
+            port: Bind port (default ``0`` for an ephemeral port).
+            **kwargs: Additional options forwarded to ``add_geojson`` when supported.
+
+        Returns:
+            Layer identifier string.
+        """
+        layer_id: str = name or self._next_id("local-vt")  # type: ignore[attr-defined]
+        info = register_local_vector_layer(
+            layer_id=layer_id,
+            data=data,
+            max_features_per_tile=max_features_per_tile,
+            host=host,
+            port=port,
+        )
+        add_fn = getattr(self, "add_geojson", None)
+        if callable(add_fn):
+            add_kwargs: dict[str, Any] = {
+                "name": layer_id,
+                "fit_bounds": False,
+            }
+            if layer_type is not None:
+                add_kwargs["layer_type"] = layer_type
+            if paint is not None:
+                add_kwargs["paint"] = paint
+            add_kwargs.update(kwargs)
+            try:
+                add_fn(info["bbox_url"], **add_kwargs)
+            except TypeError:
+                add_fn(info["bbox_url"], name=layer_id)
+        if fit_bounds and info["bounds"] and hasattr(self, "fit_bounds"):
+            self.fit_bounds(info["bounds"])  # type: ignore[attr-defined]
+        layers = getattr(self, "_layers", {})
+        self._layers = {  # type: ignore[attr-defined]
+            **layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "local_vector_tiles",
+                "feature_count": info["feature_count"],
+                "bounds": info["bounds"],
+                "tile_url": info["tile_url"],
+                "bbox_url": info["bbox_url"],
             },
         }
         return layer_id

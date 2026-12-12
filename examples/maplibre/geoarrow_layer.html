@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Full-Geometry GeoArrow Binary Layer - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="header">
+    <h1>Full-Geometry GeoArrow Binary Example</h1>
+    <a href="../">← Back to Examples</a>
+  </div>
+  <div id="map"></div>
+  <div class="controls">
+    <h3>Zero-Copy Binary GPU Layers</h3>
+    <p>Renders binary Float64/Uint32/Uint8 typed arrays directly onto GPU Deck.gl layers (Points, LineStrings, and 3D extruded Polygons) with zero GeoJSON conversion.</p>
+    <div id="pick-readout" style="margin-top:8px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.08);font-size:12px;">
+      Hover any feature to inspect binary columnar properties.
+    </div>
+  </div>
+  <script type="module" src="./geoarrow-main.ts"></script>
+</body>
+</html>

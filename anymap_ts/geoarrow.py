@@ -1,9 +1,11 @@
 """Zero-copy GeoArrow / columnar binary transport helpers for anymap-ts.
 
-Packs point/tabular geospatial datasets (GeoDataFrame, PyArrow Table, Polars,
-pandas, DuckDB relations, or coordinate lists) into compact little-endian
-typed-array binary buffers transmitted via anywidget's binary comm frames
-(``buffers=[...]``), avoiding JSON serialization overhead for large datasets.
+Packs Point, LineString/MultiLineString, and Polygon/MultiPolygon geospatial
+datasets (GeoDataFrame, PyArrow/GeoArrow Table, Polars, pandas, DuckDB
+relations, GeoJSON, or coordinate lists) into compact little-endian typed-array
+binary buffers transmitted via anywidget's binary comm frames
+(``buffers=[...]``), enabling GPU-accelerated Deck.gl rendering with zero JSON
+geometry serialization overhead.
 """
 
 from __future__ import annotations
@@ -21,6 +23,72 @@ from .adapters import (
     is_pandas_dataframe,
     is_polars_dataframe,
 )
+
+# Built-in 5-stop RGB ramps for continuous numeric color_column mapping
+_COLORMAPS: dict[str, list[tuple[int, int, int]]] = {
+    "viridis": [
+        (68, 1, 84),
+        (59, 82, 139),
+        (33, 145, 140),
+        (94, 201, 98),
+        (253, 231, 37),
+    ],
+    "plasma": [
+        (13, 8, 135),
+        (126, 3, 168),
+        (204, 71, 120),
+        (248, 149, 64),
+        (240, 249, 33),
+    ],
+    "magma": [
+        (0, 0, 4),
+        (81, 18, 124),
+        (183, 55, 121),
+        (252, 137, 97),
+        (252, 253, 191),
+    ],
+    "coolwarm": [
+        (59, 76, 192),
+        (141, 176, 254),
+        (221, 221, 221),
+        (244, 154, 123),
+        (180, 4, 38),
+    ],
+    "blues": [
+        (239, 243, 255),
+        (189, 215, 231),
+        (107, 174, 214),
+        (49, 130, 189),
+        (8, 81, 156),
+    ],
+    "greens": [
+        (237, 248, 233),
+        (186, 228, 179),
+        (116, 196, 118),
+        (49, 163, 84),
+        (0, 109, 44),
+    ],
+    "reds": [
+        (254, 229, 217),
+        (252, 174, 145),
+        (251, 106, 74),
+        (222, 45, 38),
+        (165, 15, 21),
+    ],
+}
+
+_CATEGORICAL_PALETTE: list[tuple[int, int, int]] = [
+    (31, 119, 180),
+    (255, 127, 14),
+    (44, 160, 44),
+    (214, 39, 40),
+    (148, 103, 189),
+    (140, 86, 75),
+    (227, 119, 194),
+    (127, 127, 127),
+    (188, 189, 34),
+    (23, 190, 207),
+]
 
 
 def _parse_rgba(
@@ -51,6 +119,130 @@ def _parse_rgba(
     return (51, 136, 255, 210)
 
 
+def _sample_ramp(
+    t: float, ramp: list[tuple[int, int, int]], alpha: int = 220
+) -> tuple[int, int, int, int]:
+    """Interpolate an RGB color at normalized t in [0, 1] along a ramp."""
+    t_clamped = max(0.0, min(1.0, t))
+    pos = t_clamped * (len(ramp) - 1)
+    idx = min(int(pos), len(ramp) - 2)
+    frac = pos - idx
+    c0 = ramp[idx]
+    c1 = ramp[idx + 1]
+    return (
+        int(round(c0[0] + (c1[0] - c0[0]) * frac)),
+        int(round(c0[1] + (c1[1] - c0[1]) * frac)),
+        int(round(c0[2] + (c1[2] - c0[2]) * frac)),
+        alpha,
+    )
+
+
+def _resolve_feature_colors(
+    values: list[Any] | None,
+    count: int,
+    default_rgba: tuple[int, int, int, int],
+    colormap: str = "viridis",
+) -> list[tuple[int, int, int, int]]:
+    """Map an optional per-feature value sequence to RGBA 4-tuples."""
+    if not values or count == 0:
+        return [default_rgba] * count
+
+    # Check if values are numeric
+    numeric: list[float | None] = []
+    finite_nums: list[float] = []
+    for v in values[:count]:
+        if v is None or isinstance(v, bool):
+            numeric.append(None)
+            continue
+        try:
+            fv = float(v)
+            if math.isfinite(fv):
+                numeric.append(fv)
+                finite_nums.append(fv)
+            else:
+                numeric.append(None)
+        except (TypeError, ValueError):
+            numeric.append(None)
+
+    alpha = default_rgba[3]
+    if (
+        finite_nums
+        and len(finite_nums) >= len([v for v in values[:count] if v is not None]) * 0.5
+    ):
+        vmin = min(finite_nums)
+        vmax = max(finite_nums)
+        span = (vmax - vmin) if vmax > vmin else 1.0
+        ramp = _COLORMAPS.get(colormap.lower(), _COLORMAPS["viridis"])
+        out: list[tuple[int, int, int, int]] = []
+        for num_val in numeric:
+            if num_val is None:
+                out.append(default_rgba)
+            else:
+                out.append(_sample_ramp((num_val - vmin) / span, ramp, alpha=alpha))
+        return out
+
+    # Categorical mapping
+    cat_map: dict[Any, tuple[int, int, int, int]] = {}
+    out_cat: list[tuple[int, int, int, int]] = []
+    for v in values[:count]:
+        if v is None:
+            out_cat.append(default_rgba)
+            continue
+        if v not in cat_map:
+            rgb = _CATEGORICAL_PALETTE[len(cat_map) % len(_CATEGORICAL_PALETTE)]
+            cat_map[v] = (rgb[0], rgb[1], rgb[2], alpha)
+        out_cat.append(cat_map[v])
+    return out_cat
+
+
+def _extract_columnar_properties(
+    props_list: list[dict[str, Any]],
+    tooltip_properties: list[str] | bool | None,
+) -> dict[str, list[Any]] | None:
+    """Build a compact columnar property dictionary for binary picking/tooltips."""
+    if not tooltip_properties or not props_list:
+        return None
+    if tooltip_properties is True:
+        keys: list[str] = []
+        seen: set[str] = set()
+        for row in props_list[:20]:
+            for k in row:
+                if k not in seen and len(keys) < 12:
+                    seen.add(k)
+                    keys.append(k)
+    else:
+        keys = list(tooltip_properties)
+    if not keys:
+        return None
+    cols: dict[str, list[Any]] = {k: [] for k in keys}
+    for row in props_list:
+        for k in keys:
+            val = row.get(k)
+            if isinstance(val, float) and not math.isfinite(val):
+                val = None
+            cols[k].append(val)
+    return cols
+
+
+def _normalize_to_features(data: Any) -> list[dict[str, Any]]:
+    """Convert any supported geospatial input into a list of GeoJSON Feature dicts."""
+    if is_duckdb_relation(data):
+        data = data.df()
+    if isinstance(data, dict):
+        if data.get("type") == "FeatureCollection":
+            return list(data.get("features") or [])
+        if data.get("type") == "Feature":
+            return [data]
+    from .utils import to_geojson
+
+    fc = to_geojson(data)
+    if fc.get("type") == "FeatureCollection":
+        return list(fc.get("features") or [])
+    if fc.get("type") == "Feature":
+        return [fc]
+    return []
+
+
 def _pack_records(
     records: list[dict[str, Any]],
     lng_column: str | None,
@@ -60,8 +252,11 @@ def _pack_records(
     lngs: list[float],
     lats: list[float],
     radii: list[float],
+    color_column: str | None = None,
+    color_values: list[Any] | None = None,
+    props_out: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Extract lng, lat, and radius columns from a list of record dicts."""
+    """Extract lng, lat, radius, and optional color/properties from record dicts."""
     if not records:
         return
     cols = list(records[0].keys())
@@ -83,6 +278,10 @@ def _pack_records(
                 lats.append(fy)
                 rv = row.get(radius_column) if radius_column else None
                 radii.append(float(rv) if rv is not None else float(radius))
+                if color_values is not None and color_column is not None:
+                    color_values.append(row.get(color_column))
+                if props_out is not None:
+                    props_out.append(row)
 
 
 def pack_geoarrow_points(
@@ -92,6 +291,9 @@ def pack_geoarrow_points(
     color: list[int] | tuple[int, ...] | str | None = None,
     radius: float = 5.0,
     radius_column: str | None = None,
+    color_column: str | None = None,
+    colormap: str = "viridis",
+    tooltip_properties: list[str] | bool | None = None,
 ) -> tuple[dict[str, Any], list[bytes]]:
     """Pack point geometries into compact binary typed-array buffers.
 
@@ -100,12 +302,13 @@ def pack_geoarrow_points(
         - ``buffers[0]``: Float64 little-endian interleaved ``[lng0, lat0, ...]``
         - ``buffers[1]``: Uint8 RGBA colors ``[r, g, b, a, ...]``
         - ``buffers[2]``: Float32 per-point radii ``[r0, r1, ...]``
-        Metadata includes ``length``, ``bounds``, ``geometryType``, and
-        ``bufferLayout``.
     """
     lngs: list[float] = []
     lats: list[float] = []
     radii: list[float] = []
+    color_vals: list[Any] = []
+    props_out: list[dict[str, Any]] = []
+    collect_props = bool(tooltip_properties)
 
     if is_duckdb_relation(data):
         data = data.df()
@@ -115,6 +318,8 @@ def pack_geoarrow_points(
 
         gdf = to_wgs84(data)
         has_rad = radius_column is not None and radius_column in gdf.columns
+        has_col = color_column is not None and color_column in gdf.columns
+        non_geom_cols = [c for c in gdf.columns if c != gdf.geometry.name]
         for idx, geom in enumerate(gdf.geometry):
             if geom is None or geom.is_empty:
                 continue
@@ -123,10 +328,13 @@ def pack_geoarrow_points(
             if math.isfinite(fx) and math.isfinite(fy):
                 lngs.append(fx)
                 lats.append(fy)
-                if has_rad:
-                    radii.append(float(gdf[radius_column].iloc[idx]))
-                else:
-                    radii.append(float(radius))
+                radii.append(
+                    float(gdf[radius_column].iloc[idx]) if has_rad else float(radius)
+                )
+                if has_col:
+                    color_vals.append(gdf[color_column].iloc[idx])
+                if collect_props:
+                    props_out.append({c: gdf[c].iloc[idx] for c in non_geom_cols})
     elif is_polars_dataframe(data) or is_pandas_dataframe(data):
         records = (
             data.to_dicts()
@@ -134,7 +342,17 @@ def pack_geoarrow_points(
             else data.to_dict(orient="records")
         )
         _pack_records(
-            records, lng_column, lat_column, radius, radius_column, lngs, lats, radii
+            records,
+            lng_column,
+            lat_column,
+            radius,
+            radius_column,
+            lngs,
+            lats,
+            radii,
+            color_column=color_column,
+            color_values=color_vals if color_column else None,
+            props_out=props_out if collect_props else None,
         )
     elif is_arrow_object(data):
         import pyarrow as pa
@@ -157,6 +375,12 @@ def pack_geoarrow_points(
                 if radius_column and radius_column in cols
                 else None
             )
+            raw_col = (
+                data.column(color_column).to_pylist()
+                if color_column and color_column in cols
+                else None
+            )
+            all_rows = data.to_pylist() if collect_props else None
             for idx, (x, y) in enumerate(zip(raw_lngs, raw_lats)):
                 if x is not None and y is not None:
                     fx, fy = float(x), float(y)
@@ -168,8 +392,11 @@ def pack_geoarrow_points(
                             if raw_rad is not None and raw_rad[idx] is not None
                             else float(radius)
                         )
+                        if raw_col is not None:
+                            color_vals.append(raw_col[idx])
+                        if all_rows is not None:
+                            props_out.append(all_rows[idx])
         elif data.num_rows > 0:
-            # Fallback to geometry column extraction (WKT/WKB) for GeoArrow tables
             fc = arrow_to_geojson(data)
             for feat in fc.get("features", []):
                 geom = feat.get("geometry") or {}
@@ -181,22 +408,46 @@ def pack_geoarrow_points(
                         props = feat.get("properties") or {}
                         rv = props.get(radius_column) if radius_column else None
                         radii.append(float(rv) if rv is not None else float(radius))
+                        if color_column:
+                            color_vals.append(props.get(color_column))
+                        if collect_props:
+                            props_out.append(props)
     elif hasattr(data, "to_dict"):
         records = data.to_dict(orient="records")
         _pack_records(
-            records, lng_column, lat_column, radius, radius_column, lngs, lats, radii
+            records,
+            lng_column,
+            lat_column,
+            radius,
+            radius_column,
+            lngs,
+            lats,
+            radii,
+            color_column=color_column,
+            color_values=color_vals if color_column else None,
+            props_out=props_out if collect_props else None,
         )
     elif isinstance(data, dict) and data.get("type") == "FeatureCollection":
         for feat in data.get("features", []):
             geom = feat.get("geometry") or {}
-            if geom.get("type") == "Point":
-                coords = geom.get("coordinates") or []
-                if len(coords) >= 2:
-                    lngs.append(float(coords[0]))
-                    lats.append(float(coords[1]))
-                    props = feat.get("properties") or {}
-                    rv = props.get(radius_column) if radius_column else None
-                    radii.append(float(rv) if rv is not None else float(radius))
+            gtype = geom.get("type")
+            pts: list[list[float]] = []
+            if gtype == "Point":
+                c = geom.get("coordinates") or []
+                if len(c) >= 2:
+                    pts.append(c)
+            elif gtype == "MultiPoint":
+                pts = [c for c in (geom.get("coordinates") or []) if len(c) >= 2]
+            props = feat.get("properties") or {}
+            rv = props.get(radius_column) if radius_column else None
+            for coords in pts:
+                lngs.append(float(coords[0]))
+                lats.append(float(coords[1]))
+                radii.append(float(rv) if rv is not None else float(radius))
+                if color_column:
+                    color_vals.append(props.get(color_column))
+                if collect_props:
+                    props_out.append(props)
     elif isinstance(data, list):
         for item in data:
             if isinstance(item, dict):
@@ -211,6 +462,10 @@ def pack_geoarrow_points(
                     lats.append(float(y))
                     rv = item.get(radius_column) if radius_column else None
                     radii.append(float(rv) if rv is not None else float(radius))
+                    if color_column:
+                        color_vals.append(item.get(color_column))
+                    if collect_props:
+                        props_out.append(item)
             elif isinstance(item, (list, tuple)) and len(item) >= 2:
                 lngs.append(float(item[0]))
                 lats.append(float(item[1]))
@@ -222,13 +477,22 @@ def pack_geoarrow_points(
         pos_arr.append(x)
         pos_arr.append(y)
 
-    r, g, b, a = _parse_rgba(color)
-    color_bytes = bytes([r, g, b, a]) * n
-    rad_arr = array.array("f", radii)
+    default_rgba = _parse_rgba(color)
+    rgba_list = _resolve_feature_colors(
+        color_vals if color_column else None, n, default_rgba, colormap=colormap
+    )
+    color_arr = bytearray(n * 4)
+    for i, (r, g, b, a) in enumerate(rgba_list):
+        base = i * 4
+        color_arr[base] = r
+        color_arr[base + 1] = g
+        color_arr[base + 2] = b
+        color_arr[base + 3] = a
 
+    rad_arr = array.array("f", radii)
     bounds = [min(lngs), min(lats), max(lngs), max(lats)] if n > 0 else None
 
-    buffers = [pos_arr.tobytes(), color_bytes, rad_arr.tobytes()]
+    buffers = [pos_arr.tobytes(), bytes(color_arr), rad_arr.tobytes()]
     meta: dict[str, Any] = {
         "length": n,
         "geometryType": "Point",
@@ -238,10 +502,358 @@ def pack_geoarrow_points(
             "colors": {"index": 1, "dtype": "uint8", "size": 4},
             "radii": {"index": 2, "dtype": "float32", "size": 1},
         },
-        "defaultColor": [r, g, b, a],
+        "defaultColor": list(default_rgba),
         "defaultRadius": float(radius),
     }
+    col_props = _extract_columnar_properties(props_out, tooltip_properties)
+    if col_props is not None:
+        meta["properties"] = col_props
     return meta, buffers
+
+
+def pack_geoarrow_lines(
+    data: Any,
+    color: list[int] | tuple[int, ...] | str | None = None,
+    width: float = 2.0,
+    width_column: str | None = None,
+    color_column: str | None = None,
+    colormap: str = "viridis",
+    tooltip_properties: list[str] | bool | None = None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Pack LineString / MultiLineString geometries into binary Deck.gl PathLayer buffers.
+
+    Returns:
+        Tuple of ``(metadata, buffers)`` where ``buffers`` contains:
+        - ``buffers[0]``: Float64 flat vertex positions ``[lng0, lat0, ...]``
+        - ``buffers[1]``: Uint32 ``startIndices`` (length ``n_paths + 1``)
+        - ``buffers[2]``: Uint8 per-vertex RGBA colors
+        - ``buffers[3]``: Float32 per-vertex widths
+    """
+    features = _normalize_to_features(data)
+    default_rgba = _parse_rgba(color)
+
+    path_coords: list[list[tuple[float, float]]] = []
+    path_widths: list[float] = []
+    path_color_vals: list[Any] = []
+    path_props: list[dict[str, Any]] = []
+    collect_props = bool(tooltip_properties)
+
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
+
+    for feat in features:
+        geom = feat.get("geometry") or {}
+        gtype = geom.get("type")
+        props = feat.get("properties") or {}
+        raw_lines: list[Any] = []
+        if gtype == "LineString":
+            raw_lines = [geom.get("coordinates") or []]
+        elif gtype == "MultiLineString":
+            raw_lines = list(geom.get("coordinates") or [])
+        else:
+            continue
+
+        wv = props.get(width_column) if width_column else None
+        resolved_w = float(wv) if wv is not None else float(width)
+
+        for line in raw_lines:
+            pts: list[tuple[float, float]] = []
+            for coord in line:
+                if len(coord) >= 2:
+                    fx, fy = float(coord[0]), float(coord[1])
+                    if math.isfinite(fx) and math.isfinite(fy):
+                        pts.append((fx, fy))
+                        if fx < min_x:
+                            min_x = fx
+                        if fy < min_y:
+                            min_y = fy
+                        if fx > max_x:
+                            max_x = fx
+                        if fy > max_y:
+                            max_y = fy
+            if len(pts) >= 2:
+                path_coords.append(pts)
+                path_widths.append(resolved_w)
+                if color_column:
+                    path_color_vals.append(props.get(color_column))
+                if collect_props:
+                    path_props.append(props)
+
+    n_paths = len(path_coords)
+    rgba_per_path = _resolve_feature_colors(
+        path_color_vals if color_column else None,
+        n_paths,
+        default_rgba,
+        colormap=colormap,
+    )
+
+    pos_arr = array.array("d")
+    start_indices = array.array("I")
+    color_arr = bytearray()
+    width_arr = array.array("f")
+
+    vertex_offset = 0
+    for idx, pts in enumerate(path_coords):
+        start_indices.append(vertex_offset)
+        r, g, b, a = rgba_per_path[idx]
+        w_val = path_widths[idx]
+        for fx, fy in pts:
+            pos_arr.append(fx)
+            pos_arr.append(fy)
+            color_arr.extend((r, g, b, a))
+            width_arr.append(w_val)
+        vertex_offset += len(pts)
+    start_indices.append(vertex_offset)
+
+    bounds = [min_x, min_y, max_x, max_y] if vertex_offset > 0 else None
+    buffers = [
+        pos_arr.tobytes(),
+        start_indices.tobytes(),
+        bytes(color_arr),
+        width_arr.tobytes(),
+    ]
+    meta: dict[str, Any] = {
+        "length": n_paths,
+        "vertexCount": vertex_offset,
+        "geometryType": "LineString",
+        "bounds": bounds,
+        "bufferLayout": {
+            "positions": {"index": 0, "dtype": "float64", "size": 2},
+            "startIndices": {"index": 1, "dtype": "uint32", "size": 1},
+            "colors": {"index": 2, "dtype": "uint8", "size": 4},
+            "widths": {"index": 3, "dtype": "float32", "size": 1},
+        },
+        "defaultColor": list(default_rgba),
+        "defaultWidth": float(width),
+    }
+    col_props = _extract_columnar_properties(path_props, tooltip_properties)
+    if col_props is not None:
+        meta["properties"] = col_props
+    return meta, buffers
+
+
+def pack_geoarrow_polygons(
+    data: Any,
+    color: list[int] | tuple[int, ...] | str | None = None,
+    elevation: float = 0.0,
+    elevation_column: str | None = None,
+    extruded: bool | None = None,
+    color_column: str | None = None,
+    colormap: str = "viridis",
+    tooltip_properties: list[str] | bool | None = None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Pack Polygon / MultiPolygon geometries into binary Deck.gl SolidPolygonLayer buffers.
+
+    Returns:
+        Tuple of ``(metadata, buffers)`` where ``buffers`` contains:
+        - ``buffers[0]``: Float64 flat exterior ring vertex positions ``[lng0, lat0, ...]``
+        - ``buffers[1]``: Uint32 ``startIndices`` (length ``n_polygons + 1``)
+        - ``buffers[2]``: Uint8 per-vertex RGBA fill colors
+        - ``buffers[3]``: Float32 per-vertex elevations
+    """
+    features = _normalize_to_features(data)
+    default_rgba = _parse_rgba(color)
+
+    poly_rings: list[list[tuple[float, float]]] = []
+    poly_elevs: list[float] = []
+    poly_color_vals: list[Any] = []
+    poly_props: list[dict[str, Any]] = []
+    collect_props = bool(tooltip_properties)
+
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
+
+    for feat in features:
+        geom = feat.get("geometry") or {}
+        gtype = geom.get("type")
+        props = feat.get("properties") or {}
+        raw_polys: list[Any] = []
+        if gtype == "Polygon":
+            raw_polys = [geom.get("coordinates") or []]
+        elif gtype == "MultiPolygon":
+            raw_polys = list(geom.get("coordinates") or [])
+        else:
+            continue
+
+        ev = props.get(elevation_column) if elevation_column else None
+        resolved_e = float(ev) if ev is not None else float(elevation)
+
+        for poly in raw_polys:
+            if not poly:
+                continue
+            exterior = poly[0]
+            pts: list[tuple[float, float]] = []
+            for coord in exterior:
+                if len(coord) >= 2:
+                    fx, fy = float(coord[0]), float(coord[1])
+                    if math.isfinite(fx) and math.isfinite(fy):
+                        pts.append((fx, fy))
+                        if fx < min_x:
+                            min_x = fx
+                        if fy < min_y:
+                            min_y = fy
+                        if fx > max_x:
+                            max_x = fx
+                        if fy > max_y:
+                            max_y = fy
+            if len(pts) >= 3:
+                if pts[0] != pts[-1]:
+                    pts.append(pts[0])
+                poly_rings.append(pts)
+                poly_elevs.append(resolved_e)
+                if color_column:
+                    poly_color_vals.append(props.get(color_column))
+                if collect_props:
+                    poly_props.append(props)
+
+    n_polys = len(poly_rings)
+    rgba_per_poly = _resolve_feature_colors(
+        poly_color_vals if color_column else None,
+        n_polys,
+        default_rgba,
+        colormap=colormap,
+    )
+
+    pos_arr = array.array("d")
+    start_indices = array.array("I")
+    color_arr = bytearray()
+    elev_arr = array.array("f")
+
+    vertex_offset = 0
+    for idx, pts in enumerate(poly_rings):
+        start_indices.append(vertex_offset)
+        r, g, b, a = rgba_per_poly[idx]
+        e_val = poly_elevs[idx]
+        for fx, fy in pts:
+            pos_arr.append(fx)
+            pos_arr.append(fy)
+            color_arr.extend((r, g, b, a))
+            elev_arr.append(e_val)
+        vertex_offset += len(pts)
+    start_indices.append(vertex_offset)
+
+    is_extruded = (
+        extruded
+        if extruded is not None
+        else (elevation_column is not None or float(elevation) > 0.0)
+    )
+    bounds = [min_x, min_y, max_x, max_y] if vertex_offset > 0 else None
+    buffers = [
+        pos_arr.tobytes(),
+        start_indices.tobytes(),
+        bytes(color_arr),
+        elev_arr.tobytes(),
+    ]
+    meta: dict[str, Any] = {
+        "length": n_polys,
+        "vertexCount": vertex_offset,
+        "geometryType": "Polygon",
+        "bounds": bounds,
+        "extruded": bool(is_extruded),
+        "bufferLayout": {
+            "positions": {"index": 0, "dtype": "float64", "size": 2},
+            "startIndices": {"index": 1, "dtype": "uint32", "size": 1},
+            "colors": {"index": 2, "dtype": "uint8", "size": 4},
+            "elevations": {"index": 3, "dtype": "float32", "size": 1},
+        },
+        "defaultColor": list(default_rgba),
+        "defaultElevation": float(elevation),
+    }
+    col_props = _extract_columnar_properties(poly_props, tooltip_properties)
+    if col_props is not None:
+        meta["properties"] = col_props
+    return meta, buffers
+
+
+def _infer_geometry_family(data: Any) -> str:
+    """Detect whether dataset contains Point, LineString, or Polygon geometries."""
+    if is_geodataframe(data):
+        for geom in data.geometry:
+            if geom is not None and not geom.is_empty:
+                gt = str(geom.geom_type)
+                if "Polygon" in gt:
+                    return "Polygon"
+                if "LineString" in gt:
+                    return "LineString"
+                return "Point"
+        return "Point"
+    if isinstance(data, dict):
+        feats = (
+            data.get("features") or []
+            if data.get("type") == "FeatureCollection"
+            else ([data] if data.get("type") == "Feature" else [])
+        )
+        for feat in feats:
+            gtype = str((feat.get("geometry") or {}).get("type") or "")
+            if "Polygon" in gtype:
+                return "Polygon"
+            if "LineString" in gtype:
+                return "LineString"
+            if gtype:
+                return "Point"
+    return "Point"
+
+
+def pack_geoarrow(
+    data: Any,
+    geometry_type: str = "auto",
+    lng_column: str | None = None,
+    lat_column: str | None = None,
+    color: list[int] | tuple[int, ...] | str | None = None,
+    color_column: str | None = None,
+    colormap: str = "viridis",
+    radius: float = 5.0,
+    radius_column: str | None = None,
+    width: float = 2.0,
+    width_column: str | None = None,
+    elevation: float = 0.0,
+    elevation_column: str | None = None,
+    extruded: bool | None = None,
+    tooltip_properties: list[str] | bool | None = None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Auto-detect geometry type and pack Points, LineStrings, or Polygons to binary buffers."""
+    family = (
+        _infer_geometry_family(data)
+        if geometry_type == "auto"
+        else geometry_type.strip()
+    )
+    fam_lower = family.lower()
+    if fam_lower in ("polygon", "multipolygon", "polygons"):
+        return pack_geoarrow_polygons(
+            data,
+            color=color,
+            elevation=elevation,
+            elevation_column=elevation_column,
+            extruded=extruded,
+            color_column=color_column,
+            colormap=colormap,
+            tooltip_properties=tooltip_properties,
+        )
+    if fam_lower in ("linestring", "multilinestring", "line", "lines", "path"):
+        return pack_geoarrow_lines(
+            data,
+            color=color,
+            width=width,
+            width_column=width_column,
+            color_column=color_column,
+            colormap=colormap,
+            tooltip_properties=tooltip_properties,
+        )
+    return pack_geoarrow_points(
+        data,
+        lng_column=lng_column,
+        lat_column=lat_column,
+        color=color,
+        radius=radius,
+        radius_column=radius_column,
+        color_column=color_column,
+        colormap=colormap,
+        tooltip_properties=tooltip_properties,
+    )
 
 
 def table_to_arrow_ipc(data: Any) -> bytes:
