@@ -4,7 +4,7 @@
 
 import Map from 'ol/Map';
 import View from 'ol/View';
-import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
+import { fromLonLat, toLonLat, transformExtent, get as getProjection } from 'ol/proj';
 import TileLayer from 'ol/layer/Tile';
 import VectorLayer from 'ol/layer/Vector';
 import ImageLayer from 'ol/layer/Image';
@@ -28,26 +28,24 @@ import Point from 'ol/geom/Point';
 import LineString from 'ol/geom/LineString';
 import Polygon from 'ol/geom/Polygon';
 import { getArea, getLength } from 'ol/sphere';
-import { Circle as CircleStyle, Fill, Stroke, Style, Icon, Text, RegularShape } from 'ol/style';
+import { Circle as CircleStyle, Fill, Stroke, Style, Text } from 'ol/style';
 import {
   Zoom, ScaleLine, FullScreen, Attribution, Rotate,
   MousePosition, OverviewMap, ZoomSlider, ZoomToExtent,
 } from 'ol/control';
-import { defaults as defaultControls } from 'ol/control';
 import { defaults as defaultInteractions, DragRotateAndZoom, Select, Draw, Modify, Snap } from 'ol/interaction';
 import { createStringXY } from 'ol/coordinate';
 import Overlay from 'ol/Overlay';
 import Graticule from 'ol/layer/Graticule';
 import { getTopLeft, getWidth } from 'ol/extent';
-import { get as getProjection } from 'ol/proj';
-import { click, pointerMove } from 'ol/events/condition';
+import { click } from 'ol/events/condition';
 import { unByKey } from 'ol/Observable';
 import type { EventsKey } from 'ol/events';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { escapeHtml } from '../utils/html';
-import type { MapWidgetModel, JsCall } from '../types/anywidget';
+import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
+import type { MapWidgetModel } from '../types/anywidget';
 
 import 'ol/ol.css';
 
@@ -952,14 +950,15 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       color: #333;
     `;
 
-    let html = `<div style="font-weight:bold;margin-bottom:6px;color:#333;">${column}</div>`;
+    let html = `<div style="font-weight:bold;margin-bottom:6px;color:#333;">${escapeHtml(column)}</div>`;
     for (let i = 0; i < colors.length; i++) {
       const low = breaks[i] !== undefined ? breaks[i].toFixed(1) : '';
       const high = breaks[i + 1] !== undefined ? breaks[i + 1].toFixed(1) : '';
+      const safeColor = sanitizeCssColor(colors[i]);
       html += `
         <div style="display:flex;align-items:center;margin:2px 0;">
-          <div style="width:18px;height:18px;background:${colors[i]};border:1px solid #ccc;margin-right:6px;border-radius:2px;"></div>
-          <span style="color:#333;">${low} – ${high}</span>
+          <div style="width:18px;height:18px;background:${safeColor};border:1px solid #ccc;margin-right:6px;border-radius:2px;"></div>
+          <span style="color:#333;">${escapeHtml(low)} – ${escapeHtml(high)}</span>
         </div>`;
     }
     legendDiv.innerHTML = html;
@@ -970,7 +969,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   // Layer Management
   // =========================================================================
 
-  private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     const [layerId] = args as [string];
@@ -986,7 +985,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     if (legendEl) legendEl.remove();
   }
 
-  private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [layerId, visible] = args as [string, boolean];
     const layer = this.layersMap.get(layerId);
     if (layer) {
@@ -994,7 +993,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
   }
 
-  private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [layerId, opacity] = args as [string, number];
     const layer = this.layersMap.get(layerId);
     if (layer) {
@@ -1011,7 +1010,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
   }
 
-  private handleSetLayerZIndex(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetLayerZIndex(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [layerId, zIndex] = args as [string, number];
     const layer = this.layersMap.get(layerId);
     if (layer) {
@@ -1114,7 +1113,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
   }
 
-  private handleRemoveControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveControl(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     const [controlType] = args as [string];
@@ -1168,7 +1167,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.updateLayerControl();
   }
 
-  private handleRemoveLayerControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.layerControlElement) {
       this.layerControlElement.remove();
       this.layerControlElement = null;
@@ -1211,13 +1210,13 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   // Navigation
   // =========================================================================
 
-  private handleSetCenter(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetCenter(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
     this.map.getView().setCenter(fromLonLat([lng, lat]));
   }
 
-  private handleSetZoom(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetZoom(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [zoom] = args as [number];
     this.map.getView().setZoom(zoom);
@@ -1267,7 +1266,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     });
   }
 
-  private handleSetRotation(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetRotation(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [rotation] = args as [number];
     this.map.getView().setRotation(rotation);
@@ -1321,11 +1320,12 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
 
     const resources: { clickKey?: EventsKey; modify?: Modify } = {};
 
+    const allowHtml = Boolean(kwargs.allowHtml);
     if (popup) {
       resources.clickKey = this.map.on('click', (evt) => {
         this.map!.forEachFeatureAtPixel(evt.pixel, (f) => {
           if (f === feature && popup) {
-            this.popupContent!.innerHTML = popup;
+            this.popupContent!.innerHTML = renderSafeHtml(popup, allowHtml);
             this.popupOverlay!.setPosition(evt.coordinate);
           }
         });
@@ -1348,7 +1348,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
   }
 
-  private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveMarker(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
 
@@ -1374,32 +1374,33 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   // Popups / Overlays
   // =========================================================================
 
-  private handleAddPopup(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAddPopup(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
-    const name = kwargs.name as string || `popup-${this.overlaysMap.size}`;
     const content = kwargs.content as string || '';
     const lng = kwargs.lng as number;
     const lat = kwargs.lat as number;
+    const allowHtml = Boolean(kwargs.allowHtml);
 
-    this.popupContent!.innerHTML = content;
+    this.popupContent!.innerHTML = renderSafeHtml(content, allowHtml);
     this.popupOverlay!.setPosition(fromLonLat([lng, lat]));
   }
 
-  private handleRemovePopup(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemovePopup(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.popupOverlay) {
       this.popupOverlay.setPosition(undefined);
     }
   }
 
-  private handleShowPopup(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleShowPopup(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     const content = kwargs.content as string || '';
     const lng = kwargs.lng as number;
     const lat = kwargs.lat as number;
+    const allowHtml = Boolean(kwargs.allowHtml);
 
-    this.popupContent!.innerHTML = content;
+    this.popupContent!.innerHTML = renderSafeHtml(content, allowHtml);
     this.popupOverlay!.setPosition(fromLonLat([lng, lat]));
   }
 
@@ -1471,7 +1472,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.interactionsMap.set('draw-snap', snap);
   }
 
-  private handleRemoveDrawControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveDrawControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     ['draw', 'draw-modify', 'draw-snap'].forEach(key => {
@@ -1489,7 +1490,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
   }
 
-  private handleClearDrawData(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleClearDrawData(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.drawSource) {
       this.drawSource.clear();
       this.syncDrawData();
@@ -1636,7 +1637,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.interactionsMap.set('measure', draw);
   }
 
-  private handleRemoveMeasureControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveMeasureControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     const interaction = this.interactionsMap.get('measure');
@@ -1701,7 +1702,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.interactionsMap.set('select', select);
   }
 
-  private handleRemoveSelectInteraction(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveSelectInteraction(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     const interaction = this.interactionsMap.get('select');
@@ -1738,7 +1739,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.layersMap.set('graticule', graticule);
   }
 
-  private handleRemoveGraticule(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveGraticule(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
     const graticule = this.layersMap.get('graticule');

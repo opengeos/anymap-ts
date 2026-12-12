@@ -3,7 +3,7 @@
  */
 
 import type { AnyModel } from '@anywidget/types';
-import type { FeatureCollection, Feature } from 'geojson';
+import type { FeatureCollection } from 'geojson';
 
 /**
  * JavaScript method call queued from Python.
@@ -114,6 +114,9 @@ export interface MapWidgetModel extends AnyModel {
   get(key: '_plugins'): Record<string, PluginDescriptor>;
   get(key: '_queried_features'): Record<string, unknown>;
   get(key: 'clicked'): ClickedPoint | null;
+  get(key: 'hovered_feature'): Record<string, unknown> | null;
+  get(key: 'selected_features'): Array<Record<string, unknown>>;
+  get(key: 'viewport_bounds'): [number, number, number, number] | null;
   get(key: 'current_bounds'): [number, number, number, number] | null;
   get(key: string): unknown;
 

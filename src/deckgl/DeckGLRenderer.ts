@@ -28,6 +28,8 @@ import { TripsLayer } from '@deck.gl/geo-layers';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import type { COGSource } from '../core/cogLayer';
+import { unpackGeoArrowPoints, toDeckBinaryScatterData } from '../core/geoarrow';
+import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   ControlPosition,
@@ -286,6 +288,11 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     this.registerMethod('addGridCellLayer', this.makeLayerHandler('GridCellLayer'));
     this.registerMethod('addGeoJsonLayer', this.handleAddGeoJsonLayer.bind(this));
     this.registerMethod('addGeoJSON', this.handleAddGeoJsonLayer.bind(this));
+    this.registerMethod('addGeoArrowLayer', this.handleAddGeoArrowLayer.bind(this));
+    this.registerMethod('removeGeoArrowLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('addGeoParquetLayer', this.handleAddGeoParquetLayer.bind(this));
+    this.registerMethod('removeGeoParquetLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('querySql', this.handleQuerySql.bind(this));
 
     // Aggregation layers
     this.registerMethod('addHexagonLayer', this.makeLayerHandler('HexagonLayer'));
@@ -1751,6 +1758,101 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   // =========================================================================
   // Cleanup
   // =========================================================================
+
+  /**
+   * Render zero-copy binary GeoArrow point buffers via Deck.gl ScatterplotLayer.
+   */
+  private handleAddGeoArrowLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+    buffers?: DataView[],
+  ): void {
+    const id = (kwargs.id as string) || `geoarrow-${Date.now()}`;
+    const payload = unpackGeoArrowPoints(kwargs, buffers);
+    const binaryData = toDeckBinaryScatterData(payload);
+    const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9;
+    const visible = kwargs.visible !== false;
+    const radiusScale = typeof kwargs.radiusScale === 'number' ? kwargs.radiusScale : 1;
+    const radiusMinPixels =
+      typeof kwargs.radiusMinPixels === 'number' ? kwargs.radiusMinPixels : 2;
+    const radiusMaxPixels =
+      typeof kwargs.radiusMaxPixels === 'number' ? kwargs.radiusMaxPixels : 100;
+    const radiusUnits = (kwargs.radiusUnits as 'meters' | 'pixels' | 'common') || 'pixels';
+
+    const layer = new ScatterplotLayer({
+      id,
+      data: binaryData as unknown as unknown[],
+      opacity,
+      visible,
+      pickable: kwargs.pickable !== false,
+      stroked: Boolean(kwargs.stroked),
+      filled: true,
+      radiusScale,
+      radiusMinPixels,
+      radiusMaxPixels,
+      radiusUnits,
+    });
+
+    this.layerEntries.set(id, {
+      id,
+      type: 'GeoArrowScatterplotLayer',
+      label: (kwargs.name as string) || id,
+      kwargs,
+      layer,
+      visible,
+      opacity,
+      isBasemap: false,
+      dataLoadToken: ++this.nextDataLoadToken,
+    });
+    this.renderLayers();
+
+    if (kwargs.fitBounds && payload.bounds) {
+      this.handleFitBounds([payload.bounds], { padding: 50 });
+    }
+  }
+
+  /**
+   * Load remote GeoParquet via lazy-loaded DuckDB-Wasm into a Deck.gl GeoJsonLayer.
+   */
+  private handleAddGeoParquetLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    const id = (kwargs.id as string) || `geoparquet-${Date.now()}`;
+    const url = kwargs.url as string | undefined;
+    if (!url) return;
+
+    this.runDetached(
+      'addGeoParquetLayer',
+      queryRemoteGeoParquet({
+        url,
+        sql: kwargs.sql as string | undefined,
+        where: kwargs.where as string | undefined,
+        limit: typeof kwargs.limit === 'number' ? kwargs.limit : undefined,
+        geometryColumn: kwargs.geometryColumn as string | undefined,
+      }).then((geojson) => {
+        if (this.isDestroyed) return;
+        this.handleAddGeoJsonLayer([], { ...kwargs, id, data: geojson });
+      }),
+    );
+  }
+
+  /**
+   * Execute spatial SQL via DuckDB-Wasm and render the GeoJSON result.
+   */
+  private handleQuerySql(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = (kwargs.id as string) || `sql-${Date.now()}`;
+    const sql = kwargs.sql as string | undefined;
+    if (!sql) return;
+
+    this.runDetached(
+      'querySql',
+      executeDuckDBSpatialSql(sql).then((geojson) => {
+        if (this.isDestroyed) return;
+        this.handleAddGeoJsonLayer([], { ...kwargs, id, data: geojson });
+      }),
+    );
+  }
 
   destroy(): void {
     this.isDestroyed = true;

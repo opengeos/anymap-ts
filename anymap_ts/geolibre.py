@@ -270,7 +270,7 @@ class GeoLibreMap(MapWidget):
                 self.pitch = float(pitch)
         self.call_js_method("setView", **params)
 
-    def fly_to(
+    def fly_to(  # type: ignore[override]
         self,
         lng: float,
         lat: float,

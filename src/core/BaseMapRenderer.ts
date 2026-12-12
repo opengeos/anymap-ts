@@ -7,11 +7,21 @@ import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
 
 /**
  * Method handler function type.
+ * Optionally receives binary buffers transferred alongside the comm message.
  */
 export type MethodHandler = (
   args: unknown[],
   kwargs: Record<string, unknown>,
+  buffers?: DataView[],
 ) => void | Promise<void>;
+
+/**
+ * RPC handler function type returning a JSON-serializable result to Python.
+ */
+export type RpcHandler = (
+  args: unknown[],
+  kwargs: Record<string, unknown>,
+) => unknown | Promise<unknown>;
 
 /**
  * Abstract base class for map renderers.
@@ -29,7 +39,12 @@ export abstract class BaseMapRenderer<TMap> {
   protected eventSeq: number = 0;
   protected isMapReady: boolean = false;
   protected methodHandlers: Map<string, MethodHandler> = new Map();
+  protected rpcHandlers: Map<string, RpcHandler> = new Map();
+  protected pendingCallBuffers: Map<number, DataView[]> = new Map();
   protected modelListeners: Array<() => void> = [];
+  private timelineEl: HTMLDivElement | null = null;
+  private timelineTimer: ReturnType<typeof setInterval> | null = null;
+  protected pendingRpcsByPosition: Map<number, Array<() => void>> = new Map();
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
   private callChain: Promise<void> | null = null;
@@ -41,6 +56,29 @@ export abstract class BaseMapRenderer<TMap> {
   constructor(model: MapWidgetModel, el: HTMLElement) {
     this.model = model;
     this.el = el;
+    this.registerRpc('rpcGetCanvasDataUrl', (_args, kwargs) => {
+      const mimeType = (kwargs.mimeType as string) || 'image/png';
+      const canvas = this.el.querySelector('canvas');
+      if (!canvas) {
+        return '';
+      }
+      try {
+        return canvas.toDataURL(mimeType);
+      } catch {
+        return '';
+      }
+    });
+    this.registerMethod('addUnifiedTimeControl', this.handleAddUnifiedTimeControl.bind(this));
+    this.registerMethod('removeUnifiedTimeControl', this.handleRemoveUnifiedTimeControl.bind(this));
+    this.registerMethod('setTimeControlStep', this.handleSetTimeControlStep.bind(this));
+    this.registerMethod('setSelectedFeatures', (_args, kwargs) => {
+      // Selection state is synchronized via the selected_features trait;
+      // emit a local event without writing back into the model on replay.
+      const features = Array.isArray(kwargs.features)
+        ? (kwargs.features as Array<Record<string, unknown>>)
+        : [];
+      this.onSelectedFeaturesChanged(features);
+    });
   }
 
   /**
@@ -104,7 +142,8 @@ export abstract class BaseMapRenderer<TMap> {
    */
   protected setupModelListeners(): void {
     const onJsCallsChange = () => this.processJsCalls();
-    const onCustomMessage = (msg: unknown) => this.handleCustomMessage(msg);
+    const onCustomMessage = (msg: unknown, buffers?: DataView[]) =>
+      this.handleCustomMessage(msg, buffers);
     const onCenterChange = () => this.onCenterChange();
     const onZoomChange = () => this.onZoomChange();
     const onStyleChange = () => this.onStyleChange();
@@ -148,22 +187,126 @@ export abstract class BaseMapRenderer<TMap> {
   /**
    * Handle custom messages sent from Python via ``self.send(...)``.
    */
-  protected handleCustomMessage(msg: unknown): void {
+  protected handleCustomMessage(msg: unknown, buffers?: DataView[]): void {
     if (!msg || typeof msg !== 'object') return;
-    const payload = msg as { type?: string; call?: JsCall; calls?: JsCall[] };
+    const payload = msg as {
+      type?: string;
+      call?: JsCall;
+      calls?: JsCall[];
+      request_id?: string;
+      method?: string;
+      args?: unknown[];
+      kwargs?: Record<string, unknown>;
+    };
     if (payload.type === 'js_call' && payload.call) {
-      this.enqueueOrExecuteCall(payload.call);
+      this.enqueueOrExecuteCall(payload.call, buffers);
     } else if (payload.type === 'js_calls_replay' && Array.isArray(payload.calls)) {
       for (const call of payload.calls) {
         this.enqueueOrExecuteCall(call);
       }
+    } else if (payload.type === 'js_rpc' && payload.request_id && payload.method) {
+      this.handleRpcRequest(
+        payload.request_id,
+        payload.method,
+        payload.args || [],
+        payload.kwargs || {},
+      );
     }
+  }
+
+  /**
+   * Register a request/response RPC handler callable via ``_call_js_rpc_async``.
+   */
+  protected registerRpc(name: string, handler: RpcHandler): void {
+    this.rpcHandlers.set(name, handler);
+  }
+
+  /**
+   * Execute an RPC call and send the correlated response back to Python.
+   */
+  protected handleRpcRequest(
+    requestId: string,
+    method: string,
+    args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    const respond = (result: unknown, error?: string) => {
+      const hasError = error !== undefined;
+      if (typeof this.model.send === 'function') {
+        try {
+          this.model.send({
+            type: 'js_rpc_response',
+            request_id: requestId,
+            result: hasError ? null : result,
+            error: hasError ? (error || 'RPC failed') : null,
+          });
+        } catch {
+          // Offline / mock models may not support send()
+        }
+      }
+    };
+
+    const handler = this.rpcHandlers.get(method);
+    if (!handler) {
+      respond(null, `Unknown RPC method: ${method}`);
+      return;
+    }
+
+    const runHandler = () => {
+      const prev = this.callChain;
+      const rpcPromise: Promise<void> = Promise.resolve(prev)
+        .catch(() => undefined)
+        .then(() => handler(args, kwargs))
+        .then((res) => respond(res))
+        .catch((err) => respond(null, err instanceof Error ? err.message : String(err)))
+        .finally(() => {
+          if (this.callChain === rpcPromise) {
+            this.callChain = null;
+          }
+        });
+      this.callChain = rpcPromise;
+    };
+
+    if (!this.isMapReady) {
+      const pos = this.pendingCalls.length;
+      const bucket = this.pendingRpcsByPosition.get(pos) || [];
+      bucket.push(runHandler);
+      this.pendingRpcsByPosition.set(pos, bucket);
+    } else {
+      runHandler();
+    }
+  }
+
+  /**
+   * Optional hook for subclasses to react when Python updates selected features.
+   */
+  protected onSelectedFeaturesChanged(_features: Array<Record<string, unknown>>): void {
+    // Subclasses may highlight selected features on the map.
+  }
+
+  /**
+   * Update reactive brushing/cross-filtering traits on the widget model.
+   */
+  protected setHoveredFeature(feature: Record<string, unknown> | null): void {
+    this.model.set('hovered_feature', feature || {});
+    this.model.save_changes();
+  }
+
+  protected setSelectedFeatures(features: Array<Record<string, unknown>>): void {
+    this.model.set('selected_features', features);
+    this.model.save_changes();
+  }
+
+  protected updateViewportBounds(bounds: number[]): void {
+    this.model.set('viewport_bounds', bounds);
+    this.model.set('current_bounds', bounds);
+    this.model.save_changes();
   }
 
   /**
    * Execute or queue a single JS call in O(1), deduplicating by call id.
    */
-  protected enqueueOrExecuteCall(call: JsCall): void {
+  protected enqueueOrExecuteCall(call: JsCall, buffers?: DataView[]): void {
     if (!call || typeof call.id !== 'number') return;
     if (this.processedCallIds.has(call.id)) return;
     this.processedCallIds.add(call.id);
@@ -171,9 +314,134 @@ export abstract class BaseMapRenderer<TMap> {
       this.lastProcessedCallId = call.id;
     }
     if (this.isMapReady) {
-      this.executeMethod(call.method, call.args, call.kwargs);
+      this.executeMethod(call.method, call.args, call.kwargs, buffers);
     } else {
+      if (buffers && buffers.length > 0) {
+        this.pendingCallBuffers.set(call.id, buffers);
+      }
       this.pendingCalls.push(call);
+    }
+  }
+
+  /**
+   * Unified spatiotemporal playback control rendered as an accessible overlay.
+   */
+  protected handleAddUnifiedTimeControl(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveUnifiedTimeControl([], {});
+
+    const steps = (kwargs.steps as unknown[]) || [];
+    const labels = (kwargs.labels as string[]) || steps.map((s) => String(s));
+    const intervalMs = Math.max(50, Number(kwargs.intervalMs ?? 500));
+    const loop = kwargs.loop !== false;
+    const position = String(kwargs.position || 'bottom-left');
+    if (steps.length === 0) return;
+
+    const div = document.createElement('div');
+    div.className = 'anymap-unified-timeline';
+    div.style.cssText =
+      'position:absolute;z-index:1000;background:rgba(15,23,42,0.9);color:#f8fafc;' +
+      'padding:8px 12px;border-radius:8px;display:flex;align-items:center;gap:8px;' +
+      'font-size:12px;font-family:system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,0.35);';
+    if (position.includes('top')) div.style.top = '12px';
+    else div.style.bottom = '16px';
+    if (position.includes('right')) div.style.right = '12px';
+    else div.style.left = '12px';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.textContent = 'Play';
+    playBtn.style.cssText =
+      'background:#2563eb;color:#fff;border:0;border-radius:4px;padding:4px 8px;cursor:pointer;font-size:12px;';
+
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = String(Math.max(0, steps.length - 1));
+    slider.value = '0';
+    slider.setAttribute('aria-label', 'Timeline step');
+    slider.style.cssText = 'width:180px;cursor:pointer;';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'anymap-timeline-label';
+    labelEl.textContent = labels[0] || '';
+    labelEl.style.cssText = 'min-width:64px;text-align:right;font-variant-numeric:tabular-nums;';
+
+    const emitStep = (idx: number) => {
+      slider.value = String(idx);
+      labelEl.textContent = labels[idx] || String(steps[idx] ?? '');
+      this.sendEvent('time_control_change', {
+        index: idx,
+        value: steps[idx],
+        label: labels[idx],
+      });
+    };
+
+    slider.addEventListener('input', () => {
+      emitStep(Number(slider.value));
+    });
+
+    playBtn.addEventListener('click', () => {
+      if (this.timelineTimer !== null) {
+        clearInterval(this.timelineTimer);
+        this.timelineTimer = null;
+        playBtn.textContent = 'Play';
+      } else {
+        playBtn.textContent = 'Pause';
+        this.timelineTimer = setInterval(() => {
+          const cur = Number(slider.value);
+          const next = cur + 1;
+          if (next >= steps.length) {
+            if (loop) {
+              emitStep(0);
+            } else if (this.timelineTimer !== null) {
+              clearInterval(this.timelineTimer);
+              this.timelineTimer = null;
+              playBtn.textContent = 'Play';
+            }
+          } else {
+            emitStep(next);
+          }
+        }, intervalMs);
+      }
+    });
+
+    div.appendChild(playBtn);
+    div.appendChild(slider);
+    div.appendChild(labelEl);
+    this.mapContainer.appendChild(div);
+    this.timelineEl = div;
+  }
+
+  protected handleSetTimeControlStep(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.timelineEl) return;
+    const slider = this.timelineEl.querySelector('input[type="range"]') as HTMLInputElement | null;
+    const labelEl = this.timelineEl.querySelector('.anymap-timeline-label') as HTMLSpanElement | null;
+    if (slider && typeof kwargs.index === 'number') {
+      slider.value = String(kwargs.index);
+    }
+    if (labelEl && kwargs.label !== undefined) {
+      labelEl.textContent = String(kwargs.label);
+    }
+  }
+
+  protected handleRemoveUnifiedTimeControl(
+    _args: unknown[],
+    _kwargs: Record<string, unknown>,
+  ): void {
+    if (this.timelineTimer !== null) {
+      clearInterval(this.timelineTimer);
+      this.timelineTimer = null;
+    }
+    if (this.timelineEl) {
+      this.timelineEl.remove();
+      this.timelineEl = null;
     }
   }
 
@@ -182,6 +450,7 @@ export abstract class BaseMapRenderer<TMap> {
    * unstarted calls do not run after destruction.
    */
   protected removeModelListeners(): void {
+    this.handleRemoveUnifiedTimeControl([], {});
     this.callQueueClosed = true;
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];
@@ -204,7 +473,12 @@ export abstract class BaseMapRenderer<TMap> {
    * Queued async handlers must always settle; long-running or cancellable
    * network I/O should opt out via ``runDetached()``.
    */
-  protected executeMethod(method: string, args: unknown[], kwargs: Record<string, unknown>): void {
+  protected executeMethod(
+    method: string,
+    args: unknown[],
+    kwargs: Record<string, unknown>,
+    buffers?: DataView[],
+  ): void {
     if (this.callQueueClosed) {
       return;
     }
@@ -216,7 +490,9 @@ export abstract class BaseMapRenderer<TMap> {
 
     const invoke = (): void | Promise<void> => {
       try {
-        return handler(args, kwargs);
+        return buffers && buffers.length > 0
+          ? handler(args, kwargs, buffers)
+          : handler(args, kwargs);
       } catch (error) {
         console.error(`Error executing method ${method}:`, error);
         return undefined;
@@ -317,10 +593,32 @@ export abstract class BaseMapRenderer<TMap> {
    * Process pending calls after map is ready.
    */
   protected processPendingCalls(): void {
-    for (const call of this.pendingCalls) {
-      this.executeMethod(call.method, call.args, call.kwargs);
-    }
+    const calls = this.pendingCalls;
+    const rpcMap = this.pendingRpcsByPosition;
     this.pendingCalls = [];
+    this.pendingRpcsByPosition = new Map();
+
+    for (let i = 0; i < calls.length; i++) {
+      const rpcsBefore = rpcMap.get(i);
+      if (rpcsBefore) {
+        for (const run of rpcsBefore) {
+          run();
+        }
+      }
+      const call = calls[i];
+      const buffers = this.pendingCallBuffers.get(call.id);
+      if (buffers) {
+        this.pendingCallBuffers.delete(call.id);
+      }
+      this.executeMethod(call.method, call.args, call.kwargs, buffers);
+    }
+    const trailingRpcs = rpcMap.get(calls.length);
+    if (trailingRpcs) {
+      for (const run of trailingRpcs) {
+        run();
+      }
+    }
+    this.pendingCallBuffers.clear();
   }
 
   /**

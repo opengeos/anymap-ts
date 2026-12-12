@@ -7,20 +7,27 @@ import os
 from datetime import datetime, timezone
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 from urllib.parse import urlencode
 
 import traitlets
 
+from .adapters import is_xarray_dataarray
 from .base import MapWidget
 from .basemaps import get_basemap_url, get_maplibre_style
+from .mixins import (
+    AnimationMixin,
+    DataPipelineMixin,
+    GLDeckOverlayMixin,
+    LidarMixin,
+)
+from .ogc import OGCMixin
 from .utils import (
-    gdf_to_geojson,
-    to_geojson,
-    get_bounds,
-    infer_layer_type,
-    get_default_paint,
     fetch_geojson,
+    get_bounds,
+    get_default_paint,
+    infer_layer_type,
+    to_geojson,
 )
 
 # Path to bundled static assets
@@ -52,7 +59,7 @@ def _get_ee_initialized_state() -> Any:
         return None
 
 
-def _get_ee_token_expires_in(credentials: Any) -> Optional[int]:
+def _get_ee_token_expires_in(credentials: Any) -> int | None:
     """Return seconds until a Google auth credential expires, if known."""
     expiry = getattr(credentials, "expiry", None)
     if expiry is None:
@@ -63,7 +70,7 @@ def _get_ee_token_expires_in(credentials: Any) -> Optional[int]:
     return max(seconds, 1)
 
 
-def _redact_geoagent_config(config: Dict[str, Any]) -> Dict[str, Any]:
+def _redact_geoagent_config(config: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of a GeoAgent control config without credentials.
 
     Provider API keys and Earth Engine access tokens are passed to the live
@@ -90,8 +97,8 @@ def _redact_geoagent_config(config: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _redact_geoagent_secrets_in_calls(
-    calls: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
+    calls: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Strip GeoAgent credentials from queued JS calls for HTML export.
 
     Args:
@@ -112,8 +119,8 @@ def _redact_geoagent_secrets_in_calls(
 
 
 def _redact_geoagent_secrets_in_controls(
-    controls: Dict[str, Any],
-) -> Dict[str, Any]:
+    controls: dict[str, Any],
+) -> dict[str, Any]:
     """Strip GeoAgent credentials from the controls state for HTML export.
 
     Args:
@@ -128,7 +135,7 @@ def _redact_geoagent_secrets_in_controls(
     return {**controls, "geoagent-control": _redact_geoagent_config(config)}
 
 
-def _get_ee_access_token_config() -> Dict[str, Any]:
+def _get_ee_access_token_config() -> dict[str, Any]:
     """Build GeoAgent Earth Engine token config from initialized Python ee."""
     state = _get_ee_initialized_state()
     credentials = getattr(state, "credentials", None)
@@ -151,7 +158,7 @@ def _get_ee_access_token_config() -> Dict[str, Any]:
     if not token:
         return {}
 
-    config: Dict[str, Any] = {
+    config: dict[str, Any] = {
         "accessToken": token,
         "tokenType": "Bearer",
     }
@@ -173,7 +180,7 @@ def _first_env_value(*names: str) -> str:
     return ""
 
 
-def _get_geoagent_api_keys_from_env() -> Dict[str, str]:
+def _get_geoagent_api_keys_from_env() -> dict[str, str]:
     """Build GeoAgent provider API key config from environment variables."""
     openai_api_key = _first_env_value("OPENAI_API_KEY")
     keys = {
@@ -195,7 +202,14 @@ def _get_geoagent_api_keys_from_env() -> Dict[str, str]:
     return {provider: key for provider, key in keys.items() if key}
 
 
-class MapLibreMap(MapWidget):
+class MapLibreMap(
+    DataPipelineMixin,
+    GLDeckOverlayMixin,
+    LidarMixin,
+    AnimationMixin,
+    OGCMixin,
+    MapWidget,
+):
     """Interactive map widget using MapLibre GL JS.
 
     This class provides a Python interface to MapLibre GL JS maps with
@@ -213,7 +227,7 @@ class MapLibreMap(MapWidget):
     _css = STATIC_DIR / "maplibre.css"
 
     @classmethod
-    def _cdn_asset_paths(cls) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split MapLibre CDN entry with flat-bundle fallback."""
         js_name, css_name, _ = super()._cdn_asset_paths()
         if js_name != "maplibre.js":
@@ -235,19 +249,19 @@ class MapLibreMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "700px",
-        style: Union[
-            str, Dict
-        ] = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+        style: (
+            str | dict
+        ) = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
         bearing: float = 0.0,
         pitch: float = 0.0,
         max_pitch: float = 85.0,
         max_zoom: float = 25.5,
         projection: str = "mercator",
-        controls: Optional[Dict[str, Any]] = None,
+        controls: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Initialize a MapLibre map.
@@ -294,7 +308,7 @@ class MapLibreMap(MapWidget):
         self._layer_dict = {"Background": []}
 
         # Storage for auto-discovered PMTiles layer styles
-        self._pmtiles_styles: Dict[str, List[Dict[str, Any]]] = {}
+        self._pmtiles_styles: dict[str, list[dict[str, Any]]] = {}
 
         # Add default controls
         if controls is None:
@@ -414,7 +428,7 @@ class MapLibreMap(MapWidget):
     # Basemap Methods
     # -------------------------------------------------------------------------
 
-    def get_first_symbol_id(self) -> Optional[str]:
+    def get_first_symbol_id(self) -> str | None:
         """Get the ID of the first symbol layer in the map style.
 
         Parses the style (fetching it from the URL if necessary) and
@@ -424,8 +438,8 @@ class MapLibreMap(MapWidget):
         Returns:
             The layer ID string, or None.
         """
-        import urllib.request
         import urllib.error
+        import urllib.request
 
         style = self.style
         if isinstance(style, str):
@@ -442,14 +456,15 @@ class MapLibreMap(MapWidget):
         if isinstance(style, dict):
             for layer in style.get("layers", []):
                 if layer.get("type") == "symbol":
-                    return layer.get("id")
+                    layer_id = layer.get("id")
+                    return str(layer_id) if layer_id is not None else None
         return None
 
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
-        attribution: Optional[str] = None,
-        before_id: Optional[str] = None,
+        attribution: str | None = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a basemap layer.
@@ -473,7 +488,7 @@ class MapLibreMap(MapWidget):
             url, default_attribution = get_basemap_url(basemap)
             name = basemap
 
-        js_kwargs: Dict[str, Any] = dict(
+        js_kwargs: dict[str, Any] = dict(
             attribution=attribution or default_attribution,
             name=name,
             **kwargs,
@@ -498,9 +513,9 @@ class MapLibreMap(MapWidget):
     def add_vector(
         self,
         data: Any,
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
-        name: Optional[str] = None,
+        layer_type: str | None = None,
+        paint: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -563,10 +578,10 @@ class MapLibreMap(MapWidget):
 
     def add_geojson(
         self,
-        data: Union[str, Dict],
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
-        name: Optional[str] = None,
+        data: str | dict,
+        layer_type: str | None = None,
+        paint: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -597,14 +612,15 @@ class MapLibreMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
         color: str = "#3388ff",
         draggable: bool = False,
         scale: float = 1.0,
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
-        name: Optional[str] = None,
+        name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add a single marker to the map.
@@ -612,14 +628,15 @@ class MapLibreMap(MapWidget):
         Args:
             lng: Longitude of the marker.
             lat: Latitude of the marker.
-            popup: Optional popup HTML content (shown on click).
-            tooltip: Optional tooltip HTML content (shown on hover).
+            popup: Optional popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
+            tooltip: Optional tooltip text (escaped by default).
             color: Marker color as hex string.
             draggable: Whether the marker can be dragged.
             scale: Marker size multiplier (default 1.0, range 0.1 to 3.0).
             popup_max_width: Maximum width of popup (CSS value, default "240px").
             tooltip_max_width: Maximum width of tooltip (CSS value, default "240px").
             name: Marker identifier. If None, auto-generated.
+            allow_html: Allow sanitized rich HTML in popup/tooltip (default ``False``).
             **kwargs: Additional marker options.
 
         Returns:
@@ -632,6 +649,8 @@ class MapLibreMap(MapWidget):
             >>> m.add_marker(-122.5, 37.7, scale=1.5, color="#ff0000")
         """
         marker_id = name or self._next_id("marker")
+        if allow_html:
+            kwargs["allowHtml"] = True
 
         self.call_js_method(
             "addMarker",
@@ -662,16 +681,16 @@ class MapLibreMap(MapWidget):
     def add_markers(
         self,
         data: Any,
-        lng_column: Optional[str] = None,
-        lat_column: Optional[str] = None,
-        popup_column: Optional[str] = None,
-        tooltip_column: Optional[str] = None,
+        lng_column: str | None = None,
+        lat_column: str | None = None,
+        popup_column: str | None = None,
+        tooltip_column: str | None = None,
         color: str = "#3388ff",
         scale: float = 1.0,
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         draggable: bool = False,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> str:
         """Add multiple markers from data.
@@ -713,7 +732,7 @@ class MapLibreMap(MapWidget):
             for _, row in data.iterrows():
                 geom = row.geometry
                 if geom.geom_type == "Point":
-                    marker = {"lngLat": [geom.x, geom.y]}
+                    marker: dict[str, Any] = {"lngLat": [geom.x, geom.y]}
                     if popup_column and popup_column in row:
                         marker["popup"] = str(row[popup_column])
                     if tooltip_column and tooltip_column in row:
@@ -810,12 +829,12 @@ class MapLibreMap(MapWidget):
     def add_heatmap(
         self,
         data: Any,
-        weight_property: Optional[str] = None,
+        weight_property: str | None = None,
         radius: int = 20,
         intensity: float = 1.0,
-        colormap: Optional[List] = None,
+        colormap: list | None = None,
         opacity: float = 0.8,
-        name: Optional[str] = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -871,7 +890,7 @@ class MapLibreMap(MapWidget):
             ]
 
         # Build heatmap paint properties
-        paint = {
+        paint: dict[str, Any] = {
             "heatmap-radius": radius,
             "heatmap-intensity": intensity,
             "heatmap-opacity": opacity,
@@ -921,23 +940,23 @@ class MapLibreMap(MapWidget):
 
     def add_raster(
         self,
-        source: Union[str, Path, bytes, bytearray, memoryview],
-        name: Optional[str] = None,
+        source: Any,
+        name: str | None = None,
         attribution: str = "",
-        indexes: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        nodata: Optional[float] = None,
+        indexes: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        nodata: float | None = None,
         fit_bounds: bool = True,
         backend: str = "auto",
         opacity: float = 1.0,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
         reversed: bool = False,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        before_id: Optional[str] = None,
-        cog_tiler_url: Optional[str] = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        before_id: str | None = None,
+        cog_tiler_url: str | None = None,
         **kwargs,
     ) -> None:
         """Add a raster layer from a local file, COG bytes, or URL.
@@ -971,6 +990,21 @@ class MapLibreMap(MapWidget):
             cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
             **kwargs: Additional options.
         """
+        if is_xarray_dataarray(source):
+            self.add_xarray(
+                source,
+                name=name,
+                colormap=colormap or "viridis",
+                vmin=vmin,
+                vmax=vmax,
+                nodata=nodata,
+                indexes=indexes,
+                opacity=opacity,
+                fit_bounds=fit_bounds,
+                **kwargs,
+            )
+            return
+
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(source, (bytes, bytearray, memoryview))
 
@@ -1034,7 +1068,7 @@ class MapLibreMap(MapWidget):
         client = TileClient(str(source))
 
         # Build parameters dict and pass all at once
-        tile_params = {}
+        tile_params: dict[str, Any] = {}
         if indexes:
             tile_params["indexes"] = indexes
         if colormap:
@@ -1070,7 +1104,7 @@ class MapLibreMap(MapWidget):
     def add_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
@@ -1111,13 +1145,13 @@ class MapLibreMap(MapWidget):
 
     def add_stac_layer(
         self,
-        url: Optional[str] = None,
-        item: Optional[Any] = None,
-        assets: Optional[List[str]] = None,
-        colormap: Optional[str] = None,
-        rescale: Optional[List[float]] = None,
+        url: str | None = None,
+        item: Any | None = None,
+        assets: list[str] | None = None,
+        colormap: str | None = None,
+        rescale: list[float] | None = None,
         opacity: float = 1.0,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "STAC",
         fit_bounds: bool = True,
@@ -1241,26 +1275,26 @@ class MapLibreMap(MapWidget):
 
     def add_cog_layer(
         self,
-        url: Union[str, Path, bytes, bytearray, memoryview],
-        name: Optional[str] = None,
+        url: str | Path | bytes | bytearray | memoryview,
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         debug: bool = False,
         debug_opacity: float = 0.25,
         max_error: float = 0.125,
         fit_bounds: bool = True,
-        before_id: Optional[str] = None,
+        before_id: str | None = None,
         backend: str = "deckgl",
-        bidx: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        nodata: Optional[float] = None,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
+        bidx: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        nodata: float | None = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
         reversed: bool = False,
-        cog_tiler_url: Optional[str] = None,
+        cog_tiler_url: str | None = None,
         **kwargs,
     ) -> None:
         """Add a Cloud Optimized GeoTIFF (COG) layer.
@@ -1297,6 +1331,21 @@ class MapLibreMap(MapWidget):
             cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
             **kwargs: Additional backend-specific props.
         """
+        if is_xarray_dataarray(url):
+            self.add_xarray(
+                url,
+                name=name,
+                colormap=colormap or "viridis",
+                vmin=vmin,
+                vmax=vmax,
+                nodata=nodata,
+                indexes=bidx,
+                opacity=opacity,
+                fit_bounds=fit_bounds,
+                **kwargs,
+            )
+            return
+
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(url, (bytes, bytearray, memoryview))
         is_local_file = isinstance(url, Path) or (
@@ -1359,24 +1408,24 @@ class MapLibreMap(MapWidget):
 
     def add_cog_wasm_layer(
         self,
-        source: Union[str, Path, bytes, bytearray, memoryview],
-        name: Optional[str] = None,
-        bidx: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        nodata: Optional[float] = None,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
+        source: str | Path | bytes | bytearray | memoryview,
+        name: str | None = None,
+        bidx: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        nodata: float | None = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
         reversed: bool = False,
         opacity: float = 1.0,
         visible: bool = True,
         fit_bounds: bool = True,
-        before_id: Optional[str] = None,
+        before_id: str | None = None,
         tile_size: int = 256,
         attribution: str = "",
-        cog_tiler_url: Optional[str] = None,
+        cog_tiler_url: str | None = None,
         **kwargs,
     ) -> None:
         """Add a client-side WASM-tiled COG layer using ``cog-tiler-wasm``.
@@ -1414,7 +1463,7 @@ class MapLibreMap(MapWidget):
 
         is_base64 = False
         source_payload: str
-        default_name: Optional[str] = None
+        default_name: str | None = None
 
         if isinstance(source, (bytes, bytearray, memoryview)):
             raw_bytes = bytes(source)
@@ -1434,7 +1483,7 @@ class MapLibreMap(MapWidget):
 
         layer_id = name or default_name or self._next_id("cog-wasm")
 
-        call_kwargs: Dict[str, Any] = {
+        call_kwargs: dict[str, Any] = {
             "id": layer_id,
             "source": source_payload,
             "isBase64": is_base64,
@@ -1469,7 +1518,7 @@ class MapLibreMap(MapWidget):
 
         self.call_js_method("addCogWasmLayer", **call_kwargs)
 
-        layer_meta: Dict[str, Any] = {
+        layer_meta: dict[str, Any] = {
             "id": layer_id,
             "type": "raster",
             "backend": "cog-tiler-wasm",
@@ -1486,16 +1535,16 @@ class MapLibreMap(MapWidget):
     def update_cog_wasm_layer(
         self,
         layer_id: str,
-        bidx: Optional[List[int]] = None,
-        colormap: Optional[str] = None,
-        vmin: Optional[float] = None,
-        vmax: Optional[float] = None,
-        rescale: Optional[Union[List[float], List[List[float]]]] = None,
-        nodata: Optional[float] = None,
-        stretch: Optional[str] = None,
-        gamma: Optional[float] = None,
-        reversed: Optional[bool] = None,
-        opacity: Optional[float] = None,
+        bidx: list[int] | None = None,
+        colormap: str | None = None,
+        vmin: float | None = None,
+        vmax: float | None = None,
+        rescale: list[float] | list[list[float]] | None = None,
+        nodata: float | None = None,
+        stretch: str | None = None,
+        gamma: float | None = None,
+        reversed: bool | None = None,
+        opacity: float | None = None,
     ) -> None:
         """Update render parameters on an existing WASM COG layer in place.
 
@@ -1514,7 +1563,7 @@ class MapLibreMap(MapWidget):
             reversed: Whether to reverse the colormap.
             opacity: Updated layer opacity in ``[0, 1]``.
         """
-        call_kwargs: Dict[str, Any] = {"id": layer_id}
+        call_kwargs: dict[str, Any] = {"id": layer_id}
         if bidx is not None:
             call_kwargs["bidx"] = list(bidx)
         if colormap is not None:
@@ -1556,7 +1605,7 @@ class MapLibreMap(MapWidget):
         layer_id: str,
         lng: float,
         lat: float,
-        bidx: Optional[List[int]] = None,
+        bidx: list[int] | None = None,
     ) -> None:
         """Query band value(s) at a WGS84 coordinate on a WASM COG layer.
 
@@ -1569,7 +1618,7 @@ class MapLibreMap(MapWidget):
             lat: Latitude in WGS84 degrees.
             bidx: Optional 1-based band indices to sample.
         """
-        call_kwargs: Dict[str, Any] = {
+        call_kwargs: dict[str, Any] = {
             "id": layer_id,
             "lng": float(lng),
             "lat": float(lat),
@@ -1594,17 +1643,17 @@ class MapLibreMap(MapWidget):
         self,
         url: str,
         variable: str,
-        name: Optional[str] = None,
-        colormap: Optional[List[str]] = None,
-        clim: Optional[Tuple[float, float]] = None,
+        name: str | None = None,
+        colormap: list[str] | None = None,
+        clim: tuple[float, float] | None = None,
         opacity: float = 1.0,
-        selector: Optional[Dict[str, Any]] = None,
+        selector: dict[str, Any] | None = None,
         minzoom: int = 0,
         maxzoom: int = 22,
-        fill_value: Optional[float] = None,
-        spatial_dimensions: Optional[Dict[str, str]] = None,
-        zarr_version: Optional[int] = None,
-        bounds: Optional[List[float]] = None,
+        fill_value: float | None = None,
+        spatial_dimensions: dict[str, str] | None = None,
+        zarr_version: int | None = None,
+        bounds: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Add a Zarr dataset layer for visualizing multidimensional array data.
@@ -1687,10 +1736,10 @@ class MapLibreMap(MapWidget):
     def update_zarr_layer(
         self,
         layer_id: str,
-        selector: Optional[Dict[str, Any]] = None,
-        clim: Optional[Tuple[float, float]] = None,
-        colormap: Optional[List[str]] = None,
-        opacity: Optional[float] = None,
+        selector: dict[str, Any] | None = None,
+        clim: tuple[float, float] | None = None,
+        colormap: list[str] | None = None,
+        opacity: float | None = None,
     ) -> None:
         """Update a Zarr layer's properties dynamically.
 
@@ -1701,7 +1750,7 @@ class MapLibreMap(MapWidget):
             colormap: New colormap.
             opacity: New opacity value (0-1).
         """
-        update_kwargs: Dict[str, Any] = {"id": layer_id}
+        update_kwargs: dict[str, Any] = {"id": layer_id}
         if selector is not None:
             update_kwargs["selector"] = selector
         if clim is not None:
@@ -1719,16 +1768,16 @@ class MapLibreMap(MapWidget):
     def add_pmtiles_layer(
         self,
         url: str,
-        layer_id: Optional[str] = None,
-        style: Optional[Dict[str, Any]] = None,
+        layer_id: str | None = None,
+        style: dict[str, Any] | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         fit_bounds: bool = False,
         source_type: str = "vector",
         prefix: str = "PMTiles",
-        popup: Optional[Union[bool, List[str], str]] = None,
+        popup: bool | list[str] | str | None = None,
         *,
-        filter: Optional[List] = None,
+        filter: list | None = None,
         **kwargs,
     ) -> None:
         """Add a PMTiles layer for efficient vector or raster tile serving.
@@ -1810,7 +1859,7 @@ class MapLibreMap(MapWidget):
         layer_id = layer_id or self._next_id("pmtiles")
 
         # Normalize popup config to pass to JS
-        popup_config: Optional[Dict[str, Any]] = None
+        popup_config: dict[str, Any] | None = None
         if popup is True or popup == "all":
             popup_config = {"enabled": True}
         elif isinstance(popup, list):
@@ -1847,7 +1896,7 @@ class MapLibreMap(MapWidget):
         # Listen for auto-discovered styles from JS
         if style is None and source_type == "vector":
 
-            def _on_discovered(data: Dict[str, Any]) -> None:
+            def _on_discovered(data: dict[str, Any]) -> None:
                 discovered_id = data.get("layerId", layer_id)
                 self._pmtiles_styles[discovered_id] = data.get("subLayers", [])
 
@@ -1866,7 +1915,7 @@ class MapLibreMap(MapWidget):
         self._add_to_layer_dict(layer_id, category)
 
     @property
-    def pmtiles_styles(self) -> Dict[str, List[Dict[str, Any]]]:
+    def pmtiles_styles(self) -> dict[str, list[dict[str, Any]]]:
         """Get auto-discovered PMTiles layer styles.
 
         Returns a dict keyed by layer_id, where each value is a list of
@@ -1903,1746 +1952,85 @@ class MapLibreMap(MapWidget):
     # Arc Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_arc_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Any] = "source",
-        get_target_position: Union[str, Any] = "target",
-        get_source_color: Optional[List[int]] = None,
-        get_target_color: Optional[List[int]] = None,
-        get_width: Union[float, str] = 1,
-        get_height: float = 1,
-        great_circle: bool = False,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add an arc layer for origin-destination visualization using deck.gl.
-
-        Arc layers are ideal for visualizing connections between locations,
-        such as flight routes, migration patterns, or network flows.
-
-        Args:
-            data: Array of data objects with source/target coordinates.
-                Each object should have source and target positions.
-            name: Layer ID. If None, auto-generated.
-            get_source_position: Accessor for source position [lng, lat].
-                Can be a string (property name) or a value.
-            get_target_position: Accessor for target position [lng, lat].
-                Can be a string (property name) or a value.
-            get_source_color: Source end color as [r, g, b, a].
-                Default: [51, 136, 255, 255] (blue).
-            get_target_color: Target end color as [r, g, b, a].
-                Default: [255, 136, 51, 255] (orange).
-            get_width: Arc width in pixels. Can be a number or accessor.
-            get_height: Arc height multiplier. Higher values create more curved arcs.
-            great_circle: Whether to draw arcs along great circles.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional ArcLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> arcs = [
-            ...     {"source": [-122.4, 37.8], "target": [-73.9, 40.7]},
-            ...     {"source": [-122.4, 37.8], "target": [-0.1, 51.5]},
-            ... ]
-            >>> m.add_arc_layer(arcs, name="flights")
-        """
-        layer_id = name or self._next_id("arc")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addArcLayer",
-            id=layer_id,
-            data=processed_data,
-            getSourcePosition=get_source_position,
-            getTargetPosition=get_target_position,
-            getSourceColor=get_source_color or [51, 136, 255, 255],
-            getTargetColor=get_target_color or [255, 136, 51, 255],
-            getWidth=get_width,
-            getHeight=get_height,
-            greatCircle=great_circle,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "arc",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
-    def remove_arc_layer(self, layer_id: str) -> None:
-        """Remove an arc layer.
-
-        Args:
-            layer_id: Layer identifier to remove.
-        """
-        self._remove_layer_internal(layer_id, "removeArcLayer")
-
     # -------------------------------------------------------------------------
     # PointCloud Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_point_cloud_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "position",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_normal: Optional[Union[str, Any]] = None,
-        point_size: float = 2,
-        size_units: str = "pixels",
-        pickable: bool = True,
-        opacity: float = 1.0,
-        material: bool = True,
-        coordinate_system: Optional[int] = None,
-        coordinate_origin: Optional[List[float]] = None,
-        **kwargs,
-    ) -> None:
-        """Add a point cloud layer for 3D point visualization using deck.gl.
-
-        Point cloud layers render large collections of 3D points, ideal for
-        LiDAR data, photogrammetry outputs, or any 3D point dataset.
-
-        Args:
-            data: Array of point data with positions. Each point should have
-                x, y, z coordinates (or position array).
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [x, y, z].
-                Can be a string (property name) or a value.
-            get_color: Accessor or value for point color [r, g, b, a].
-                Default: [255, 255, 255, 255] (white).
-            get_normal: Accessor for point normal [nx, ny, nz] for lighting.
-                Default: [0, 0, 1] (pointing up).
-            point_size: Point size in pixels or meters (depends on size_units).
-            size_units: Size units: 'pixels', 'meters', or 'common'.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            material: Whether to enable lighting effects.
-            coordinate_system: Coordinate system for positions.
-            coordinate_origin: Origin for coordinate system [x, y, z].
-            **kwargs: Additional PointCloudLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> import numpy as np
-            >>> m = MapLibreMap(pitch=45)
-            >>> points = [
-            ...     {"position": [-122.4, 37.8, 100], "color": [255, 0, 0, 255]},
-            ...     {"position": [-122.3, 37.7, 200], "color": [0, 255, 0, 255]},
-            ... ]
-            >>> m.add_point_cloud_layer(points, point_size=5)
-        """
-        layer_id = name or self._next_id("pointcloud")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addPointCloudLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getColor=get_color or [255, 255, 255, 255],
-            getNormal=get_normal,
-            pointSize=point_size,
-            sizeUnits=size_units,
-            pickable=pickable,
-            opacity=opacity,
-            material=material,
-            coordinateSystem=coordinate_system,
-            coordinateOrigin=coordinate_origin,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "pointcloud",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
-    def remove_point_cloud_layer(self, layer_id: str) -> None:
-        """Remove a point cloud layer.
-
-        Args:
-            layer_id: Layer identifier to remove.
-        """
-        self._remove_layer_internal(layer_id, "removePointCloudLayer")
 
     # -------------------------------------------------------------------------
     # Scatterplot Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_scatterplot_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_radius: Union[float, str] = 5,
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        radius_scale: float = 1,
-        radius_min_pixels: float = 1,
-        radius_max_pixels: float = 100,
-        line_width_min_pixels: float = 1,
-        stroked: bool = True,
-        filled: bool = True,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a scatterplot layer for sized/colored point visualization using deck.gl.
-
-        Scatterplot layers render circles at given coordinates with configurable
-        radius and color, ideal for point datasets where size and color encode data.
-
-        Args:
-            data: Array of data objects or GeoJSON with point coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [lng, lat].
-                Can be a string (property name) or a value.
-            get_radius: Accessor for point radius in meters.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-                Default: [51, 136, 255, 200] (blue).
-            get_line_color: Accessor for stroke color [r, g, b, a].
-                Default: [255, 255, 255, 255] (white).
-            radius_scale: Global radius multiplier.
-            radius_min_pixels: Minimum radius in pixels.
-            radius_max_pixels: Maximum radius in pixels.
-            line_width_min_pixels: Minimum stroke width in pixels.
-            stroked: Whether to draw stroke around points.
-            filled: Whether to fill points.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional ScatterplotLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> points = [
-            ...     {"coordinates": [-122.4, 37.8], "size": 100},
-            ...     {"coordinates": [-122.5, 37.7], "size": 200},
-            ... ]
-            >>> m.add_scatterplot_layer(points, get_radius="size")
-        """
-        layer_id = name or self._next_id("scatterplot")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addScatterplotLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getRadius=get_radius,
-            getFillColor=get_fill_color or [51, 136, 255, 200],
-            getLineColor=get_line_color or [255, 255, 255, 255],
-            radiusScale=radius_scale,
-            radiusMinPixels=radius_min_pixels,
-            radiusMaxPixels=radius_max_pixels,
-            lineWidthMinPixels=line_width_min_pixels,
-            stroked=stroked,
-            filled=filled,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "scatterplot",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Path Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_path_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Any] = "path",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_width: Union[float, str] = 1,
-        width_scale: float = 1,
-        width_min_pixels: float = 1,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a path layer for route/trajectory rendering using deck.gl.
-
-        Path layers render polylines defined by arrays of coordinates,
-        ideal for visualizing routes, trajectories, or any line-based data.
-
-        Args:
-            data: Array of data objects with path coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_path: Accessor for path coordinates [[lng, lat], ...].
-                Can be a string (property name) or a value.
-            get_color: Accessor for path color [r, g, b, a].
-                Default: [51, 136, 255, 200] (blue).
-            get_width: Accessor for path width in meters.
-            width_scale: Global width multiplier.
-            width_min_pixels: Minimum width in pixels.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional PathLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> routes = [
-            ...     {"path": [[-122.4, 37.8], [-122.5, 37.7], [-122.6, 37.8]]},
-            ... ]
-            >>> m.add_path_layer(routes, get_color=[255, 0, 0], get_width=3)
-        """
-        layer_id = name or self._next_id("path")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addPathLayer",
-            id=layer_id,
-            data=processed_data,
-            getPath=get_path,
-            getColor=get_color or [51, 136, 255, 200],
-            getWidth=get_width,
-            widthScale=width_scale,
-            widthMinPixels=width_min_pixels,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "path",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # Polygon Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_polygon_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Any] = "polygon",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_line_width: Union[float, str] = 1,
-        get_elevation: Union[float, str] = 0,
-        extruded: bool = False,
-        wireframe: bool = False,
-        filled: bool = True,
-        stroked: bool = True,
-        line_width_min_pixels: float = 1,
-        pickable: bool = True,
-        opacity: float = 0.5,
-        **kwargs,
-    ) -> None:
-        """Add a polygon layer for filled polygon visualization using deck.gl.
-
-        Polygon layers render filled and/or stroked polygons with optional
-        3D extrusion, ideal for choropleth maps and area visualizations.
-
-        Args:
-            data: Array of data objects with polygon coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_polygon: Accessor for polygon coordinates.
-                Can be a string (property name) or a value.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-                Default: [51, 136, 255, 128].
-            get_line_color: Accessor for stroke color [r, g, b, a].
-                Default: [0, 0, 255, 255].
-            get_line_width: Accessor for stroke width.
-            get_elevation: Accessor for 3D extrusion height.
-            extruded: Whether to render as 3D polygons.
-            wireframe: Whether to render wireframe (extruded only).
-            filled: Whether to fill polygons.
-            stroked: Whether to draw stroke.
-            line_width_min_pixels: Minimum stroke width in pixels.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional PolygonLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=45)
-            >>> polygons = [
-            ...     {"polygon": [[-122.4, 37.8], [-122.5, 37.7], [-122.3, 37.7]], "height": 1000},
-            ... ]
-            >>> m.add_polygon_layer(polygons, extruded=True, get_elevation="height")
-        """
-        layer_id = name or self._next_id("polygon")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addPolygonLayer",
-            id=layer_id,
-            data=processed_data,
-            getPolygon=get_polygon,
-            getFillColor=get_fill_color or [51, 136, 255, 128],
-            getLineColor=get_line_color or [0, 0, 255, 255],
-            getLineWidth=get_line_width,
-            getElevation=get_elevation,
-            extruded=extruded,
-            wireframe=wireframe,
-            filled=filled,
-            stroked=stroked,
-            lineWidthMinPixels=line_width_min_pixels,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "polygon",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Hexagon Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_hexagon_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        radius: float = 1000,
-        elevation_scale: float = 4,
-        extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a hexagon layer for hexagonal binning/aggregation using deck.gl.
-
-        Hexagon layers aggregate points into hexagonal bins and render them
-        with height and color based on point density.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [lng, lat].
-            radius: Hexagon radius in meters.
-            elevation_scale: Elevation multiplier for 3D hexagons.
-            extruded: Whether to render as 3D hexagons.
-            color_range: Color gradient for aggregation [[r, g, b], ...].
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional HexagonLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=45)
-            >>> points = [
-            ...     {"coordinates": [-122.4, 37.8]},
-            ...     {"coordinates": [-122.41, 37.81]},
-            ... ]
-            >>> m.add_hexagon_layer(points, radius=500, elevation_scale=10)
-        """
-        layer_id = name or self._next_id("hexagon")
-        processed_data = self._process_deck_data(data)
-
-        default_color_range = [
-            [1, 152, 189],
-            [73, 227, 206],
-            [216, 254, 181],
-            [254, 237, 177],
-            [254, 173, 84],
-            [209, 55, 78],
-        ]
-
-        self.call_js_method(
-            "addHexagonLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            radius=radius,
-            elevationScale=elevation_scale,
-            extruded=extruded,
-            colorRange=color_range or default_color_range,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "hexagon",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # Deck.gl Heatmap Layer
     # -------------------------------------------------------------------------
 
-    def add_deck_heatmap_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
-        radius_pixels: float = 30,
-        intensity: float = 1,
-        threshold: float = 0.05,
-        color_range: Optional[List[List[int]]] = None,
-        opacity: float = 1,
-        **kwargs,
-    ) -> None:
-        """Add a GPU-accelerated heatmap layer using deck.gl.
-
-        This is an alternative to the native MapLibre heatmap layer, using
-        deck.gl's GPU-based rendering for better performance with large datasets.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [lng, lat].
-            get_weight: Accessor for point weight value.
-            radius_pixels: Influence radius in pixels.
-            intensity: Intensity multiplier.
-            threshold: Minimum density threshold (0-1).
-            color_range: Color gradient [[r, g, b, a], ...].
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional HeatmapLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> points = [
-            ...     {"coordinates": [-122.4, 37.8], "weight": 5},
-            ...     {"coordinates": [-122.5, 37.7], "weight": 10},
-            ... ]
-            >>> m.add_deck_heatmap_layer(points, get_weight="weight")
-        """
-        layer_id = name or self._next_id("deck-heatmap")
-        processed_data = self._process_deck_data(data)
-
-        default_color_range = [
-            [255, 255, 178, 25],
-            [254, 217, 118, 85],
-            [254, 178, 76, 127],
-            [253, 141, 60, 170],
-            [240, 59, 32, 212],
-            [189, 0, 38, 255],
-        ]
-
-        self.call_js_method(
-            "addHeatmapLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getWeight=get_weight,
-            radiusPixels=radius_pixels,
-            intensity=intensity,
-            threshold=threshold,
-            colorRange=color_range or default_color_range,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "deck-heatmap",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Grid Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_grid_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        cell_size: float = 200,
-        elevation_scale: float = 4,
-        extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a grid layer for square grid aggregation using deck.gl.
-
-        Grid layers aggregate points into square grid cells and render them
-        with height and color based on point density.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [lng, lat].
-            cell_size: Grid cell size in meters.
-            elevation_scale: Elevation multiplier for 3D cells.
-            extruded: Whether to render as 3D cells.
-            color_range: Color gradient [[r, g, b], ...].
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional GridLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=45)
-            >>> points = [
-            ...     {"coordinates": [-122.4, 37.8]},
-            ...     {"coordinates": [-122.41, 37.81]},
-            ... ]
-            >>> m.add_grid_layer(points, cell_size=500)
-        """
-        layer_id = name or self._next_id("grid")
-        processed_data = self._process_deck_data(data)
-
-        default_color_range = [
-            [1, 152, 189],
-            [73, 227, 206],
-            [216, 254, 181],
-            [254, 237, 177],
-            [254, 173, 84],
-            [209, 55, 78],
-        ]
-
-        self.call_js_method(
-            "addGridLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            cellSize=cell_size,
-            elevationScale=elevation_scale,
-            extruded=extruded,
-            colorRange=color_range or default_color_range,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "grid",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # Icon Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_icon_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_icon: Union[str, Any] = "icon",
-        get_size: Union[float, str] = 20,
-        get_color: Optional[Union[List[int], str]] = None,
-        icon_atlas: Optional[str] = None,
-        icon_mapping: Optional[Dict] = None,
-        pickable: bool = True,
-        opacity: float = 1,
-        **kwargs,
-    ) -> None:
-        """Add an icon layer for custom icon markers at scale using deck.gl.
-
-        Icon layers render icons/images at specified positions, ideal for
-        rendering large numbers of custom markers efficiently.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for icon position [lng, lat].
-            get_icon: Accessor for icon name in icon_mapping.
-            get_size: Accessor for icon size in pixels.
-            get_color: Accessor for icon tint color [r, g, b, a].
-                Default: [255, 255, 255, 255] (white, no tint).
-            icon_atlas: URL to icon atlas image.
-            icon_mapping: Dict mapping icon names to atlas coordinates.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional IconLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> markers = [
-            ...     {"coordinates": [-122.4, 37.8], "icon": "marker", "size": 30},
-            ... ]
-            >>> m.add_icon_layer(markers, get_size="size")
-        """
-        layer_id = name or self._next_id("icon")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addIconLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getIcon=get_icon,
-            getSize=get_size,
-            getColor=get_color or [255, 255, 255, 255],
-            iconAtlas=icon_atlas,
-            iconMapping=icon_mapping,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "icon",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Text Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_text_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_text: Union[str, Any] = "text",
-        get_size: Union[float, str] = 12,
-        get_color: Optional[Union[List[int], str]] = None,
-        get_angle: Union[float, str] = 0,
-        text_anchor: str = "middle",
-        alignment_baseline: str = "center",
-        pickable: bool = True,
-        opacity: float = 1,
-        **kwargs,
-    ) -> None:
-        """Add a text layer for label placement using deck.gl.
-
-        Text layers render text labels at specified positions, ideal for
-        annotating map features or creating label layers.
-
-        Args:
-            data: Array of data objects with position and text.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for text position [lng, lat].
-            get_text: Accessor for text content string.
-            get_size: Accessor for text size in pixels.
-            get_color: Accessor for text color [r, g, b, a].
-                Default: [0, 0, 0, 255] (black).
-            get_angle: Accessor for text rotation in degrees.
-            text_anchor: Horizontal alignment ('start', 'middle', 'end').
-            alignment_baseline: Vertical alignment ('top', 'center', 'bottom').
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional TextLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> labels = [
-            ...     {"coordinates": [-122.4, 37.8], "text": "San Francisco"},
-            ...     {"coordinates": [-118.2, 34.1], "text": "Los Angeles"},
-            ... ]
-            >>> m.add_text_layer(labels, get_size=16)
-        """
-        layer_id = name or self._next_id("text")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addTextLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getText=get_text,
-            getSize=get_size,
-            getColor=get_color or [0, 0, 0, 255],
-            getAngle=get_angle,
-            getTextAnchor=text_anchor,
-            getAlignmentBaseline=alignment_baseline,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "text",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # GeoJSON Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_geojson_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_line_width: Union[float, str] = 1,
-        get_point_radius: Union[float, str] = 5,
-        get_elevation: Union[float, str] = 0,
-        extruded: bool = False,
-        wireframe: bool = False,
-        filled: bool = True,
-        stroked: bool = True,
-        line_width_min_pixels: float = 1,
-        point_radius_min_pixels: float = 2,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a GeoJSON layer with auto-styling using deck.gl.
-
-        GeoJSON layers render GeoJSON features with automatic geometry type
-        detection and styling, supporting points, lines, and polygons.
-
-        Args:
-            data: GeoJSON object, URL, or file path.
-            name: Layer ID. If None, auto-generated.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-                Default: [51, 136, 255, 128].
-            get_line_color: Accessor for stroke color [r, g, b, a].
-                Default: [0, 0, 0, 255].
-            get_line_width: Accessor for stroke width.
-            get_point_radius: Accessor for point radius.
-            get_elevation: Accessor for 3D extrusion height.
-            extruded: Whether to render as 3D features.
-            wireframe: Whether to render wireframe (extruded only).
-            filled: Whether to fill features.
-            stroked: Whether to draw stroke.
-            line_width_min_pixels: Minimum stroke width in pixels.
-            point_radius_min_pixels: Minimum point radius in pixels.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional GeoJsonLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> m.add_geojson_layer(
-            ...     "https://example.com/data.geojson",
-            ...     get_fill_color=[255, 0, 0, 128],
-            ... )
-        """
-        layer_id = name or self._next_id("geojson-deck")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addGeoJsonLayer",
-            id=layer_id,
-            data=processed_data,
-            getFillColor=get_fill_color or [51, 136, 255, 128],
-            getLineColor=get_line_color or [0, 0, 0, 255],
-            getLineWidth=get_line_width,
-            getPointRadius=get_point_radius,
-            getElevation=get_elevation,
-            extruded=extruded,
-            wireframe=wireframe,
-            filled=filled,
-            stroked=stroked,
-            lineWidthMinPixels=line_width_min_pixels,
-            pointRadiusMinPixels=point_radius_min_pixels,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "geojson-deck",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Contour Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_contour_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
-        cell_size: float = 200,
-        contours: Optional[List[Dict]] = None,
-        pickable: bool = True,
-        opacity: float = 1,
-        **kwargs,
-    ) -> None:
-        """Add a contour layer for isoline/isoband generation using deck.gl.
-
-        Contour layers aggregate point data and generate isolines or isobands,
-        ideal for density visualization and topographic-style maps.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [lng, lat].
-            get_weight: Accessor for point weight value.
-            cell_size: Grid cell size for aggregation in meters.
-            contours: Contour definitions [{threshold, color, strokeWidth}, ...].
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional ContourLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> points = [
-            ...     {"coordinates": [-122.4, 37.8], "weight": 5},
-            ...     {"coordinates": [-122.41, 37.81], "weight": 10},
-            ... ]
-            >>> m.add_contour_layer(points, contours=[
-            ...     {"threshold": 1, "color": [255, 255, 178], "strokeWidth": 1},
-            ...     {"threshold": 5, "color": [253, 141, 60], "strokeWidth": 2},
-            ... ])
-        """
-        layer_id = name or self._next_id("contour")
-        processed_data = self._process_deck_data(data)
-
-        default_contours = [
-            {"threshold": 1, "color": [255, 255, 255], "strokeWidth": 1},
-            {"threshold": 5, "color": [51, 136, 255], "strokeWidth": 2},
-            {"threshold": 10, "color": [0, 0, 255], "strokeWidth": 3},
-        ]
-
-        self.call_js_method(
-            "addContourLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getWeight=get_weight,
-            cellSize=cell_size,
-            contours=contours or default_contours,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "contour",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # Screen Grid Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_screen_grid_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_weight: Union[float, str] = 1,
-        cell_size_pixels: float = 50,
-        color_range: Optional[List[List[int]]] = None,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a screen grid layer for screen-space grid aggregation using deck.gl.
-
-        Screen grid layers aggregate points into a grid in screen space,
-        providing a fast overview of point density that updates on zoom/pan.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for point position [lng, lat].
-            get_weight: Accessor for point weight value.
-            cell_size_pixels: Grid cell size in screen pixels.
-            color_range: Color gradient [[r, g, b, a], ...].
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional ScreenGridLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> points = [
-            ...     {"coordinates": [-122.4, 37.8]},
-            ...     {"coordinates": [-122.41, 37.81]},
-            ... ]
-            >>> m.add_screen_grid_layer(points, cell_size_pixels=30)
-        """
-        layer_id = name or self._next_id("screengrid")
-        processed_data = self._process_deck_data(data)
-
-        default_color_range = [
-            [255, 255, 178, 25],
-            [254, 217, 118, 85],
-            [254, 178, 76, 127],
-            [253, 141, 60, 170],
-            [240, 59, 32, 212],
-            [189, 0, 38, 255],
-        ]
-
-        self.call_js_method(
-            "addScreenGridLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getWeight=get_weight,
-            cellSizePixels=cell_size_pixels,
-            colorRange=color_range or default_color_range,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "screengrid",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Trips Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_trips_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Any] = "waypoints",
-        get_timestamps: Union[str, Any] = "timestamps",
-        get_color: Optional[Union[List[int], str]] = None,
-        width_min_pixels: float = 2,
-        trail_length: float = 180,
-        current_time: float = 0,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a trips layer for animated trip/trajectory playback using deck.gl.
-
-        Trips layers render animated paths showing movement over time, ideal
-        for visualizing vehicle routes, migration patterns, or time-based data.
-
-        Args:
-            data: Array of trip objects with waypoints and timestamps.
-            name: Layer ID. If None, auto-generated.
-            get_path: Accessor for waypoint coordinates [[lng, lat], ...].
-            get_timestamps: Accessor for timestamps at each waypoint.
-            get_color: Accessor for trip color [r, g, b] or [r, g, b, a].
-                Default: [253, 128, 93].
-            width_min_pixels: Minimum trail width in pixels.
-            trail_length: Trail length in timestamp units.
-            current_time: Current animation time.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional TripsLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> trips = [
-            ...     {
-            ...         "waypoints": [[-122.4, 37.8], [-122.5, 37.7]],
-            ...         "timestamps": [0, 100]
-            ...     }
-            ... ]
-            >>> m.add_trips_layer(trips, trail_length=200, current_time=50)
-        """
-        layer_id = name or self._next_id("trips")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addTripsLayer",
-            id=layer_id,
-            data=processed_data,
-            getPath=get_path,
-            getTimestamps=get_timestamps,
-            getColor=get_color or [253, 128, 93],
-            widthMinPixels=width_min_pixels,
-            trailLength=trail_length,
-            currentTime=current_time,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "trips",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # Line Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_line_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Any] = "sourcePosition",
-        get_target_position: Union[str, Any] = "targetPosition",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_width: Union[float, str] = 1,
-        width_min_pixels: float = 1,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a line layer for origin-destination line visualization using deck.gl.
-
-        Line layers render straight line segments between source and target
-        positions. Unlike arc layers, lines are drawn without curvature.
-
-        Args:
-            data: Array of line objects with source/target positions.
-            name: Layer ID. If None, auto-generated.
-            get_source_position: Accessor for source position [lng, lat].
-            get_target_position: Accessor for target position [lng, lat].
-            get_color: Accessor for line color [r, g, b] or [r, g, b, a].
-                Default: [51, 136, 255, 200] (blue).
-            get_width: Accessor for line width.
-            width_min_pixels: Minimum line width in pixels.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional LineLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> lines = [
-            ...     {"sourcePosition": [-122.4, 37.8], "targetPosition": [-73.9, 40.7]},
-            ... ]
-            >>> m.add_line_layer(lines, get_color=[0, 128, 255], get_width=2)
-        """
-        layer_id = name or self._next_id("line")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addLineLayer",
-            id=layer_id,
-            data=processed_data,
-            getSourcePosition=get_source_position,
-            getTargetPosition=get_target_position,
-            getColor=get_color or [51, 136, 255, 200],
-            getWidth=get_width,
-            widthMinPixels=width_min_pixels,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "line",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Generic Deck.gl Layer
     # -------------------------------------------------------------------------
-
-    def add_deckgl_layer(
-        self,
-        layer_type: str,
-        data: Any,
-        name: Optional[str] = None,
-        **kwargs,
-    ) -> None:
-        """Add a generic deck.gl layer to the map.
-
-        This method provides a flexible way to add any supported deck.gl layer
-        type using a single interface. For commonly used layers, prefer the
-        specific methods (e.g., add_scatterplot_layer) for better IDE support.
-
-        Args:
-            layer_type: The deck.gl layer type (e.g., 'ScatterplotLayer',
-                'ArcLayer', 'HexagonLayer').
-            data: Array of data objects or GeoJSON.
-            name: Layer ID. If None, auto-generated from layer_type.
-            **kwargs: Layer-specific properties passed directly to deck.gl.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> m.add_deckgl_layer(
-            ...     "TripsLayer",
-            ...     data=trips_data,
-            ...     getPath="waypoints",
-            ...     getTimestamps="timestamps",
-            ...     trailLength=180,
-            ... )
-        """
-        layer_type_clean = layer_type.replace("Layer", "")
-        prefix = layer_type_clean.lower()
-        layer_id = name or self._next_id(prefix)
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addDeckGLLayer",
-            layerType=layer_type,
-            id=layer_id,
-            data=processed_data,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": layer_type,
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
-    def remove_deck_layer(self, layer_id: str) -> None:
-        """Remove a deck.gl layer from the map.
-
-        Args:
-            layer_id: Layer identifier to remove.
-        """
-        self._remove_layer_internal(layer_id, "removeDeckLayer")
 
     # -------------------------------------------------------------------------
     # Column Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_column_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 1000,
-        radius: float = 1000,
-        disk_resolution: int = 20,
-        elevation_scale: float = 1,
-        coverage: float = 1,
-        extruded: bool = True,
-        filled: bool = True,
-        stroked: bool = False,
-        wireframe: bool = False,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a column layer for 3D bar chart visualization using deck.gl.
-
-        Column layers render cylindrical columns at specified positions,
-        ideal for 3D bar charts on a map.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for column position [lng, lat].
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
-            get_elevation: Accessor for column height.
-            radius: Column radius in meters.
-            disk_resolution: Number of sides for column polygon.
-            elevation_scale: Elevation multiplier.
-            coverage: Column coverage (0-1).
-            extruded: Whether to extrude columns.
-            filled: Whether to fill columns.
-            stroked: Whether to stroke columns.
-            wireframe: Whether to render as wireframe.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional ColumnLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=45)
-            >>> data = [
-            ...     {"coordinates": [-122.4, 37.8], "value": 500},
-            ...     {"coordinates": [-122.5, 37.7], "value": 1000},
-            ... ]
-            >>> m.add_column_layer(data, get_elevation="value", radius=500)
-        """
-        layer_id = name or self._next_id("column")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addColumnLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getFillColor=get_fill_color or [255, 140, 0, 200],
-            getLineColor=get_line_color or [0, 0, 0, 255],
-            getElevation=get_elevation,
-            radius=radius,
-            diskResolution=disk_resolution,
-            elevationScale=elevation_scale,
-            coverage=coverage,
-            extruded=extruded,
-            filled=filled,
-            stroked=stroked,
-            wireframe=wireframe,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "column"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Bitmap Layer (deck.gl)
     # -------------------------------------------------------------------------
-
-    def add_bitmap_layer(
-        self,
-        image: str,
-        bounds: List[float],
-        name: Optional[str] = None,
-        opacity: float = 1.0,
-        visible: bool = True,
-        pickable: bool = False,
-        desaturate: float = 0,
-        transparent_color: Optional[List[int]] = None,
-        tint_color: Optional[List[int]] = None,
-        **kwargs,
-    ) -> None:
-        """Add a bitmap layer for image overlay with GPU rendering using deck.gl.
-
-        Args:
-            image: URL or data URI of the image.
-            bounds: Bounding box [west, south, east, north].
-            name: Layer ID. If None, auto-generated.
-            opacity: Layer opacity (0-1).
-            visible: Whether layer is visible.
-            pickable: Whether layer responds to hover/click events.
-            desaturate: Desaturation amount (0-1).
-            transparent_color: Color to make transparent [r, g, b, a].
-            tint_color: Color to tint the image [r, g, b].
-            **kwargs: Additional BitmapLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap()
-            >>> m.add_bitmap_layer(
-            ...     "https://example.com/overlay.png",
-            ...     bounds=[-122.5, 37.7, -122.3, 37.9],
-            ... )
-        """
-        layer_id = name or self._next_id("bitmap")
-
-        self.call_js_method(
-            "addBitmapLayer",
-            id=layer_id,
-            image=image,
-            bounds=bounds,
-            opacity=opacity,
-            visible=visible,
-            pickable=pickable,
-            desaturate=desaturate,
-            transparentColor=transparent_color or [0, 0, 0, 0],
-            tintColor=tint_color or [255, 255, 255],
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "bitmap"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     # -------------------------------------------------------------------------
     # Solid Polygon Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_solid_polygon_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Any] = "polygon",
-        get_fill_color: Optional[Union[List[int], str]] = None,
-        get_line_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 0,
-        filled: bool = True,
-        extruded: bool = False,
-        wireframe: bool = False,
-        elevation_scale: float = 1,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a solid polygon layer for extruded 3D polygon visualization using deck.gl.
-
-        Args:
-            data: Array of data objects with polygon coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_polygon: Accessor for polygon coordinates.
-            get_fill_color: Accessor for fill color [r, g, b, a].
-            get_line_color: Accessor for stroke color [r, g, b, a].
-            get_elevation: Accessor for 3D extrusion height.
-            filled: Whether to fill polygons.
-            extruded: Whether to render as 3D polygons.
-            wireframe: Whether to render wireframe.
-            elevation_scale: Elevation multiplier.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional SolidPolygonLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=45)
-            >>> data = [
-            ...     {"polygon": [[-122.4, 37.8], [-122.5, 37.7], [-122.3, 37.7]], "height": 500},
-            ... ]
-            >>> m.add_solid_polygon_layer(data, extruded=True, get_elevation="height")
-        """
-        layer_id = name or self._next_id("solidpolygon")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addSolidPolygonLayer",
-            id=layer_id,
-            data=processed_data,
-            getPolygon=get_polygon,
-            getFillColor=get_fill_color or [51, 136, 255, 128],
-            getLineColor=get_line_color or [0, 0, 0, 255],
-            getElevation=get_elevation,
-            filled=filled,
-            extruded=extruded,
-            wireframe=wireframe,
-            elevationScale=elevation_scale,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "solidpolygon"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # Grid Cell Layer (deck.gl)
     # -------------------------------------------------------------------------
 
-    def add_grid_cell_layer(
-        self,
-        data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Any] = "coordinates",
-        get_color: Optional[Union[List[int], str]] = None,
-        get_elevation: Union[float, str] = 1000,
-        cell_size: float = 200,
-        coverage: float = 1,
-        elevation_scale: float = 1,
-        extruded: bool = True,
-        pickable: bool = True,
-        opacity: float = 0.8,
-        **kwargs,
-    ) -> None:
-        """Add a grid cell layer for pre-aggregated grid visualization using deck.gl.
-
-        Args:
-            data: Array of data objects with position coordinates.
-            name: Layer ID. If None, auto-generated.
-            get_position: Accessor for cell position [lng, lat].
-            get_color: Accessor for cell color [r, g, b, a].
-            get_elevation: Accessor for cell height.
-            cell_size: Cell size in meters.
-            coverage: Cell coverage (0-1).
-            elevation_scale: Elevation multiplier.
-            extruded: Whether to extrude cells.
-            pickable: Whether layer responds to hover/click events.
-            opacity: Layer opacity (0-1).
-            **kwargs: Additional GridCellLayer props.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=45)
-            >>> data = [
-            ...     {"coordinates": [-122.4, 37.8], "value": 500},
-            ... ]
-            >>> m.add_grid_cell_layer(data, get_elevation="value")
-        """
-        layer_id = name or self._next_id("gridcell")
-        processed_data = self._process_deck_data(data)
-
-        self.call_js_method(
-            "addGridCellLayer",
-            id=layer_id,
-            data=processed_data,
-            getPosition=get_position,
-            getColor=get_color or [255, 140, 0, 200],
-            getElevation=get_elevation,
-            cellSize=cell_size,
-            coverage=coverage,
-            elevationScale=elevation_scale,
-            extruded=extruded,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "gridcell"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
-
     # -------------------------------------------------------------------------
     # LiDAR Layers (maplibre-gl-lidar)
     # -------------------------------------------------------------------------
-
-    def add_lidar_control(
-        self,
-        position: str = "top-right",
-        collapsed: bool = True,
-        title: str = "LiDAR Viewer",
-        point_size: float = 2,
-        opacity: float = 1.0,
-        color_scheme: str = "elevation",
-        use_percentile: bool = True,
-        point_budget: int = 1000000,
-        pickable: bool = False,
-        auto_zoom: bool = True,
-        copc_loading_mode: Optional[str] = None,
-        streaming_point_budget: int = 5000000,
-        panel_max_height: int = 600,
-        **kwargs,
-    ) -> None:
-        """Add an interactive LiDAR control panel.
-
-        The LiDAR control provides a UI panel for loading, visualizing, and
-        styling LiDAR point cloud files (LAS, LAZ, COPC formats).
-
-        Args:
-            position: Control position ('top-left', 'top-right', 'bottom-left', 'bottom-right').
-            collapsed: Whether the panel starts collapsed.
-            title: Title displayed on the panel.
-            point_size: Point size in pixels.
-            opacity: Layer opacity (0-1).
-            color_scheme: Color scheme ('elevation', 'intensity', 'classification', 'rgb').
-            use_percentile: Use 2-98% percentile for color scaling.
-            point_budget: Maximum number of points to display.
-            pickable: Enable hover/click interactions.
-            auto_zoom: Auto-zoom to point cloud after loading.
-            copc_loading_mode: COPC loading mode ('full' or 'dynamic').
-            streaming_point_budget: Point budget for streaming mode.
-            panel_max_height: Maximum height of the panel in pixels.
-            **kwargs: Additional control options.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(pitch=60)
-            >>> m.add_lidar_control(color_scheme="classification", pickable=True)
-        """
-        self.call_js_method(
-            "addLidarControl",
-            position=position,
-            collapsed=collapsed,
-            title=title,
-            pointSize=point_size,
-            opacity=opacity,
-            colorScheme=color_scheme,
-            usePercentile=use_percentile,
-            pointBudget=point_budget,
-            pickable=pickable,
-            autoZoom=auto_zoom,
-            copcLoadingMode=copc_loading_mode,
-            streamingPointBudget=streaming_point_budget,
-            panelMaxHeight=panel_max_height,
-            **kwargs,
-        )
-        self._controls = {
-            **self._controls,
-            "lidar-control": {"position": position, "collapsed": collapsed},
-        }
-
-    def add_lidar_layer(
-        self,
-        source: Union[str, Path],
-        name: Optional[str] = None,
-        color_scheme: str = "elevation",
-        point_size: float = 2,
-        opacity: float = 1.0,
-        pickable: bool = True,
-        auto_zoom: bool = True,
-        streaming_mode: bool = True,
-        point_budget: int = 1000000,
-        **kwargs,
-    ) -> None:
-        """Load and display a LiDAR file from URL or local path.
-
-        Supports LAS, LAZ, and COPC (Cloud-Optimized Point Cloud) formats.
-        For local files, the file is read and sent as base64 to JavaScript.
-        For URLs, the data is loaded directly via streaming when possible.
-
-        Args:
-            source: URL or local file path to the LiDAR file.
-            name: Layer identifier. If None, auto-generated.
-            color_scheme: Color scheme ('elevation', 'intensity', 'classification', 'rgb').
-            point_size: Point size in pixels.
-            opacity: Layer opacity (0-1).
-            pickable: Enable hover/click interactions.
-            auto_zoom: Auto-zoom to point cloud after loading.
-            streaming_mode: Use streaming mode for large COPC files.
-            point_budget: Maximum number of points to display.
-            **kwargs: Additional layer options.
-
-        Example:
-            >>> from anymap_ts import MapLibreMap
-            >>> m = MapLibreMap(center=[-123.07, 44.05], zoom=14, pitch=60)
-            >>> m.add_lidar_layer(
-            ...     source="https://s3.amazonaws.com/hobu-lidar/autzen-classified.copc.laz",
-            ...     name="autzen",
-            ...     color_scheme="classification",
-            ... )
-        """
-        layer_id = name or self._next_id("lidar")
-
-        # Check if source is a local file
-        source_path = Path(source) if isinstance(source, (str, Path)) else None
-        is_local = source_path is not None and source_path.exists()
-
-        if is_local:
-            # Read local file and encode as base64
-            import base64
-
-            with open(source_path, "rb") as f:
-                file_data = f.read()
-            source_b64 = base64.b64encode(file_data).decode("utf-8")
-
-            self.call_js_method(
-                "addLidarLayer",
-                source=source_b64,
-                name=layer_id,
-                isBase64=True,
-                filename=source_path.name,
-                colorScheme=color_scheme,
-                pointSize=point_size,
-                opacity=opacity,
-                pickable=pickable,
-                autoZoom=auto_zoom,
-                streamingMode=streaming_mode,
-                pointBudget=point_budget,
-                **kwargs,
-            )
-        else:
-            # Load from URL
-            self.call_js_method(
-                "addLidarLayer",
-                source=str(source),
-                name=layer_id,
-                isBase64=False,
-                colorScheme=color_scheme,
-                pointSize=point_size,
-                opacity=opacity,
-                pickable=pickable,
-                autoZoom=auto_zoom,
-                streamingMode=streaming_mode,
-                pointBudget=point_budget,
-                **kwargs,
-            )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "lidar",
-                "source": str(source),
-            },
-        }
-        self._add_to_layer_dict(layer_id, "LiDAR")
-
-    def remove_lidar_layer(self, layer_id: Optional[str] = None) -> None:
-        """Remove a LiDAR layer.
-
-        Args:
-            layer_id: Layer identifier to remove. If None, removes all LiDAR layers.
-        """
-        if layer_id:
-            if layer_id in self._layers:
-                layers = dict(self._layers)
-                del layers[layer_id]
-                self._layers = layers
-            self.call_js_method("removeLidarLayer", id=layer_id)
-        else:
-            # Remove all lidar layers
-            layers = dict(self._layers)
-            self._layers = {k: v for k, v in layers.items() if v.get("type") != "lidar"}
-            self.call_js_method("removeLidarLayer")
-
-    def set_lidar_color_scheme(self, color_scheme: str) -> None:
-        """Set the LiDAR color scheme.
-
-        Args:
-            color_scheme: Color scheme ('elevation', 'intensity', 'classification', 'rgb').
-        """
-        self.call_js_method("setLidarColorScheme", colorScheme=color_scheme)
-
-    def set_lidar_point_size(self, point_size: float) -> None:
-        """Set the LiDAR point size.
-
-        Args:
-            point_size: Point size in pixels.
-        """
-        self.call_js_method("setLidarPointSize", pointSize=point_size)
-
-    def set_lidar_opacity(self, opacity: float) -> None:
-        """Set the LiDAR layer opacity.
-
-        Args:
-            opacity: Opacity value between 0 and 1.
-        """
-        self.call_js_method("setLidarOpacity", opacity=opacity)
 
     # -------------------------------------------------------------------------
     # maplibre-gl-components UI Controls
@@ -3652,7 +2040,7 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_fill_color: str = "steelblue",
@@ -3705,7 +2093,7 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_colormap: str = "viridis",
@@ -3761,11 +2149,11 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_variable: str = "",
-        default_clim: Optional[Tuple[float, float]] = None,
+        default_clim: tuple[float, float] | None = None,
         **kwargs,
     ) -> None:
         """Add a Zarr layer control for loading Zarr datasets via UI.
@@ -3811,7 +2199,7 @@ class MapLibreMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
-        default_url: Optional[str] = None,
+        default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
         default_fill_color: str = "#3388ff",
@@ -3863,18 +2251,18 @@ class MapLibreMap(MapWidget):
     def add_control_grid(
         self,
         position: str = "top-right",
-        default_controls: Optional[List[str]] = None,
-        exclude: Optional[List[str]] = None,
-        rows: Optional[int] = None,
-        columns: Optional[int] = None,
+        default_controls: list[str] | None = None,
+        exclude: list[str] | None = None,
+        rows: int | None = None,
+        columns: int | None = None,
         collapsed: bool = True,
         collapsible: bool = True,
         title: str = "",
         show_row_column_controls: bool = True,
         gap: int = 2,
-        basemap_style_url: Optional[str] = None,
-        exclude_layers: Optional[List[str]] = None,
-        bookmark_options: Optional[Dict[str, Any]] = None,
+        basemap_style_url: str | None = None,
+        exclude_layers: list[str] | None = None,
+        bookmark_options: dict[str, Any] | None = None,
         **kwargs,
     ) -> None:
         """Add a ControlGrid with all default tools or a custom subset.
@@ -3925,7 +2313,7 @@ class MapLibreMap(MapWidget):
             ...     collapsed=True,
             ... )
         """
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
             "collapsible": collapsible,
@@ -3991,11 +2379,11 @@ class MapLibreMap(MapWidget):
         units: str = "",
         orientation: str = "horizontal",
         position: str = "bottom-right",
-        bar_thickness: Optional[int] = None,
-        bar_length: Optional[int] = None,
-        ticks: Optional[Dict] = None,
-        opacity: Optional[float] = None,
-        colorbar_id: Optional[str] = None,
+        bar_thickness: int | None = None,
+        bar_length: int | None = None,
+        ticks: dict | None = None,
+        opacity: float | None = None,
+        colorbar_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a continuous gradient colorbar to the map.
@@ -4035,7 +2423,7 @@ class MapLibreMap(MapWidget):
 
         cbar_id = colorbar_id or self._next_id("colorbar")
 
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "colormap": colormap,
             "vmin": vmin,
             "vmax": vmax,
@@ -4071,7 +2459,7 @@ class MapLibreMap(MapWidget):
             },
         }
 
-    def remove_colorbar(self, colorbar_id: Optional[str] = None) -> None:
+    def remove_colorbar(self, colorbar_id: str | None = None) -> None:
         """Remove a colorbar from the map.
 
         Args:
@@ -4092,7 +2480,7 @@ class MapLibreMap(MapWidget):
                 del controls[colorbar_id]
                 self._controls = controls
 
-    def update_colorbar(self, colorbar_id: Optional[str] = None, **kwargs) -> None:
+    def update_colorbar(self, colorbar_id: str | None = None, **kwargs) -> None:
         """Update an existing colorbar's properties.
 
         Args:
@@ -4110,7 +2498,7 @@ class MapLibreMap(MapWidget):
         if colorbar_id not in self._controls:
             raise ValueError(f"Colorbar '{colorbar_id}' not found")
 
-        js_kwargs: Dict[str, Any] = {"colorbarId": colorbar_id}
+        js_kwargs: dict[str, Any] = {"colorbarId": colorbar_id}
         key_map = {
             "bar_thickness": "barThickness",
             "bar_length": "barLength",
@@ -4338,8 +2726,8 @@ class MapLibreMap(MapWidget):
         show_path_direction_arrows: bool = False,
         path_direction_arrow_spacing: int = 48,
         path_direction_arrow_size: int = 11,
-        path_direction_arrow_color: Optional[str] = None,
-        preload_url: Optional[str] = None,
+        path_direction_arrow_color: str | None = None,
+        preload_url: str | None = None,
         fit_bounds_on_load: bool = True,
         fit_bounds_padding: int = 50,
         show_objects: bool = True,
@@ -4433,9 +2821,9 @@ class MapLibreMap(MapWidget):
     def load_geophoto_urls(
         self,
         trajectory_geojson_url: str,
-        trajectory_json_url: Optional[str] = None,
-        objects_url: Optional[str] = None,
-        image_base_path: Optional[str] = None,
+        trajectory_json_url: str | None = None,
+        objects_url: str | None = None,
+        image_base_path: str | None = None,
     ) -> None:
         """Load GeoPhoto data from individual URLs.
 
@@ -4445,7 +2833,7 @@ class MapLibreMap(MapWidget):
             objects_url: URL to objects.geojson file with detected objects.
             image_base_path: Base URL path for resolving image filenames.
         """
-        js_kwargs: Dict[str, str] = {"trajectoryGeojsonUrl": trajectory_geojson_url}
+        js_kwargs: dict[str, str] = {"trajectoryGeojsonUrl": trajectory_geojson_url}
         if trajectory_json_url is not None:
             js_kwargs["trajectoryJsonUrl"] = trajectory_json_url
         if objects_url is not None:
@@ -4489,9 +2877,9 @@ class MapLibreMap(MapWidget):
     def add_flatgeobuf(
         self,
         url: str,
-        name: Optional[str] = None,
-        layer_type: Optional[str] = None,
-        paint: Optional[Dict] = None,
+        name: str | None = None,
+        layer_type: str | None = None,
+        paint: dict | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -4552,39 +2940,6 @@ class MapLibreMap(MapWidget):
         self._remove_from_layer_dict(name)
         self.call_js_method("removeFlatGeobuf", name=name)
 
-    def _process_deck_data(self, data: Any) -> Any:
-        """Process data for deck.gl layers.
-
-        Handles GeoDataFrame, file paths, GeoJSON, and list of dicts.
-
-        Args:
-            data: Input data in various formats.
-
-        Returns:
-            Processed data suitable for deck.gl layers.
-        """
-        # Handle GeoDataFrame (reprojected to EPSG:4326)
-        if hasattr(data, "to_crs") and hasattr(data, "to_json"):
-            return gdf_to_geojson(data)
-        # Handle other objects with a geo interface (e.g. shapely geometries)
-        if hasattr(data, "__geo_interface__"):
-            return data.__geo_interface__
-
-        # Handle file paths
-        if isinstance(data, (str, Path)):
-            path = Path(data)
-            if path.exists():
-                try:
-                    import geopandas as gpd
-
-                    gdf = gpd.read_file(path)
-                    return gdf_to_geojson(gdf)
-                except ImportError:
-                    pass
-
-        # Return as-is for lists, dicts, etc.
-        return data
-
     # -------------------------------------------------------------------------
     # Layer Management
     # -------------------------------------------------------------------------
@@ -4593,10 +2948,10 @@ class MapLibreMap(MapWidget):
         self,
         layer_id: str,
         layer_type: str,
-        source: Union[str, Dict],
-        paint: Optional[Dict] = None,
-        layout: Optional[Dict] = None,
-        before_id: Optional[str] = None,
+        source: str | dict,
+        paint: dict | None = None,
+        layout: dict | None = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a generic layer to the map.
@@ -4644,7 +2999,7 @@ class MapLibreMap(MapWidget):
         Args:
             layer_id: Layer identifier to remove
         """
-        source_id: Optional[str] = None
+        source_id: str | None = None
         if layer_id in self._layers:
             layers = dict(self._layers)
             removed = layers.pop(layer_id)
@@ -4713,7 +3068,7 @@ class MapLibreMap(MapWidget):
         """
         self.call_js_method("setLayoutProperty", layer_id, property_name, value)
 
-    def move_layer(self, layer_id: str, before_id: Optional[str] = None) -> None:
+    def move_layer(self, layer_id: str, before_id: str | None = None) -> None:
         """Move a layer in the layer stack.
 
         Args:
@@ -4726,7 +3081,7 @@ class MapLibreMap(MapWidget):
         """
         self.call_js_method("moveLayer", layer_id, before_id)
 
-    def get_layer(self, layer_id: str) -> Optional[Dict]:
+    def get_layer(self, layer_id: str) -> dict | None:
         """Get layer configuration by ID.
 
         Args:
@@ -4737,7 +3092,7 @@ class MapLibreMap(MapWidget):
         """
         return self._layers.get(layer_id)
 
-    def get_layer_ids(self) -> List[str]:
+    def get_layer_ids(self) -> list[str]:
         """Get list of all layer IDs.
 
         Returns:
@@ -4748,8 +3103,8 @@ class MapLibreMap(MapWidget):
     def add_popup(
         self,
         layer_id: str,
-        properties: Optional[List[str]] = None,
-        template: Optional[str] = None,
+        properties: list[str] | None = None,
+        template: str | None = None,
         **kwargs,
     ) -> None:
         """Add popup on click for a layer.
@@ -4831,8 +3186,8 @@ class MapLibreMap(MapWidget):
     def add_image_layer(
         self,
         url: str,
-        coordinates: List[List[float]],
-        name: Optional[str] = None,
+        coordinates: list[list[float]],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -4934,15 +3289,15 @@ class MapLibreMap(MapWidget):
         panel_min_width: int = 320,
         panel_max_width: int = 720,
         default_provider: str = "openai-responses",
-        default_model: Optional[Union[str, Dict[str, str]]] = None,
+        default_model: str | dict[str, str] | None = None,
         storage_prefix: str = "geoagent.maplibre",
         allow_code_execution_default: bool = True,
         allow_destructive_tools_default: bool = True,
         show_permission_toggles: bool = False,
-        api_keys: Optional[Dict[str, str]] = None,
+        api_keys: dict[str, str] | None = None,
         use_env_api_keys: bool = True,
-        earth_engine: Optional[Dict[str, Any]] = None,
-        basemaps: Optional[Dict[str, Any]] = None,
+        earth_engine: dict[str, Any] | None = None,
+        basemaps: dict[str, Any] | None = None,
         class_name: str = "",
         **kwargs,
     ) -> None:
@@ -5002,7 +3357,7 @@ class MapLibreMap(MapWidget):
             ... )
         """
         position = self._validate_position(position)
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
             "title": title,
@@ -5018,7 +3373,7 @@ class MapLibreMap(MapWidget):
         }
         if default_model is not None:
             js_kwargs["defaultModel"] = default_model
-        provider_api_keys: Dict[str, str] = {}
+        provider_api_keys: dict[str, str] = {}
         if use_env_api_keys:
             provider_api_keys.update(_get_geoagent_api_keys_from_env())
         explicit_api_keys = api_keys if api_keys is not None else kwargs.get("apiKeys")
@@ -5080,13 +3435,13 @@ class MapLibreMap(MapWidget):
         self.call_js_method("setGeoAgentState", **state)
 
     @property
-    def geoagent_state(self) -> Dict[str, Any]:
+    def geoagent_state(self) -> dict[str, Any]:
         """Latest GeoAgent state emitted by the browser control."""
         return dict(self._geoagent_state)
 
     def add_layer_control(
         self,
-        layers: Optional[List[str]] = None,
+        layers: list[str] | None = None,
         position: str = "top-right",
         collapsed: bool = True,
     ) -> None:
@@ -5120,11 +3475,11 @@ class MapLibreMap(MapWidget):
     def add_legend(
         self,
         title: str,
-        labels: List[str],
-        colors: List[str],
+        labels: list[str],
+        colors: list[str],
         position: str = "bottom-right",
         opacity: float = 1.0,
-        legend_id: Optional[str] = None,
+        legend_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a floating legend control to the map.
@@ -5200,7 +3555,7 @@ class MapLibreMap(MapWidget):
             },
         }
 
-    def remove_legend(self, legend_id: Optional[str] = None) -> None:
+    def remove_legend(self, legend_id: str | None = None) -> None:
         """Remove a legend control from the map.
 
         Args:
@@ -5225,10 +3580,10 @@ class MapLibreMap(MapWidget):
     def update_legend(
         self,
         legend_id: str,
-        title: Optional[str] = None,
-        labels: Optional[List[str]] = None,
-        colors: Optional[List[str]] = None,
-        opacity: Optional[float] = None,
+        title: str | None = None,
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        opacity: float | None = None,
         **kwargs,
     ) -> None:
         """Update an existing legend's properties.
@@ -5285,8 +3640,8 @@ class MapLibreMap(MapWidget):
     def add_draw_control(
         self,
         position: str = "top-right",
-        draw_modes: Optional[List[str]] = None,
-        edit_modes: Optional[List[str]] = None,
+        draw_modes: list[str] | None = None,
+        edit_modes: list[str] | None = None,
         collapsed: bool = False,
         **kwargs,
     ) -> None:
@@ -5336,7 +3691,7 @@ class MapLibreMap(MapWidget):
             },
         }
 
-    def get_draw_data(self) -> Dict:
+    def get_draw_data(self) -> dict:
         """Get the current drawn features as GeoJSON.
 
         Returns:
@@ -5350,11 +3705,11 @@ class MapLibreMap(MapWidget):
         return self._draw_data or {"type": "FeatureCollection", "features": []}
 
     @property
-    def draw_data(self) -> Dict:
+    def draw_data(self) -> dict:
         """Property to access current draw data."""
         return self._draw_data or {"type": "FeatureCollection", "features": []}
 
-    def load_draw_data(self, geojson: Dict) -> None:
+    def load_draw_data(self, geojson: dict) -> None:
         """Load GeoJSON features into the drawing layer.
 
         Args:
@@ -5370,8 +3725,8 @@ class MapLibreMap(MapWidget):
 
     def save_draw_data(
         self,
-        filepath: Union[str, Path],
-        driver: Optional[str] = None,
+        filepath: str | Path,
+        driver: str | None = None,
     ) -> None:
         """Save drawn features to a file.
 
@@ -5420,14 +3775,14 @@ class MapLibreMap(MapWidget):
         data: Any,
         cluster_radius: int = 50,
         cluster_max_zoom: int = 14,
-        cluster_colors: Optional[List[str]] = None,
-        cluster_steps: Optional[List[int]] = None,
+        cluster_colors: list[str] | None = None,
+        cluster_steps: list[int] | None = None,
         cluster_min_radius: int = 15,
         cluster_max_radius: int = 30,
         unclustered_color: str = "#11b4da",
         unclustered_radius: int = 8,
         show_cluster_count: bool = True,
-        name: Optional[str] = None,
+        name: str | None = None,
         zoom_on_click: bool = True,
         fit_bounds: bool = True,
         **kwargs,
@@ -5544,14 +3899,14 @@ class MapLibreMap(MapWidget):
         cmap: str = "viridis",
         classification: str = "quantile",
         k: int = 5,
-        breaks: Optional[List[float]] = None,
+        breaks: list[float] | None = None,
         fill_opacity: float = 0.7,
         line_color: str = "#000000",
         line_width: float = 1,
         legend: bool = True,
-        legend_title: Optional[str] = None,
+        legend_title: str | None = None,
         hover: bool = True,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -5602,9 +3957,9 @@ class MapLibreMap(MapWidget):
             ... )
         """
         from .utils import (
-            get_choropleth_colors,
-            compute_breaks,
             build_step_expression,
+            compute_breaks,
+            get_choropleth_colors,
         )
 
         layer_name = layer_id or self._next_id("choropleth")
@@ -5702,7 +4057,7 @@ class MapLibreMap(MapWidget):
         fill_extrusion_opacity: float = 0.6,
         height_property: str = "render_height",
         base_property: str = "render_min_height",
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add 3D building extrusions from vector tiles.
@@ -5775,159 +4130,6 @@ class MapLibreMap(MapWidget):
     # Route Animation
     # -------------------------------------------------------------------------
 
-    def animate_along_route(
-        self,
-        route: Any,
-        duration: int = 10000,
-        loop: bool = True,
-        marker_color: str = "#3388ff",
-        marker_size: float = 1.0,
-        show_trail: bool = False,
-        trail_color: str = "#3388ff",
-        trail_width: float = 3,
-        animation_id: Optional[str] = None,
-        **kwargs,
-    ) -> str:
-        """Animate a marker along a route.
-
-        Creates an animated marker that moves along the specified route line.
-
-        Args:
-            route: Route data - LineString GeoJSON, list of coordinates,
-                GeoDataFrame, or file path.
-            duration: Animation duration in milliseconds.
-            loop: Whether to loop the animation.
-            marker_color: Marker color.
-            marker_size: Marker size multiplier.
-            show_trail: Whether to show a trail behind the marker.
-            trail_color: Trail line color.
-            trail_width: Trail line width.
-            animation_id: Animation identifier. If None, auto-generated.
-            **kwargs: Additional animation options.
-
-        Returns:
-            The animation identifier.
-
-        Example:
-            >>> from anymap_ts import Map
-            >>> m = Map()
-            >>> coords = [[-122.4, 37.8], [-122.3, 37.7], [-122.2, 37.8]]
-            >>> anim_id = m.animate_along_route(coords, duration=5000, loop=True)
-        """
-        anim_id = animation_id or self._next_id("animation")
-
-        # Convert route to coordinates list
-        if isinstance(route, list) and len(route) > 0:
-            if isinstance(route[0], (list, tuple)):
-                # Already a list of coordinates
-                coordinates = route
-            else:
-                raise ValueError("Route list must contain coordinate pairs")
-        elif isinstance(route, dict):
-            # GeoJSON
-            if route.get("type") == "LineString":
-                coordinates = route.get("coordinates", [])
-            elif route.get("type") == "Feature":
-                geometry = route.get("geometry", {})
-                if geometry.get("type") == "LineString":
-                    coordinates = geometry.get("coordinates", [])
-                else:
-                    raise ValueError("Feature geometry must be LineString")
-            elif route.get("type") == "FeatureCollection":
-                features = route.get("features", [])
-                if (
-                    features
-                    and features[0].get("geometry", {}).get("type") == "LineString"
-                ):
-                    coordinates = features[0]["geometry"]["coordinates"]
-                else:
-                    raise ValueError(
-                        "FeatureCollection must contain LineString features"
-                    )
-            else:
-                raise ValueError(
-                    "GeoJSON must be LineString, Feature, or FeatureCollection"
-                )
-        else:
-            # Try to convert using to_geojson
-            geojson = to_geojson(route)
-            if geojson.get("type") == "url":
-                geojson = fetch_geojson(geojson["url"])
-            # Extract coordinates from the converted geojson
-            if geojson.get("type") == "FeatureCollection":
-                features = geojson.get("features", [])
-                if features:
-                    coordinates = features[0].get("geometry", {}).get("coordinates", [])
-                else:
-                    raise ValueError("No features found in data")
-            elif geojson.get("type") == "Feature":
-                coordinates = geojson.get("geometry", {}).get("coordinates", [])
-            else:
-                coordinates = geojson.get("coordinates", [])
-
-        if len(coordinates) < 2:
-            raise ValueError("Route must have at least 2 points")
-
-        self.call_js_method(
-            "animateAlongRoute",
-            id=anim_id,
-            coordinates=coordinates,
-            duration=duration,
-            loop=loop,
-            markerColor=marker_color,
-            markerSize=marker_size,
-            showTrail=show_trail,
-            trailColor=trail_color,
-            trailWidth=trail_width,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            anim_id: {
-                "id": anim_id,
-                "type": "animation",
-            },
-        }
-        return anim_id
-
-    def stop_animation(self, animation_id: str) -> None:
-        """Stop a running animation.
-
-        Args:
-            animation_id: Animation identifier to stop.
-        """
-        self.call_js_method("stopAnimation", animation_id)
-        if animation_id in self._layers:
-            layers = dict(self._layers)
-            del layers[animation_id]
-            self._layers = layers
-
-    def pause_animation(self, animation_id: str) -> None:
-        """Pause a running animation.
-
-        Args:
-            animation_id: Animation identifier to pause.
-        """
-        self.call_js_method("pauseAnimation", animation_id)
-
-    def resume_animation(self, animation_id: str) -> None:
-        """Resume a paused animation.
-
-        Args:
-            animation_id: Animation identifier to resume.
-        """
-        self.call_js_method("resumeAnimation", animation_id)
-
-    def set_animation_speed(self, animation_id: str, speed: float) -> None:
-        """Set animation speed multiplier.
-
-        Args:
-            animation_id: Animation identifier.
-            speed: Speed multiplier (1.0 = normal, 2.0 = double speed, etc.).
-        """
-        self.call_js_method("setAnimationSpeed", animation_id, speed)
-
     # -------------------------------------------------------------------------
     # Feature Hover Effect
     # -------------------------------------------------------------------------
@@ -5935,8 +4137,8 @@ class MapLibreMap(MapWidget):
     def add_hover_effect(
         self,
         layer_id: str,
-        highlight_color: Optional[str] = None,
-        highlight_opacity: Optional[float] = None,
+        highlight_color: str | None = None,
+        highlight_opacity: float | None = None,
         highlight_outline_width: float = 2,
         **kwargs,
     ) -> None:
@@ -6035,7 +4237,7 @@ class MapLibreMap(MapWidget):
     def set_filter(
         self,
         layer_id: str,
-        filter_expression: Optional[List] = None,
+        filter_expression: list | None = None,
     ) -> None:
         """Set or clear a filter on a map layer.
 
@@ -6058,10 +4260,10 @@ class MapLibreMap(MapWidget):
 
     def query_rendered_features(
         self,
-        geometry: Optional[Any] = None,
-        layers: Optional[List[str]] = None,
-        filter_expression: Optional[List] = None,
-    ) -> Dict:
+        geometry: Any | None = None,
+        layers: list[str] | None = None,
+        filter_expression: list | None = None,
+    ) -> dict:
         """Query features currently rendered on the map.
 
         Results are stored in the `queried_features` property.
@@ -6082,7 +4284,7 @@ class MapLibreMap(MapWidget):
             >>> m.query_rendered_features(layers=["states-layer"])
             >>> features = m.queried_features
         """
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         if geometry is not None:
             kwargs["geometry"] = geometry
         if layers is not None:
@@ -6096,9 +4298,9 @@ class MapLibreMap(MapWidget):
     def query_source_features(
         self,
         source_id: str,
-        source_layer: Optional[str] = None,
-        filter_expression: Optional[List] = None,
-    ) -> Dict:
+        source_layer: str | None = None,
+        filter_expression: list | None = None,
+    ) -> dict:
         """Query features from a source, including features not currently visible.
 
         Results are stored in the `queried_features` property.
@@ -6115,7 +4317,7 @@ class MapLibreMap(MapWidget):
             >>> m.query_source_features("states-source")
             >>> features = m.queried_features
         """
-        kwargs: Dict[str, Any] = {"sourceId": source_id}
+        kwargs: dict[str, Any] = {"sourceId": source_id}
         if source_layer is not None:
             kwargs["sourceLayer"] = source_layer
         if filter_expression is not None:
@@ -6125,7 +4327,7 @@ class MapLibreMap(MapWidget):
         return self._queried_features
 
     @property
-    def queried_features(self) -> Dict:
+    def queried_features(self) -> dict:
         """Get the most recent query results.
 
         Returns:
@@ -6139,9 +4341,9 @@ class MapLibreMap(MapWidget):
 
     def add_video_layer(
         self,
-        urls: List[str],
-        coordinates: List[List[float]],
-        name: Optional[str] = None,
+        urls: list[str],
+        coordinates: list[list[float]],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -6356,8 +4558,8 @@ class MapLibreMap(MapWidget):
     def add_tooltip(
         self,
         layer_id: str,
-        template: Optional[str] = None,
-        properties: Optional[List[str]] = None,
+        template: str | None = None,
+        properties: list[str] | None = None,
     ) -> None:
         """Add a tooltip that shows on feature hover.
 
@@ -6512,7 +4714,7 @@ class MapLibreMap(MapWidget):
         self,
         layer_id: str,
         position: str = "top-right",
-        label: Optional[str] = None,
+        label: str | None = None,
     ) -> None:
         """Add a UI slider to control layer opacity.
 
@@ -6547,7 +4749,7 @@ class MapLibreMap(MapWidget):
 
     def add_style_switcher(
         self,
-        styles: Dict[str, str],
+        styles: dict[str, str],
         position: str = "top-right",
     ) -> None:
         """Add a dropdown to switch between map styles.
@@ -6580,8 +4782,8 @@ class MapLibreMap(MapWidget):
 
     def get_visible_features(
         self,
-        layers: Optional[List[str]] = None,
-    ) -> Optional[Dict]:
+        layers: list[str] | None = None,
+    ) -> dict | None:
         """Get all features currently visible in the viewport.
 
         This triggers a query to the JavaScript side. The result is
@@ -6610,10 +4812,11 @@ class MapLibreMap(MapWidget):
             self.call_js_method("getVisibleFeatures", layers=layers)
         features = self._queried_features
         if features and "data" in features:
-            return features["data"]
+            result: dict[str, Any] = features["data"]
+            return result
         return None
 
-    def to_geojson(self, layer_id: Optional[str] = None) -> Optional[Dict]:
+    def to_geojson(self, layer_id: str | None = None) -> dict | None:
         """Get layer data as GeoJSON.
 
         This triggers a query to the JavaScript side. The result is
@@ -6642,10 +4845,11 @@ class MapLibreMap(MapWidget):
             self.call_js_method("getLayerData", sourceId=layer_id)
         features = self._queried_features
         if features and "data" in features:
-            return features["data"]
+            result: dict[str, Any] = features["data"]
+            return result
         return None
 
-    def to_geopandas(self, layer_id: Optional[str] = None) -> Any:
+    def to_geopandas(self, layer_id: str | None = None) -> Any:
         """Get layer data as a GeoDataFrame.
 
         Requires geopandas to be installed. Works the same as
@@ -6682,13 +4886,13 @@ class MapLibreMap(MapWidget):
     def add_plugin(
         self,
         name: str,
-        js_url: Optional[str] = None,
-        js_code: Optional[str] = None,
-        css_url: Optional[str] = None,
-        css_code: Optional[str] = None,
+        js_url: str | None = None,
+        js_code: str | None = None,
+        css_url: str | None = None,
+        css_code: str | None = None,
         module: bool = False,
-        init_function: Optional[str] = None,
-        config: Optional[Dict[str, Any]] = None,
+        init_function: str | None = None,
+        config: dict[str, Any] | None = None,
     ) -> None:
         """Load a private plugin dynamically into the map widget.
 
@@ -6757,7 +4961,7 @@ class MapLibreMap(MapWidget):
                 f"Plugin '{name}' is already loaded. Call remove_plugin() first."
             )
 
-        descriptor: Dict[str, Any] = {
+        descriptor: dict[str, Any] = {
             "name": name,
             "js_url": js_url,
             "js_code": js_code,
@@ -6821,6 +5025,46 @@ class MapLibreMap(MapWidget):
     # HTML Export
     # -------------------------------------------------------------------------
 
+    def add_gaussian_splat(
+        self,
+        url: str,
+        lng: float,
+        lat: float,
+        altitude: float = 0.0,
+        scale: float = 1.0,
+        point_size: float = 12.0,
+        opacity: float = 0.95,
+        max_splats: int = 500_000,
+        name: str | None = None,
+    ) -> str:
+        """Add a 3D Gaussian Splatting (``.splat``) layer placed at ``(lng, lat, altitude)``."""
+        layer_id = name or self._next_id("splat")
+        self.call_js_method(
+            "addGaussianSplat",
+            id=layer_id,
+            url=url,
+            lng=lng,
+            lat=lat,
+            altitude=altitude,
+            scale=scale,
+            pointSize=point_size,
+            opacity=opacity,
+            maxSplats=max_splats,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "gaussian-splat", "url": url},
+        }
+        return layer_id
+
+    def remove_gaussian_splat(self, name: str) -> None:
+        """Remove a 3D Gaussian Splat layer by ID."""
+        self.call_js_method("removeGaussianSplat", name)
+        if name in self._layers:
+            layers = dict(self._layers)
+            del layers[name]
+            self._layers = layers
+
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built MapLibre bundle."""
         state = {
@@ -6841,6 +5085,6 @@ class MapLibreMap(MapWidget):
             "controls": _redact_geoagent_secrets_in_controls(self._controls),
             "draw_data": self._draw_data,
             "plugins": self._plugins,
-            "js_calls": _redact_geoagent_secrets_in_calls(self._js_calls),
+            "js_calls": _redact_geoagent_secrets_in_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

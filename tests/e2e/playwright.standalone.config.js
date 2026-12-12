@@ -1,0 +1,15 @@
+const { defineConfig } = require('@playwright/test');
+
+module.exports = defineConfig({
+  testDir: '.',
+  testMatch: 'standalone-backends.test.ts',
+  timeout: 90000,
+  retries: 0,
+  workers: 1,
+  use: {
+    headless: true,
+    launchOptions: {
+      args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl'],
+    },
+  },
+});

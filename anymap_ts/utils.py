@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
-from urllib.request import urlopen
+from typing import Any
 from urllib.error import URLError
+from urllib.request import urlopen
 
 # Check for optional dependencies
 try:
@@ -24,7 +24,7 @@ except ImportError:
     HAS_SHAPELY = False
 
 
-def gdf_to_geojson(gdf: Any) -> Dict:
+def gdf_to_geojson(gdf: Any) -> dict:
     """Convert a GeoDataFrame to a GeoJSON dict in EPSG:4326.
 
     Web maps expect longitude/latitude coordinates, so a GeoDataFrame in any
@@ -39,7 +39,8 @@ def gdf_to_geojson(gdf: Any) -> Dict:
     Returns:
         A GeoJSON FeatureCollection dict.
     """
-    return json.loads(to_wgs84(gdf).to_json(default=str))
+    result: dict[str, Any] = json.loads(to_wgs84(gdf).to_json(default=str))
+    return result
 
 
 def to_wgs84(gdf: Any) -> Any:
@@ -58,7 +59,7 @@ def to_wgs84(gdf: Any) -> Any:
     return gdf.to_crs(epsg=4326)
 
 
-def to_geojson(data: Any) -> Dict:
+def to_geojson(data: Any) -> dict:
     """Convert various data formats to GeoJSON.
 
     Args:
@@ -79,6 +80,29 @@ def to_geojson(data: Any) -> Dict:
     if HAS_GEOPANDAS and isinstance(data, gpd.GeoDataFrame):
         return gdf_to_geojson(data)
 
+    # Scientific Python data adapters (DuckDB, PyArrow/GeoArrow, Polars, pandas, PySTAC)
+    from .adapters import (
+        arrow_to_geojson,
+        dataframe_to_geojson,
+        duckdb_to_geojson,
+        geoparquet_to_geojson,
+        is_arrow_object,
+        is_duckdb_relation,
+        is_pandas_dataframe,
+        is_polars_dataframe,
+        is_pystac_object,
+        stac_to_geojson,
+    )
+
+    if is_duckdb_relation(data):
+        return duckdb_to_geojson(data)
+    if is_polars_dataframe(data) or is_pandas_dataframe(data):
+        return dataframe_to_geojson(data)
+    if is_arrow_object(data):
+        return arrow_to_geojson(data)
+    if is_pystac_object(data):
+        return stac_to_geojson(data)
+
     # File path or URL
     if isinstance(data, (str, Path)):
         path_str = str(data)
@@ -86,6 +110,10 @@ def to_geojson(data: Any) -> Dict:
         # If it's a URL, return as-is (will be handled by JS)
         if path_str.startswith(("http://", "https://")):
             return {"type": "url", "url": path_str}
+
+        # Local GeoParquet / Parquet file
+        if path_str.lower().endswith((".parquet", ".geoparquet")):
+            return geoparquet_to_geojson(path_str)
 
         # Read file with geopandas
         if not HAS_GEOPANDAS:
@@ -110,12 +138,12 @@ def to_geojson(data: Any) -> Dict:
             "GeometryCollection",
         ):
             return {"type": "Feature", "geometry": geo, "properties": {}}
-        return geo
+        return dict(geo)
 
     raise ValueError(f"Cannot convert {type(data)} to GeoJSON")
 
 
-def fetch_geojson(url: str) -> Dict:
+def fetch_geojson(url: str) -> dict:
     """Fetch GeoJSON data from a URL.
 
     Args:
@@ -131,7 +159,8 @@ def fetch_geojson(url: str) -> Dict:
         with urlopen(url, timeout=30) as response:
             charset = response.headers.get_content_charset() or "utf-8"
             data = response.read().decode(charset)
-            return json.loads(data)
+            parsed: dict[str, Any] = json.loads(data)
+            return parsed
     except URLError as e:
         raise ValueError(f"Failed to fetch GeoJSON from URL: {e}") from e
     except UnicodeDecodeError as e:
@@ -140,7 +169,7 @@ def fetch_geojson(url: str) -> Dict:
         raise ValueError(f"Invalid JSON at URL: {e}") from e
 
 
-def get_bounds(data: Any) -> Optional[List[float]]:
+def get_bounds(data: Any) -> list[float] | None:
     """Calculate bounds from GeoJSON or GeoDataFrame.
 
     Args:
@@ -161,7 +190,7 @@ def get_bounds(data: Any) -> Optional[List[float]]:
     return None
 
 
-def _get_geojson_bounds_shapely(geojson: Dict) -> Optional[List[float]]:
+def _get_geojson_bounds_shapely(geojson: dict) -> list[float] | None:
     """Get bounds using shapely."""
     try:
         features = geojson.get("features", [geojson])
@@ -184,10 +213,10 @@ def _get_geojson_bounds_shapely(geojson: Dict) -> Optional[List[float]]:
         return None
 
 
-def _get_geojson_bounds_simple(geojson: Dict) -> Optional[List[float]]:
+def _get_geojson_bounds_simple(geojson: dict) -> list[float] | None:
     """Get bounds without shapely (simple coordinate extraction)."""
     try:
-        coords = []
+        coords: list[Any] = []
         _extract_coordinates(geojson, coords)
 
         if not coords:
@@ -201,7 +230,7 @@ def _get_geojson_bounds_simple(geojson: Dict) -> Optional[List[float]]:
         return None
 
 
-def _extract_coordinates(obj: Any, coords: List) -> None:
+def _extract_coordinates(obj: Any, coords: list) -> None:
     """Recursively extract coordinates from GeoJSON."""
     if isinstance(obj, dict):
         if "coordinates" in obj:
@@ -214,7 +243,7 @@ def _extract_coordinates(obj: Any, coords: List) -> None:
             _extract_coordinates(item, coords)
 
 
-def _flatten_coords(coord_array: Any, coords: List) -> None:
+def _flatten_coords(coord_array: Any, coords: list) -> None:
     """Flatten nested coordinate arrays."""
     if not coord_array:
         return
@@ -225,7 +254,7 @@ def _flatten_coords(coord_array: Any, coords: List) -> None:
             _flatten_coords(item, coords)
 
 
-def infer_layer_type(geojson: Dict) -> str:
+def infer_layer_type(geojson: dict) -> str:
     """Infer MapLibre layer type from GeoJSON geometry.
 
     Args:
@@ -255,10 +284,10 @@ def infer_layer_type(geojson: Dict) -> str:
         "GeometryCollection": "fill",
     }
 
-    return type_map.get(geometry_type, "circle")
+    return type_map.get(str(geometry_type), "circle")
 
 
-def get_default_paint(layer_type: str) -> Dict[str, Any]:
+def get_default_paint(layer_type: str) -> dict[str, Any]:
     """Get default paint properties for a layer type.
 
     Args:
@@ -267,7 +296,7 @@ def get_default_paint(layer_type: str) -> Dict[str, Any]:
     Returns:
         Paint properties dict
     """
-    defaults = {
+    defaults: dict[str, dict[str, Any]] = {
         "circle": {
             "circle-radius": 5,
             "circle-color": "#3388ff",
@@ -297,7 +326,7 @@ def get_default_paint(layer_type: str) -> Dict[str, Any]:
             "heatmap-opacity": 0.8,
         },
     }
-    return defaults.get(layer_type, {})
+    return dict(defaults.get(layer_type, {}))
 
 
 # -------------------------------------------------------------------------
@@ -332,10 +361,10 @@ def _rgb_to_hex(rgb: tuple) -> str:
         Hex color string like '#ff0000'.
     """
     r, g, b = rgb[:3]
-    return "#{:02x}{:02x}{:02x}".format(int(r * 255), int(g * 255), int(b * 255))
+    return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
 
 
-def get_choropleth_colors(cmap: str, k: int) -> List[str]:
+def get_choropleth_colors(cmap: str, k: int) -> list[str]:
     """Get colors for a choropleth map using matplotlib colormaps.
 
     Uses matplotlib colormaps when available, falling back to a small
@@ -410,11 +439,11 @@ def get_choropleth_colors(cmap: str, k: int) -> List[str]:
 
 
 def compute_breaks(
-    values: List[float],
+    values: list[float],
     classification: str,
     k: int,
-    manual_breaks: Optional[List[float]] = None,
-) -> List[float]:
+    manual_breaks: list[float] | None = None,
+) -> list[float]:
     """Compute classification breaks for choropleth maps.
 
     Args:
@@ -456,27 +485,89 @@ def compute_breaks(
         breaks = [min_val + i * interval for i in range(k + 1)]
         return breaks
 
-    elif classification == "natural_breaks":
-        # Jenks natural breaks - requires jenkspy
+    elif classification in ("natural_breaks", "fisher_jenks"):
+        # Try mapclassify first, then jenkspy, then quantile fallback for fisher_jenks
+        try:
+            import mapclassify
+
+            cls = mapclassify.FisherJenks(values, k=k)
+            return [min_val] + [float(b) for b in cls.bins]
+        except ImportError:
+            pass
         try:
             import jenkspy
 
-            breaks = jenkspy.jenks_breaks(values, n_classes=k)
-            return breaks
+            jenks_breaks: list[float] = list(jenkspy.jenks_breaks(values, n_classes=k))
+            return jenks_breaks
         except ImportError:
+            if classification == "fisher_jenks":
+                # Pure-Python quantile fallback when neither mapclassify nor jenkspy is installed
+                breaks = [min_val]
+                for i in range(1, k):
+                    idx = int(len(sorted_values) * i / k)
+                    breaks.append(sorted_values[idx])
+                breaks.append(max_val)
+                return breaks
             raise ImportError(
-                "jenkspy is required for natural_breaks classification. "
+                "jenkspy or mapclassify is required for natural_breaks classification. "
                 "Install with: pip install jenkspy"
             )
+
+    elif classification == "headtail_breaks":
+        breaks = [min_val]
+        subset = sorted_values[:]
+        while len(breaks) < k and len(subset) > 1:
+            mean_val = sum(subset) / len(subset)
+            breaks.append(mean_val)
+            tail = [v for v in subset if v > mean_val]
+            if not tail or len(tail) == len(subset):
+                break
+            subset = tail
+        while len(breaks) < k:
+            breaks.append(max_val)
+        breaks.append(max_val)
+        return breaks[: k + 1]
+
+    elif classification == "std_mean":
+        mean_val = sum(sorted_values) / len(sorted_values)
+        var = sum((v - mean_val) ** 2 for v in sorted_values) / max(
+            1, len(sorted_values)
+        )
+        std = var**0.5
+        if std == 0:
+            return [min_val + (max_val - min_val) * i / k for i in range(k + 1)]
+        half = k / 2.0
+        breaks = [min_val]
+        for i in range(1, k):
+            edge = mean_val + (i - half) * std
+            breaks.append(max(min_val, min(max_val, edge)))
+        breaks.append(max_val)
+        return sorted(breaks)
+
+    elif classification == "box_plot":
+        n = len(sorted_values)
+        q1 = sorted_values[int(n * 0.25)]
+        med = sorted_values[int(n * 0.5)]
+        q3 = sorted_values[int(n * 0.75)]
+        iqr = q3 - q1
+        low_hinge = max(min_val, q1 - 1.5 * iqr)
+        high_hinge = min(max_val, q3 + 1.5 * iqr)
+        candidates = [min_val, low_hinge, q1, med, q3, high_hinge, max_val]
+        if len(candidates) >= k + 1:
+            step = (len(candidates) - 1) / k
+            return [candidates[round(i * step)] for i in range(k + 1)]
+        interval = (max_val - min_val) / k
+        return [min_val + i * interval for i in range(k + 1)]
 
     else:
         raise ValueError(
             f"Unknown classification method '{classification}'. "
-            "Options: 'quantile', 'equal_interval', 'natural_breaks', 'manual'"
+            "Options: 'quantile', 'equal_interval', 'natural_breaks', "
+            "'fisher_jenks', 'headtail_breaks', 'std_mean', 'box_plot', 'manual'"
         )
 
 
-def build_step_expression(column: str, breaks: List[float], colors: List[str]) -> List:
+def build_step_expression(column: str, breaks: list[float], colors: list[str]) -> list:
     """Build a MapLibre step expression for choropleth styling.
 
     Args:
@@ -489,7 +580,7 @@ def build_step_expression(column: str, breaks: List[float], colors: List[str]) -
     """
     # MapLibre step expression format:
     # ["step", ["get", "property"], color0, break1, color1, break2, color2, ...]
-    stops: List[List[Any]] = []
+    stops: list[list[Any]] = []
 
     # Add breaks and colors (skip the first break which is the minimum)
     for i in range(1, len(breaks) - 1):
@@ -502,14 +593,14 @@ def build_step_expression(column: str, breaks: List[float], colors: List[str]) -
     # Step stops must be strictly ascending, but quantile breaks repeat when
     # many features share a value. A step expression picks the last stop that
     # is <= the input, so for a repeated stop keep the color of the last one.
-    deduped: List[List[Any]] = []
+    deduped: list[list[Any]] = []
     for stop in stops:
         if deduped and stop[0] <= deduped[-1][0]:
             deduped[-1][1] = stop[1]
         else:
             deduped.append(stop)
 
-    expr: List[Any] = ["step", ["get", column], colors[0]]
+    expr: list[Any] = ["step", ["get", column], colors[0]]
     for value, color in deduped:
         expr.extend([value, color])
     return expr

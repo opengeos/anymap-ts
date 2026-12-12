@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
-
 import xyzservices.providers as xyz
 
 
-def get_basemap_url(name: str) -> Tuple[str, str]:
+def get_basemap_url(name: str) -> tuple[str, str]:
     """Get tile URL and attribution for a named basemap.
 
     Args:
@@ -47,7 +45,7 @@ def get_basemap_names() -> list:
 
 
 # Common basemap shortcuts
-BASEMAP_SHORTCUTS: Dict[str, str] = {
+BASEMAP_SHORTCUTS: dict[str, str] = {
     "OpenStreetMap": "OpenStreetMap.Mapnik",
     "OSM": "OpenStreetMap.Mapnik",
     "CartoDB.Positron": "CartoDB.Positron",
@@ -65,7 +63,7 @@ BASEMAP_SHORTCUTS: Dict[str, str] = {
 
 
 # Default styles for MapLibre
-MAPLIBRE_STYLES: Dict[str, str] = {
+MAPLIBRE_STYLES: dict[str, str] = {
     "demo": "https://demotiles.maplibre.org/style.json",
     "positron": "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
     "dark-matter": "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",

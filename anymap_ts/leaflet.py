@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any
 
 import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
-from .utils import fetch_geojson, to_geojson, get_bounds, infer_layer_type
+from .ogc import OGCMixin
+from .utils import fetch_geojson, get_bounds, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -27,7 +29,7 @@ COLORS_YLGNBU = [
 ]
 
 
-def _get_default_style(layer_type: str) -> Dict[str, Any]:
+def _get_default_style(layer_type: str) -> dict[str, Any]:
     """Get default Leaflet style for a layer type."""
     defaults = {
         "point": {
@@ -54,7 +56,7 @@ def _get_default_style(layer_type: str) -> Dict[str, Any]:
     return defaults.get(layer_type, defaults["point"])
 
 
-def _infer_leaflet_type(geojson: Dict) -> str:
+def _infer_leaflet_type(geojson: dict) -> str:
     """Infer Leaflet layer type from GeoJSON."""
     geometry_type = None
     if geojson.get("type") == "FeatureCollection":
@@ -75,7 +77,7 @@ def _infer_leaflet_type(geojson: Dict) -> str:
     return "point"
 
 
-def _compute_thresholds(values: List[float], n_classes: int = 7) -> List[float]:
+def _compute_thresholds(values: list[float], n_classes: int = 7) -> list[float]:
     """Compute equal-interval thresholds for a list of numeric values."""
     if not values:
         return []
@@ -84,7 +86,7 @@ def _compute_thresholds(values: List[float], n_classes: int = 7) -> List[float]:
     return [mn + step * i for i in range(1, n_classes)]
 
 
-class LeafletMap(MapWidget):
+class LeafletMap(OGCMixin, MapWidget):
     """Interactive map widget using Leaflet.
 
     This class provides a Python interface to Leaflet maps with
@@ -108,11 +110,11 @@ class LeafletMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
-        controls: Optional[Dict[str, Any]] = None,
+        controls: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Initialize a Leaflet map.
@@ -156,7 +158,7 @@ class LeafletMap(MapWidget):
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
-        attribution: Optional[str] = None,
+        attribution: str | None = None,
         **kwargs,
     ) -> None:
         """Add a basemap layer.
@@ -195,11 +197,11 @@ class LeafletMap(MapWidget):
     def add_vector(
         self,
         data: Any,
-        style: Optional[Dict] = None,
-        name: Optional[str] = None,
+        style: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
-        popup_properties: Optional[Union[List[str], bool]] = None,
-        tooltip_property: Optional[str] = None,
+        popup_properties: list[str] | bool | None = None,
+        tooltip_property: str | None = None,
         **kwargs,
     ) -> None:
         """Add vector data to the map.
@@ -229,7 +231,7 @@ class LeafletMap(MapWidget):
 
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        js_kwargs: Dict[str, Any] = {
+        js_kwargs: dict[str, Any] = {
             "data": geojson,
             "name": layer_id,
             "style": style,
@@ -250,12 +252,12 @@ class LeafletMap(MapWidget):
 
     def add_geojson(
         self,
-        data: Union[str, Dict],
-        style: Optional[Dict] = None,
-        name: Optional[str] = None,
+        data: str | dict,
+        style: dict | None = None,
+        name: str | None = None,
         fit_bounds: bool = True,
-        popup_properties: Optional[Union[List[str], bool]] = None,
-        tooltip_property: Optional[str] = None,
+        popup_properties: list[str] | bool | None = None,
+        tooltip_property: str | None = None,
         **kwargs,
     ) -> None:
         """Add GeoJSON data to the map.
@@ -287,7 +289,7 @@ class LeafletMap(MapWidget):
     def add_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
@@ -327,12 +329,12 @@ class LeafletMap(MapWidget):
         self,
         url: str,
         layers: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         format: str = "image/png",
         transparent: bool = True,
         attribution: str = "",
         opacity: float = 1.0,
-        crs: Optional[str] = None,
+        crs: str | None = None,
         styles: str = "",
         version: str = "1.1.1",
         **kwargs,
@@ -482,32 +484,36 @@ class LeafletMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
-        marker_id: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
+        marker_id: str | None = None,
         draggable: bool = False,
         opacity: float = 1.0,
-        icon_url: Optional[str] = None,
-        icon_size: Optional[Tuple[int, int]] = None,
-        icon_anchor: Optional[Tuple[int, int]] = None,
+        icon_url: str | None = None,
+        icon_size: tuple[int, int] | None = None,
+        icon_anchor: tuple[int, int] | None = None,
+        allow_html: bool = False,
     ) -> None:
         """Add a marker to the map.
 
         Args:
             lng: Longitude.
             lat: Latitude.
-            popup: HTML content for popup.
-            tooltip: Tooltip text.
+            popup: Popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
+            tooltip: Tooltip text (escaped by default).
             marker_id: Unique marker ID.
             draggable: Whether marker can be dragged.
             opacity: Marker opacity (0 to 1).
             icon_url: URL to custom icon image.
             icon_size: Icon size as (width, height) in pixels.
             icon_anchor: Icon anchor point as (x, y) in pixels.
+            allow_html: Allow sanitized rich HTML in popup/tooltip (default ``False``).
         """
-        kw: Dict[str, Any] = {"popup": popup, "id": marker_id}
+        kw: dict[str, Any] = {"popup": popup, "id": marker_id}
         if tooltip:
             kw["tooltip"] = tooltip
+        if allow_html:
+            kw["allowHtml"] = True
         if draggable:
             kw["draggable"] = True
         if opacity != 1.0:
@@ -523,8 +529,8 @@ class LeafletMap(MapWidget):
 
     def add_markers(
         self,
-        data: List[Dict[str, Any]],
-        name: Optional[str] = None,
+        data: list[dict[str, Any]],
+        name: str | None = None,
     ) -> None:
         """Add multiple markers as a layer group.
 
@@ -560,14 +566,14 @@ class LeafletMap(MapWidget):
         lng: float,
         lat: float,
         radius: int = 10,
-        name: Optional[str] = None,
+        name: str | None = None,
         color: str = "#3388ff",
-        fill_color: Optional[str] = None,
+        fill_color: str | None = None,
         fill_opacity: float = 0.5,
         weight: int = 2,
         opacity: float = 1.0,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
     ) -> None:
         """Add a circle marker (fixed pixel radius) to the map.
 
@@ -609,14 +615,14 @@ class LeafletMap(MapWidget):
         lng: float,
         lat: float,
         radius: float = 1000,
-        name: Optional[str] = None,
+        name: str | None = None,
         color: str = "#3388ff",
-        fill_color: Optional[str] = None,
+        fill_color: str | None = None,
         fill_opacity: float = 0.2,
         weight: int = 2,
         opacity: float = 1.0,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
     ) -> None:
         """Add a geographic circle (radius in meters) to the map.
 
@@ -656,13 +662,13 @@ class LeafletMap(MapWidget):
     def add_polyline(
         self,
         coordinates: Sequence[Sequence[float]],
-        name: Optional[str] = None,
+        name: str | None = None,
         color: str = "#3388ff",
         weight: int = 3,
         opacity: float = 1.0,
-        dash_array: Optional[str] = None,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        dash_array: str | None = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
         fit_bounds: bool = False,
     ) -> None:
         """Add a polyline to the map.
@@ -679,7 +685,7 @@ class LeafletMap(MapWidget):
             fit_bounds: Whether to fit map to polyline bounds.
         """
         layer_id = name or self._next_id("polyline")
-        kw: Dict[str, Any] = {
+        kw: dict[str, Any] = {
             "coordinates": [list(c) for c in coordinates],
             "name": layer_id,
             "color": color,
@@ -703,14 +709,14 @@ class LeafletMap(MapWidget):
     def add_polygon(
         self,
         coordinates: Sequence[Sequence[float]],
-        name: Optional[str] = None,
+        name: str | None = None,
         color: str = "#3388ff",
-        fill_color: Optional[str] = None,
+        fill_color: str | None = None,
         fill_opacity: float = 0.5,
         weight: int = 2,
         opacity: float = 1.0,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
         fit_bounds: bool = False,
     ) -> None:
         """Add a polygon to the map.
@@ -748,15 +754,15 @@ class LeafletMap(MapWidget):
 
     def add_rectangle(
         self,
-        bounds: Tuple[float, float, float, float],
-        name: Optional[str] = None,
+        bounds: tuple[float, float, float, float],
+        name: str | None = None,
         color: str = "#3388ff",
-        fill_color: Optional[str] = None,
+        fill_color: str | None = None,
         fill_opacity: float = 0.2,
         weight: int = 2,
         opacity: float = 1.0,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
+        popup: str | None = None,
+        tooltip: str | None = None,
     ) -> None:
         """Add a rectangle to the map.
 
@@ -796,8 +802,8 @@ class LeafletMap(MapWidget):
     def add_image_overlay(
         self,
         url: str,
-        bounds: Tuple[float, float, float, float],
-        name: Optional[str] = None,
+        bounds: tuple[float, float, float, float],
+        name: str | None = None,
         opacity: float = 1.0,
         interactive: bool = False,
     ) -> None:
@@ -826,9 +832,9 @@ class LeafletMap(MapWidget):
 
     def add_video_overlay(
         self,
-        url: Union[str, List[str]],
-        bounds: Tuple[float, float, float, float],
-        name: Optional[str] = None,
+        url: str | list[str],
+        bounds: tuple[float, float, float, float],
+        name: str | None = None,
         opacity: float = 1.0,
         autoplay: bool = True,
         loop: bool = True,
@@ -868,14 +874,14 @@ class LeafletMap(MapWidget):
     def add_heatmap(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         radius: int = 25,
         blur: int = 15,
         max_zoom: int = 18,
         max_val: float = 1.0,
         min_opacity: float = 0.05,
-        gradient: Optional[Dict[str, str]] = None,
-        value_column: Optional[str] = None,
+        gradient: dict[str, str] | None = None,
+        value_column: str | None = None,
         lat_column: str = "lat",
         lng_column: str = "lng",
     ) -> None:
@@ -905,7 +911,7 @@ class LeafletMap(MapWidget):
             data, value_column, lat_column, lng_column
         )
 
-        kw: Dict[str, Any] = {
+        kw: dict[str, Any] = {
             "data": heat_data,
             "name": layer_id,
             "radius": radius,
@@ -934,10 +940,10 @@ class LeafletMap(MapWidget):
     @staticmethod
     def _normalize_heatmap_data(
         data: Any,
-        value_column: Optional[str] = None,
+        value_column: str | None = None,
         lat_column: str = "lat",
         lng_column: str = "lng",
-    ) -> List[List[float]]:
+    ) -> list[list[float]]:
         """Convert various data formats to [[lng, lat, intensity], …]."""
         # Already a list of lists/tuples
         if isinstance(data, (list, tuple)) and len(data) > 0:
@@ -995,18 +1001,18 @@ class LeafletMap(MapWidget):
         self,
         data: Any,
         value_column: str,
-        name: Optional[str] = None,
-        colors: Optional[List[str]] = None,
-        thresholds: Optional[List[float]] = None,
+        name: str | None = None,
+        colors: list[str] | None = None,
+        thresholds: list[float] | None = None,
         n_classes: int = 7,
         fill_opacity: float = 0.7,
         line_color: str = "#ffffff",
         line_weight: int = 2,
         line_opacity: float = 1.0,
-        popup_properties: Optional[Union[List[str], bool]] = None,
-        tooltip_property: Optional[str] = None,
+        popup_properties: list[str] | bool | None = None,
+        tooltip_property: str | None = None,
         fit_bounds: bool = True,
-        legend_title: Optional[str] = None,
+        legend_title: str | None = None,
         legend_position: str = "bottomright",
     ) -> None:
         """Add an interactive choropleth layer.
@@ -1053,7 +1059,7 @@ class LeafletMap(MapWidget):
             n = len(colors) if colors else n_classes
             thresholds = _compute_thresholds(values, n)
 
-        kw: Dict[str, Any] = {
+        kw: dict[str, Any] = {
             "data": geojson,
             "name": layer_id,
             "valueProperty": value_column,
@@ -1088,29 +1094,32 @@ class LeafletMap(MapWidget):
         lng: float,
         lat: float,
         content: str,
-        popup_id: Optional[str] = None,
+        popup_id: str | None = None,
         max_width: int = 300,
         close_button: bool = True,
+        allow_html: bool = False,
     ) -> None:
         """Add a standalone popup at a location.
 
         Args:
             lng: Longitude.
             lat: Latitude.
-            content: HTML content for the popup.
+            content: Popup text (escaped by default; pass ``allow_html=True``
+                to allow sanitized HTML).
             popup_id: Unique popup ID.
             max_width: Maximum popup width in pixels.
             close_button: Whether to show a close button.
+            allow_html: Allow sanitized rich HTML in popup content.
         """
-        self.call_js_method(
-            "addPopup",
-            lng,
-            lat,
-            content=content,
-            id=popup_id,
-            maxWidth=max_width,
-            closeButton=close_button,
-        )
+        kw: dict[str, Any] = {
+            "content": content,
+            "id": popup_id,
+            "maxWidth": max_width,
+            "closeButton": close_button,
+        }
+        if allow_html:
+            kw["allowHtml"] = True
+        self.call_js_method("addPopup", lng, lat, **kw)
 
     def remove_popup(self, popup_id: str) -> None:
         """Remove a popup.
@@ -1126,8 +1135,8 @@ class LeafletMap(MapWidget):
 
     def add_legend(
         self,
-        items: List[Dict[str, str]],
-        title: Optional[str] = None,
+        items: list[dict[str, str]],
+        title: str | None = None,
         name: str = "legend",
         position: str = "bottomright",
     ) -> None:
@@ -1154,6 +1163,128 @@ class LeafletMap(MapWidget):
             name: Legend identifier.
         """
         self.call_js_method("removeLegend", name)
+
+    # -------------------------------------------------------------------------
+    # Clustering, Drawing, Measurement, Fullscreen, Locate, Minimap, Query
+    # -------------------------------------------------------------------------
+
+    def add_cluster_layer(
+        self,
+        data: Any,
+        name: str | None = None,
+        cluster_radius: int = 60,
+        max_zoom: int = 16,
+        color: str = "#3388ff",
+        fit_bounds: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Add a clustered point layer to the Leaflet map."""
+        layer_id = name or self._next_id("cluster")
+        geojson = to_geojson(data)
+        self.call_js_method(
+            "addClusterLayer",
+            name=layer_id,
+            data=geojson,
+            clusterRadius=cluster_radius,
+            maxZoom=max_zoom,
+            color=color,
+            fitBounds=fit_bounds,
+            **kwargs,
+        )
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "cluster"},
+        }
+        return layer_id
+
+    def add_draw_control(
+        self,
+        position: str = "topleft",
+        modes: list[str] | None = None,
+    ) -> None:
+        """Add an interactive drawing toolbar (point, polyline, polygon) syncing to ``_draw_data``."""
+        mode_list = modes or ["point", "polyline", "polygon"]
+        self.call_js_method("addDrawControl", position=position, modes=mode_list)
+        self._controls = {
+            **self._controls,
+            "draw": {"position": position, "modes": mode_list},
+        }
+
+    def get_draw_data(self) -> dict[str, Any]:
+        """Return currently drawn GeoJSON FeatureCollection."""
+        if self._draw_data:
+            return dict(self._draw_data)
+        return {"type": "FeatureCollection", "features": []}
+
+    def clear_draw_data(self) -> None:
+        """Clear all drawn features from the Leaflet draw layer."""
+        self._draw_data = {"type": "FeatureCollection", "features": []}
+        self.call_js_method("clearDrawData")
+
+    def add_measure_control(
+        self,
+        position: str = "topleft",
+        unit: str = "metric",
+    ) -> None:
+        """Add an interactive distance measurement tool."""
+        self.call_js_method("addMeasureControl", position=position, unit=unit)
+        self._controls = {
+            **self._controls,
+            "measure": {"position": position, "unit": unit},
+        }
+
+    def add_fullscreen_control(self, position: str = "topleft") -> None:
+        """Add a browser Fullscreen toggle control."""
+        self.call_js_method("addFullscreenControl", position=position)
+        self._controls = {
+            **self._controls,
+            "fullscreen": {"position": position},
+        }
+
+    def add_locate_control(self, position: str = "topleft") -> None:
+        """Add a geolocation button to center the map on the user's location."""
+        self.call_js_method("addLocateControl", position=position)
+        self._controls = {
+            **self._controls,
+            "locate": {"position": position},
+        }
+
+    def add_minimap_control(
+        self,
+        position: str = "bottomright",
+        width: int = 150,
+        height: int = 150,
+        zoom_offset: int = -5,
+    ) -> None:
+        """Add a synchronized inset overview minimap control."""
+        self.call_js_method(
+            "addMinimapControl",
+            position=position,
+            width=width,
+            height=height,
+            zoomOffset=zoom_offset,
+        )
+        self._controls = {
+            **self._controls,
+            "minimap": {
+                "position": position,
+                "width": width,
+                "height": height,
+                "zoomOffset": zoom_offset,
+            },
+        }
+
+    def get_visible_features(
+        self,
+        layers: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Query GeoJSON features currently inside the map viewport."""
+        if layers is not None or not self._queried_features:
+            self._call_js_method_ephemeral("getVisibleFeatures", layers=layers)
+        if self._queried_features and "data" in self._queried_features:
+            result: dict[str, Any] = self._queried_features["data"]
+            return result
+        return None
 
     # -------------------------------------------------------------------------
     # HTML Export

@@ -10,10 +10,8 @@
  */
 
 import proj4 from 'proj4';
-import { COGLayer as BaseCOGLayer, COGSource } from '@developmentseed/deck.gl-geotiff';
-import { epsgResolver as defaultEpsgResolver } from '@developmentseed/proj';
-import type { ProjectionDefinition } from '@developmentseed/proj';
-import type { TextureDataT } from '@developmentseed/deck.gl-geotiff';
+import { COGLayer as BaseCOGLayer, COGSource, type TextureDataT } from '@developmentseed/deck.gl-geotiff';
+import { epsgResolver as defaultEpsgResolver, type ProjectionDefinition } from '@developmentseed/proj';
 import { toProj4 } from 'geotiff-geokeys-to-proj4';
 
 /** What geotiff-geokeys-to-proj4 returns for a code its tables lack. */

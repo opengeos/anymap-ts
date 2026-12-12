@@ -12,11 +12,11 @@ import math
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import traitlets
 
-from .base import MapWidget, json_for_script
+from .base import MapWidget
 from .utils import gdf_to_geojson
 
 # Path to bundled static assets
@@ -53,20 +53,25 @@ class KeplerGLMap(MapWidget):
     datasets = traitlets.Dict({}).tag(sync=True)
     read_only = traitlets.Bool(False).tag(sync=True)
     show_data_table = traitlets.Bool(True).tag(sync=True)
+    active_filters: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
+    asset_base_url = traitlets.Unicode("").tag(sync=True)
+    allow_custom_assets = traitlets.Bool(False).tag(sync=True)
 
     # Mapbox token for basemaps
     mapbox_token = traitlets.Unicode("").tag(sync=True)
 
     def __init__(
         self,
-        center: Tuple[float, float] = (-122.4, 37.8),
+        center: tuple[float, float] = (-122.4, 37.8),
         zoom: float = 10.0,
         width: str = "100%",
         height: str = "600px",
-        config: Optional[Dict] = None,
+        config: dict | None = None,
         read_only: bool = False,
         show_data_table: bool = True,
-        mapbox_token: Optional[str] = None,
+        mapbox_token: str | None = None,
+        asset_base_url: str = "",
+        allow_custom_assets: bool = False,
         **kwargs,
     ):
         """Initialize a KeplerGL map.
@@ -88,6 +93,27 @@ class KeplerGLMap(MapWidget):
         if mapbox_token is None:
             mapbox_token = os.environ.get("MAPBOX_TOKEN", "")
 
+        if asset_base_url:
+            if not allow_custom_assets:
+                raise ValueError(
+                    "Passing a custom asset_base_url requires explicit opt-in "
+                    "with allow_custom_assets=True. Custom mirrors must serve "
+                    "the exact pinned files matching KeplerGL's SHA-384 SRI hashes."
+                )
+            from urllib.parse import urlsplit
+
+            parsed_asset = urlsplit(asset_base_url)
+            is_allowed_url = (
+                parsed_asset.scheme == "https" and bool(parsed_asset.netloc)
+            ) or (
+                parsed_asset.scheme == "http"
+                and parsed_asset.hostname in ("localhost", "127.0.0.1", "::1")
+            )
+            if not is_allowed_url:
+                raise ValueError(
+                    "asset_base_url must use https:// (or http://localhost / 127.0.0.1)."
+                )
+
         super().__init__(
             center=list(center),
             zoom=zoom,
@@ -97,6 +123,8 @@ class KeplerGLMap(MapWidget):
             read_only=read_only,
             show_data_table=show_data_table,
             mapbox_token=mapbox_token,
+            asset_base_url=asset_base_url,
+            allow_custom_assets=allow_custom_assets,
             **kwargs,
         )
         self.datasets = {}
@@ -180,7 +208,7 @@ class KeplerGLMap(MapWidget):
     def add_data(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
     ) -> None:
         """Add data to the map.
 
@@ -213,7 +241,8 @@ class KeplerGLMap(MapWidget):
         if val is getattr(sys.modules.get("pandas"), "NA", None):
             return None
         if hasattr(val, "isoformat"):
-            if getattr(val, "__class__", None).__name__ == "NaTType":
+            cls = getattr(val, "__class__", None)
+            if cls is not None and cls.__name__ == "NaTType":
                 return None
             try:
                 return val.isoformat()
@@ -250,7 +279,8 @@ class KeplerGLMap(MapWidget):
         if isinstance(data, list):
             if not all(isinstance(row, dict) for row in data):
                 raise ValueError("Expected a list of row dictionaries")
-            return self._to_json_value(data)
+            cleaned_list: list[dict[str, Any]] = self._to_json_value(data)
+            return cleaned_list
 
         # Handle DataFrame
         if hasattr(data, "to_dict"):
@@ -309,7 +339,8 @@ class KeplerGLMap(MapWidget):
             if isinstance(data.get("fields"), list) and isinstance(
                 data.get("rows"), list
             ):
-                return self._to_json_value(data)
+                cleaned_dict: dict[str, Any] = self._to_json_value(data)
+                return cleaned_dict
             raise ValueError(
                 "Expected GeoJSON or a dataset with fields and rows. "
                 "For column-oriented dictionaries, use pd.DataFrame(columns)."
@@ -361,7 +392,7 @@ class KeplerGLMap(MapWidget):
     # Configuration Methods
     # -------------------------------------------------------------------------
 
-    def set_config(self, config: Dict) -> None:
+    def set_config(self, config: dict) -> None:
         """Replace the KeplerGL configuration.
 
         This replaces existing layers and filters. Add new ones afterward.
@@ -381,7 +412,7 @@ class KeplerGLMap(MapWidget):
         else:
             self.config = config
 
-    def get_config(self) -> Dict:
+    def get_config(self) -> dict:
         """Get the current KeplerGL configuration.
 
         Returns:
@@ -389,7 +420,7 @@ class KeplerGLMap(MapWidget):
         """
         return self.config
 
-    def save_config(self, filepath: Union[str, Path]) -> None:
+    def save_config(self, filepath: str | Path) -> None:
         """Save configuration to a JSON file.
 
         Args:
@@ -398,7 +429,7 @@ class KeplerGLMap(MapWidget):
         with open(filepath, "w") as f:
             json.dump(self.config, f, indent=2)
 
-    def load_config(self, filepath: Union[str, Path]) -> None:
+    def load_config(self, filepath: str | Path) -> None:
         """Load configuration from a JSON file.
 
         Args:
@@ -412,7 +443,7 @@ class KeplerGLMap(MapWidget):
     # Filter Methods
     # -------------------------------------------------------------------------
 
-    def _append_vis_item(self, key: str, item: Dict) -> None:
+    def _append_vis_item(self, key: str, item: dict) -> None:
         """Update either a plain config or a versioned Kepler.gl document."""
         wrapped = "config" in self.config
         config = dict(self.config.get("config", self.config))
@@ -426,7 +457,7 @@ class KeplerGLMap(MapWidget):
         data_id: str,
         field: str,
         filter_type: str = "range",
-        value: Optional[Any] = None,
+        value: Any | None = None,
     ) -> None:
         """Add a filter to the visualization.
 
@@ -454,10 +485,10 @@ class KeplerGLMap(MapWidget):
         self,
         layer_type: str,
         data_id: str,
-        columns: Dict[str, str],
-        label: Optional[str] = None,
-        color: Optional[List[int]] = None,
-        vis_config: Optional[Dict] = None,
+        columns: dict[str, str],
+        label: str | None = None,
+        color: list[int] | None = None,
+        vis_config: dict | None = None,
         **kwargs,
     ) -> None:
         """Add a layer to the visualization.
@@ -471,7 +502,7 @@ class KeplerGLMap(MapWidget):
             vis_config: Visual configuration.
             **kwargs: Additional layer options.
         """
-        layer_config = {
+        layer_config: dict[str, Any] = {
             "type": layer_type,
             "config": {
                 "dataId": data_id,
@@ -497,7 +528,8 @@ class KeplerGLMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        zoom: Optional[float] = None,
+        zoom: float | None = None,
+        duration: int = 0,
     ) -> None:
         """Move the camera immediately without animation.
 
@@ -531,6 +563,8 @@ class KeplerGLMap(MapWidget):
                 "datasets": self.datasets,
                 "read_only": self.read_only,
                 "show_data_table": self.show_data_table,
+                "asset_base_url": self.asset_base_url,
+                "allow_custom_assets": self.allow_custom_assets,
                 # The dataset snapshot already contains all current rows.
                 # Never export old copies or data the user removed.
                 "js_calls": [

@@ -12,12 +12,11 @@ type Marker = L.Marker;
 type Popup = L.Popup;
 type GeoJSON = L.GeoJSON;
 type Control = L.Control;
-type LatLngBounds = L.LatLngBounds;
-import { BaseMapRenderer, MethodHandler } from '../core/BaseMapRenderer';
+import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { escapeHtml } from '../utils/html';
+import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
-import type { ControlPosition, FlyToOptions, FitBoundsOptions } from '../types/leaflet';
+import type { ControlPosition } from '../types/leaflet';
 import type { Feature, FeatureCollection } from 'geojson';
 
 /**
@@ -196,19 +195,27 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     // Legend
     this.registerMethod('addLegend', this.handleAddLegend.bind(this));
     this.registerMethod('removeLegend', this.handleRemoveLegend.bind(this));
+    this.registerMethod('addClusterLayer', this.handleAddClusterLayer.bind(this));
+    this.registerMethod('addDrawControl', this.handleAddDrawControl.bind(this));
+    this.registerMethod('clearDrawData', this.handleClearDrawData.bind(this));
+    this.registerMethod('addMeasureControl', this.handleAddMeasureControl.bind(this));
+    this.registerMethod('addFullscreenControl', this.handleAddFullscreenControl.bind(this));
+    this.registerMethod('addLocateControl', this.handleAddLocateControl.bind(this));
+    this.registerMethod('addMinimapControl', this.handleAddMinimapControl.bind(this));
+    this.registerMethod('getVisibleFeatures', this.handleGetVisibleFeatures.bind(this));
   }
 
   // -------------------------------------------------------------------------
   // Map navigation handlers
   // -------------------------------------------------------------------------
 
-  private handleSetCenter(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetCenter(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
     this.map.setView([lat, lng], this.map.getZoom());
   }
 
-  private handleSetZoom(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetZoom(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [zoom] = args as [number];
     this.map.setZoom(zoom);
@@ -264,7 +271,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveTileLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveTileLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
     const layer = this.layersMap.get(name);
@@ -419,7 +426,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveGeoJSON(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveGeoJSON(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
     const layer = this.layersMap.get(name);
@@ -445,9 +452,15 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   // Layer handlers
   // -------------------------------------------------------------------------
 
-  private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId] = args as [string];
+
+    const clusterOff = this.clusterHandlers.get(layerId);
+    if (clusterOff) {
+      clusterOff();
+      this.clusterHandlers.delete(layerId);
+    }
 
     const layer = this.layersMap.get(layerId);
     if (layer) {
@@ -460,7 +473,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     this.stateManager.removeLayer(layerId);
   }
 
-  private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, visible] = args as [string, boolean];
 
@@ -474,7 +487,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, opacity] = args as [string, number];
 
@@ -534,7 +547,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveControl(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [controlType] = args as [string];
 
@@ -595,8 +608,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const marker = L.marker([lat, lng], markerOptions);
 
-    if (popup) marker.bindPopup(popup);
-    if (tooltip) marker.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) marker.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) marker.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     if (draggable) {
       marker.on('dragend', () => {
@@ -635,8 +649,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       }
 
       const marker = L.marker([lat, lng], opts);
-      if (popup) marker.bindPopup(popup);
-      if (tooltip) marker.bindTooltip(tooltip);
+      const allowHtml = Boolean(item.allowHtml ?? kwargs.allowHtml);
+      if (popup) marker.bindPopup(renderSafeHtml(popup, allowHtml));
+      if (tooltip) marker.bindTooltip(renderSafeHtml(tooltip, allowHtml));
       markerGroup.addLayer(marker);
     }
 
@@ -648,7 +663,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveMarker(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [id] = args as [string];
 
@@ -680,8 +695,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       radius, color, fillColor, fillOpacity, weight, opacity,
     });
 
-    if (popup) cm.bindPopup(popup);
-    if (tooltip) cm.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) cm.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) cm.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     cm.addTo(this.map);
     this.layersMap.set(name, cm);
@@ -708,8 +724,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       radius, color, fillColor, fillOpacity, weight, opacity,
     });
 
-    if (popup) circle.bindPopup(popup);
-    if (tooltip) circle.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) circle.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) circle.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     circle.addTo(this.map);
     this.layersMap.set(name, circle);
@@ -737,8 +754,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const polyline = L.polyline(latLngs, opts);
 
-    if (popup) polyline.bindPopup(popup);
-    if (tooltip) polyline.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) polyline.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) polyline.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     polyline.addTo(this.map);
     this.layersMap.set(name, polyline);
@@ -769,8 +787,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const polygon = L.polygon(latLngs, { color, fillColor, fillOpacity, weight, opacity });
 
-    if (popup) polygon.bindPopup(popup);
-    if (tooltip) polygon.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) polygon.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) polygon.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     polygon.addTo(this.map);
     this.layersMap.set(name, polygon);
@@ -803,8 +822,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const rect = L.rectangle(leafletBounds, { color, fillColor, fillOpacity, weight, opacity });
 
-    if (popup) rect.bindPopup(popup);
-    if (tooltip) rect.bindTooltip(tooltip);
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) rect.bindPopup(renderSafeHtml(popup, allowHtml));
+    if (tooltip) rect.bindTooltip(renderSafeHtml(tooltip, allowHtml));
 
     rect.addTo(this.map);
     this.layersMap.set(name, rect);
@@ -1029,15 +1049,15 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       onAdd: () => {
         const div = L.DomUtil.create('div', 'anymap-legend');
 
-        let html = `<div style="font-weight:bold;margin-bottom:6px">${title}</div>`;
+        let html = `<div style="font-weight:bold;margin-bottom:6px">${escapeHtml(title)}</div>`;
         const numBins = thresholds.length + 1;
         for (let i = 0; i < numBins; i++) {
-          const color = colors[i] || colors[colors.length - 1];
+          const color = sanitizeCssColor(colors[i] || colors[colors.length - 1]);
           const label = i === 0
-            ? `< ${thresholds[0]}`
+            ? `&lt; ${escapeHtml(thresholds[0])}`
             : i < thresholds.length
-              ? `${thresholds[i - 1]} – ${thresholds[i]}`
-              : `≥ ${thresholds[thresholds.length - 1]}`;
+              ? `${escapeHtml(thresholds[i - 1])} – ${escapeHtml(thresholds[i])}`
+              : `&ge; ${escapeHtml(thresholds[thresholds.length - 1])}`;
           html += `<div style="display:flex;align-items:center;margin:2px 0"><span style="width:18px;height:12px;display:inline-block;background:${color};margin-right:6px;border-radius:2px"></span>${label}</div>`;
         }
         div.innerHTML = html;
@@ -1062,18 +1082,19 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const maxWidth = (kwargs.maxWidth as number) || 300;
     const closeButton = kwargs.closeButton !== false;
 
+    const allowHtml = Boolean(kwargs.allowHtml);
     const popup = L.popup({
       maxWidth,
       closeButton,
     })
       .setLatLng([lat, lng])
-      .setContent(content)
+      .setContent(renderSafeHtml(content, allowHtml))
       .openOn(this.map);
 
     this.popupsMap.set(id, popup);
   }
 
-  private handleRemovePopup(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemovePopup(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [id] = args as [string];
 
@@ -1100,9 +1121,10 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       onAdd: () => {
         const div = L.DomUtil.create('div', 'anymap-legend');
 
-        let html = title ? `<div style="font-weight:bold;margin-bottom:6px">${title}</div>` : '';
+        let html = title ? `<div style="font-weight:bold;margin-bottom:6px">${escapeHtml(title)}</div>` : '';
         for (const item of items) {
-          html += `<div style="display:flex;align-items:center;margin:2px 0"><span style="width:18px;height:12px;display:inline-block;background:${item.color};margin-right:6px;border-radius:2px"></span>${item.label}</div>`;
+          const safeColor = sanitizeCssColor(item.color);
+          html += `<div style="display:flex;align-items:center;margin:2px 0"><span style="width:18px;height:12px;display:inline-block;background:${safeColor};margin-right:6px;border-radius:2px"></span>${escapeHtml(item.label)}</div>`;
         }
         div.innerHTML = html;
         return div;
@@ -1114,7 +1136,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     this.controlsMap.set(`legend-${name}`, legend);
   }
 
-  private handleRemoveLegend(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLegend(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [name] = args as [string];
     const key = `legend-${name}`;
@@ -1148,6 +1170,435 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     // Leaflet doesn't have a style concept like MapLibre/Mapbox
   }
 
+  private drawLayerGroup: L.LayerGroup | null = null;
+  private drawnFeatures: Feature[] = [];
+  private minimapInstance: LeafletMap | null = null;
+  private clusterHandlers: Map<string, () => void> = new Map();
+  private drawCleanup: (() => void) | null = null;
+  private measureCleanup: (() => void) | null = null;
+
+  private handleAddClusterLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const name = (kwargs.name as string) || `cluster-${Date.now()}`;
+    const data = kwargs.data as FeatureCollection;
+    const clusterRadius = Number(kwargs.clusterRadius ?? 60);
+    const color = sanitizeCssColor(kwargs.color || '#3388ff', '#3388ff');
+    const features = (data?.features || []).filter(
+      (f) => f.geometry && f.geometry.type === 'Point',
+    );
+    const group = L.layerGroup().addTo(this.map);
+    this.layersMap.set(name, group);
+
+    const renderClusters = () => {
+      if (!this.map) return;
+      group.clearLayers();
+      const map = this.map;
+      const buckets = new Map<string, { pts: Array<{ lat: number; lng: number; feature: Feature }> }>();
+
+      for (const feat of features) {
+        const coords = (feat.geometry as GeoJSON.Point).coordinates;
+        const lng = coords[0];
+        const lat = coords[1];
+        const pt = map.latLngToLayerPoint([lat, lng]);
+        const key = `${Math.floor(pt.x / clusterRadius)}:${Math.floor(pt.y / clusterRadius)}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = { pts: [] };
+          buckets.set(key, bucket);
+        }
+        bucket.pts.push({ lat, lng, feature: feat });
+      }
+
+      buckets.forEach((bucket) => {
+        const count = bucket.pts.length;
+        const avgLat = bucket.pts.reduce((s, p) => s + p.lat, 0) / count;
+        const avgLng = bucket.pts.reduce((s, p) => s + p.lng, 0) / count;
+        if (count === 1) {
+          const m = L.circleMarker([avgLat, avgLng], {
+            radius: 7,
+            color: '#ffffff',
+            fillColor: color,
+            fillOpacity: 0.85,
+            weight: 1.5,
+          });
+          group.addLayer(m);
+        } else {
+          const size = Math.min(54, 26 + Math.round(Math.log2(count) * 6));
+          const icon = L.divIcon({
+            className: 'anymap-leaflet-cluster',
+            html:
+              `<div style="width:${size}px;height:${size}px;border-radius:50%;` +
+              `background:${color};color:#fff;display:flex;align-items:center;` +
+              `justify-content:center;font-weight:700;font-size:12px;` +
+              `border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);">${count}</div>`,
+            iconSize: [size, size],
+          });
+          const marker = L.marker([avgLat, avgLng], { icon });
+          marker.on('click', () => {
+            map.setView([avgLat, avgLng], Math.min(map.getZoom() + 2, 18));
+          });
+          group.addLayer(marker);
+        }
+      });
+    };
+
+    const prevClusterOff = this.clusterHandlers.get(name);
+    if (prevClusterOff) {
+      prevClusterOff();
+    }
+    renderClusters();
+    this.map.on('zoomend moveend', renderClusters);
+    this.clusterHandlers.set(name, () => this.map?.off('zoomend moveend', renderClusters));
+    if (this.layerControl) {
+      this.layerControl.addOverlay(group, name);
+    }
+    if (kwargs.fitBounds && features.length > 0) {
+      const latLngs = features.map((f) => {
+        const c = (f.geometry as GeoJSON.Point).coordinates;
+        return [c[1], c[0]] as [number, number];
+      });
+      this.map.fitBounds(L.latLngBounds(latLngs), { padding: [40, 40] });
+    }
+  }
+
+  private handleAddDrawControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    // Remove any previously registered draw listeners/control before re-adding
+    if (this.drawCleanup) {
+      this.drawCleanup();
+      this.drawCleanup = null;
+    }
+    const existingCtrl = this.controlsMap.get('draw');
+    if (existingCtrl) {
+      this.map.removeControl(existingCtrl);
+      this.controlsMap.delete('draw');
+    }
+    const position = (kwargs.position as string) || 'topleft';
+    if (!this.drawLayerGroup) {
+      this.drawLayerGroup = L.layerGroup().addTo(this.map);
+    }
+    let activeMode: 'none' | 'point' | 'polyline' | 'polygon' = 'none';
+    let draftCoords: [number, number][] = [];
+
+    const flushDraft = () => {
+      if (!this.drawLayerGroup || draftCoords.length === 0) return;
+      if (activeMode === 'polyline' && draftCoords.length >= 2) {
+        L.polyline(draftCoords.map(([lng, lat]) => [lat, lng]), { color: '#ff5722', weight: 3 }).addTo(this.drawLayerGroup);
+        this.drawnFeatures.push({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: draftCoords },
+          properties: {},
+        });
+      } else if (activeMode === 'polygon' && draftCoords.length >= 3) {
+        const ring = [...draftCoords, draftCoords[0]];
+        L.polygon(draftCoords.map(([lng, lat]) => [lat, lng]), { color: '#ff5722', fillOpacity: 0.3 }).addTo(this.drawLayerGroup);
+        this.drawnFeatures.push({
+          type: 'Feature',
+          geometry: { type: 'Polygon', coordinates: [ring] },
+          properties: {},
+        });
+      }
+      draftCoords = [];
+      this.syncDrawnFeatures();
+    };
+
+    const onClick = (e: L.LeafletMouseEvent) => {
+      if (activeMode === 'none' || !this.drawLayerGroup) return;
+      const coord: [number, number] = [e.latlng.lng, e.latlng.lat];
+      if (activeMode === 'point') {
+        L.circleMarker(e.latlng, { radius: 6, color: '#ff5722', fillOpacity: 0.85 }).addTo(this.drawLayerGroup);
+        this.drawnFeatures.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: coord },
+          properties: {},
+        });
+        this.syncDrawnFeatures();
+      } else {
+        draftCoords.push(coord);
+      }
+    };
+
+    const onDblClick = () => {
+      if (activeMode === 'polyline' || activeMode === 'polygon') {
+        flushDraft();
+      }
+    };
+
+    this.map.on('click', onClick);
+    this.map.on('dblclick', onDblClick);
+    this.drawCleanup = () => {
+      activeMode = 'none';
+      draftCoords = [];
+      this.map?.off('click', onClick);
+      this.map?.off('dblclick', onDblClick);
+    };
+
+    const DrawCtrl = L.Control.extend({
+      options: { position: this.convertPosition(position) },
+      onAdd: () => {
+        const div = L.DomUtil.create('div', 'leaflet-bar anymap-leaflet-draw');
+        div.style.cssText = 'background:#fff;padding:4px;display:flex;gap:4px;';
+        L.DomEvent.disableClickPropagation(div);
+        for (const mode of ['point', 'polyline', 'polygon', 'done', 'clear'] as const) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = mode === 'done' ? 'Finish' : mode === 'clear' ? 'Clear' : mode;
+          btn.style.cssText = 'border:1px solid #cbd5e1;background:#f8fafc;padding:2px 6px;cursor:pointer;font-size:11px;border-radius:3px;';
+          btn.addEventListener('click', () => {
+            if (mode === 'done') {
+              flushDraft();
+              activeMode = 'none';
+            } else if (mode === 'clear') {
+              this.handleClearDrawData([], {});
+              draftCoords = [];
+            } else {
+              activeMode = activeMode === mode ? 'none' : mode;
+              draftCoords = [];
+            }
+          });
+          div.appendChild(btn);
+        }
+        return div;
+      },
+      onRemove: () => {
+        if (this.drawCleanup) {
+          this.drawCleanup();
+          this.drawCleanup = null;
+        }
+      },
+    });
+    const ctrl = new DrawCtrl();
+    ctrl.addTo(this.map);
+    this.controlsMap.set('draw', ctrl);
+  }
+
+  private syncDrawnFeatures(): void {
+    const fc: FeatureCollection = {
+      type: 'FeatureCollection',
+      features: [...this.drawnFeatures],
+    };
+    this.model.set('_draw_data', fc);
+    this.model.save_changes();
+    this.sendEvent('draw_update', fc);
+  }
+
+  private handleClearDrawData(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.drawnFeatures = [];
+    this.drawLayerGroup?.clearLayers();
+    this.syncDrawnFeatures();
+  }
+
+  private handleAddMeasureControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    if (this.measureCleanup) {
+      this.measureCleanup();
+      this.measureCleanup = null;
+    }
+    const existingCtrl = this.controlsMap.get('measure');
+    if (existingCtrl) {
+      this.map.removeControl(existingCtrl);
+      this.controlsMap.delete('measure');
+    }
+    const position = (kwargs.position as string) || 'topleft';
+    const unit = String(kwargs.unit || 'metric');
+    let measuring = false;
+    let points: L.LatLng[] = [];
+    const measureGroup = L.layerGroup().addTo(this.map);
+    let labelEl: HTMLSpanElement | null = null;
+
+    const onMeasureClick = (e: L.LeafletMouseEvent) => {
+      if (!measuring || !this.map) return;
+      points.push(e.latlng);
+      L.circleMarker(e.latlng, { radius: 4, color: '#0ea5e9', fillOpacity: 1 }).addTo(measureGroup);
+      if (points.length >= 2) {
+        L.polyline(points, { color: '#0ea5e9', dashArray: '6 4', weight: 2.5 }).addTo(measureGroup);
+        let meters = 0;
+        for (let i = 1; i < points.length; i++) {
+          meters += points[i - 1].distanceTo(points[i]);
+        }
+        if (labelEl) {
+          labelEl.textContent =
+            unit === 'imperial'
+              ? `${(meters * 0.000621371).toFixed(2)} mi`
+              : meters >= 1000
+                ? `${(meters / 1000).toFixed(2)} km`
+                : `${Math.round(meters)} m`;
+        }
+      }
+    };
+
+    this.map.on('click', onMeasureClick);
+    this.measureCleanup = () => {
+      measuring = false;
+      points = [];
+      this.map?.off('click', onMeasureClick);
+      measureGroup.clearLayers();
+      this.map?.removeLayer(measureGroup);
+    };
+
+    const MeasureCtrl = L.Control.extend({
+      options: { position: this.convertPosition(position) },
+      onAdd: () => {
+        const div = L.DomUtil.create('div', 'leaflet-bar anymap-leaflet-measure');
+        div.style.cssText = 'background:#fff;padding:4px 6px;display:flex;align-items:center;gap:6px;font-size:11px;';
+        L.DomEvent.disableClickPropagation(div);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Measure';
+        btn.style.cssText = 'border:1px solid #cbd5e1;background:#f8fafc;padding:2px 6px;cursor:pointer;border-radius:3px;';
+        labelEl = document.createElement('span');
+        labelEl.textContent = '';
+        btn.addEventListener('click', () => {
+          measuring = !measuring;
+          btn.style.background = measuring ? '#0ea5e9' : '#f8fafc';
+          btn.style.color = measuring ? '#fff' : '#0f172a';
+          if (!measuring) {
+            points = [];
+            measureGroup.clearLayers();
+            if (labelEl) labelEl.textContent = '';
+          }
+        });
+        div.appendChild(btn);
+        div.appendChild(labelEl);
+        return div;
+      },
+      onRemove: () => {
+        if (this.measureCleanup) {
+          this.measureCleanup();
+          this.measureCleanup = null;
+        }
+      },
+    });
+    const ctrl = new MeasureCtrl();
+    ctrl.addTo(this.map);
+    this.controlsMap.set('measure', ctrl);
+  }
+
+  private handleAddFullscreenControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const position = (kwargs.position as string) || 'topleft';
+    const FsCtrl = L.Control.extend({
+      options: { position: this.convertPosition(position) },
+      onAdd: () => {
+        const div = L.DomUtil.create('div', 'leaflet-bar anymap-leaflet-fullscreen');
+        L.DomEvent.disableClickPropagation(div);
+        const btn = document.createElement('a');
+        btn.href = '#';
+        btn.title = 'Toggle Fullscreen';
+        btn.textContent = '⛶';
+        btn.style.cssText = 'display:block;width:28px;height:28px;line-height:28px;text-align:center;font-size:15px;';
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          const container = this.mapContainer;
+          if (!container) return;
+          if (document.fullscreenElement) {
+            void document.exitFullscreen?.();
+          } else {
+            void container.requestFullscreen?.();
+          }
+        });
+        div.appendChild(btn);
+        return div;
+      },
+    });
+    const ctrl = new FsCtrl();
+    ctrl.addTo(this.map);
+    this.controlsMap.set('fullscreen', ctrl);
+  }
+
+  private handleAddLocateControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const position = (kwargs.position as string) || 'topleft';
+    const LocateCtrl = L.Control.extend({
+      options: { position: this.convertPosition(position) },
+      onAdd: () => {
+        const div = L.DomUtil.create('div', 'leaflet-bar anymap-leaflet-locate');
+        L.DomEvent.disableClickPropagation(div);
+        const btn = document.createElement('a');
+        btn.href = '#';
+        btn.title = 'Locate Me';
+        btn.textContent = '◎';
+        btn.style.cssText = 'display:block;width:28px;height:28px;line-height:28px;text-align:center;font-size:15px;';
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          if (navigator.geolocation && this.map) {
+            navigator.geolocation.getCurrentPosition((pos) => {
+              this.map?.flyTo([pos.coords.latitude, pos.coords.longitude], 14);
+            });
+          }
+        });
+        div.appendChild(btn);
+        return div;
+      },
+    });
+    const ctrl = new LocateCtrl();
+    ctrl.addTo(this.map);
+    this.controlsMap.set('locate', ctrl);
+  }
+
+  private handleAddMinimapControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const position = (kwargs.position as string) || 'bottomright';
+    const width = Number(kwargs.width ?? 150);
+    const height = Number(kwargs.height ?? 150);
+    const zoomOffset = Number(kwargs.zoomOffset ?? -5);
+    const mainMap = this.map;
+
+    const MinimapCtrl = L.Control.extend({
+      options: { position: this.convertPosition(position) },
+      onAdd: () => {
+        const div = L.DomUtil.create('div', 'anymap-leaflet-minimap');
+        div.style.cssText = `width:${width}px;height:${height}px;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);border-radius:4px;overflow:hidden;`;
+        L.DomEvent.disableClickPropagation(div);
+        setTimeout(() => {
+          if (!this.map) return;
+          const mini = L.map(div, {
+            center: mainMap.getCenter(),
+            zoom: Math.max(0, mainMap.getZoom() + zoomOffset),
+            zoomControl: false,
+            attributionControl: false,
+            dragging: false,
+            scrollWheelZoom: false,
+          });
+          L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(mini);
+          const syncMini = () => {
+            mini.setView(mainMap.getCenter(), Math.max(0, mainMap.getZoom() + zoomOffset), { animate: false });
+          };
+          mainMap.on('move', syncMini);
+          this.minimapInstance = mini;
+        }, 0);
+        return div;
+      },
+    });
+    const ctrl = new MinimapCtrl();
+    ctrl.addTo(this.map);
+    this.controlsMap.set('minimap', ctrl);
+  }
+
+  private handleGetVisibleFeatures(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const filterLayers = kwargs.layers as string[] | undefined;
+    const bounds = this.map.getBounds();
+    const visible: Feature[] = [];
+    this.layersMap.forEach((layer, layerName) => {
+      if (filterLayers && !filterLayers.includes(layerName)) return;
+      if ('eachLayer' in layer && typeof (layer as L.LayerGroup).eachLayer === 'function') {
+        (layer as L.LayerGroup).eachLayer((sub: L.Layer) => {
+          const maybeGeo = sub as L.Layer & { feature?: Feature; getLatLng?: () => L.LatLng; getBounds?: () => L.LatLngBounds };
+          if (!maybeGeo.feature) return;
+          if (maybeGeo.getLatLng && bounds.contains(maybeGeo.getLatLng())) {
+            visible.push(maybeGeo.feature);
+          } else if (maybeGeo.getBounds && bounds.intersects(maybeGeo.getBounds())) {
+            visible.push(maybeGeo.feature);
+          }
+        });
+      }
+    });
+    const fc: FeatureCollection = { type: 'FeatureCollection', features: visible };
+    this.model.set('_queried_features', { data: fc });
+    this.model.save_changes();
+  }
+
   // -------------------------------------------------------------------------
   // Cleanup
   // -------------------------------------------------------------------------
@@ -1163,6 +1614,21 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
+    }
+
+    if (this.drawCleanup) {
+      this.drawCleanup();
+      this.drawCleanup = null;
+    }
+    if (this.measureCleanup) {
+      this.measureCleanup();
+      this.measureCleanup = null;
+    }
+    this.clusterHandlers.forEach((off) => off());
+    this.clusterHandlers.clear();
+    if (this.minimapInstance) {
+      this.minimapInstance.remove();
+      this.minimapInstance = null;
     }
 
     this.markersMap.forEach((marker) => marker.remove());

@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import json
 import warnings
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any
 from urllib.parse import urlencode
 
 import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .mixins import DataPipelineMixin
+from .ogc import OGCMixin
 from .utils import gdf_to_geojson, get_choropleth_colors, to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
 
 # Backward-compatible mapping from style aliases or Carto style URLs to XYZ basemaps
-_STYLE_TO_BASEMAP: Dict[str, str] = {
+_STYLE_TO_BASEMAP: dict[str, str] = {
     "dark-matter": "CartoDB.DarkMatter",
     "dark_matter": "CartoDB.DarkMatter",
     "darkmatter": "CartoDB.DarkMatter",
@@ -30,7 +33,7 @@ _STYLE_TO_BASEMAP: Dict[str, str] = {
 }
 
 
-def _redact_secret_fields(config: Dict[str, Any]) -> Dict[str, Any]:
+def _redact_secret_fields(config: dict[str, Any]) -> dict[str, Any]:
     """Return a shallow copy of a control/call kwargs dict without credential fields."""
     redacted = {k: v for k, v in config.items() if k != "apiKeys"}
     earth_engine = redacted.get("earthEngine")
@@ -43,7 +46,7 @@ def _redact_secret_fields(config: Dict[str, Any]) -> Dict[str, Any]:
     return redacted
 
 
-def _redact_controls_for_export(controls: Dict[str, Any]) -> Dict[str, Any]:
+def _redact_controls_for_export(controls: dict[str, Any]) -> dict[str, Any]:
     """Strip credential fields from serialized control configs before HTML export."""
     return {
         k: (_redact_secret_fields(v) if isinstance(v, dict) else v)
@@ -51,9 +54,9 @@ def _redact_controls_for_export(controls: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _redact_calls_for_export(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _redact_calls_for_export(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip credential fields from serialized JS calls before HTML export."""
-    result: List[Dict[str, Any]] = []
+    result: list[dict[str, Any]] = []
     for call in calls:
         kwargs = call.get("kwargs")
         if isinstance(kwargs, dict) and (
@@ -64,7 +67,7 @@ def _redact_calls_for_export(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return result
 
 
-def _resolve_style_basemap(style: Union[str, Dict[str, Any], None]) -> Optional[str]:
+def _resolve_style_basemap(style: str | dict[str, Any] | None) -> str | None:
     """Map legacy style strings to a native DeckGL raster basemap name or URL."""
     if style is None:
         return None
@@ -107,7 +110,7 @@ def _resolve_style_basemap(style: Union[str, Dict[str, Any], None]) -> Optional[
         return None
 
 
-class DeckGLMap(MapWidget):
+class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
     """Interactive GPU-accelerated map widget powered directly by deck.gl.
 
     Uses standalone ``@deck.gl/core`` (``Deck``, ``MapView``, ``GlobeView``,
@@ -151,7 +154,7 @@ class DeckGLMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
@@ -161,12 +164,12 @@ class DeckGLMap(MapWidget):
         max_zoom: float = 20.0,
         min_pitch: float = 0.0,
         max_pitch: float = 85.0,
-        basemap: Optional[str] = None,
-        style: Optional[Union[str, Dict[str, Any]]] = None,
+        basemap: str | None = None,
+        style: str | dict[str, Any] | None = None,
         view_type: str = "map",
         background_color: str = "#0d1117",
-        tooltip: Union[bool, str, Dict[str, Any]] = True,
-        controls: Optional[Union[Dict[str, Any], bool]] = None,
+        tooltip: bool | str | dict[str, Any] = True,
+        controls: dict[str, Any] | bool | None = None,
         **kwargs,
     ):
         """Initialize a standalone DeckGL map.
@@ -253,9 +256,9 @@ class DeckGLMap(MapWidget):
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
-        attribution: Optional[str] = None,
+        attribution: str | None = None,
         opacity: float = 1.0,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add a raster basemap rendered natively via DeckGL TileLayer.
@@ -306,7 +309,7 @@ class DeckGLMap(MapWidget):
         prefixed_id = f"basemap-{name}"
         prefixed = self._layers.get(prefixed_id)
         if isinstance(exact, dict) and exact.get("type") == "basemap":
-            target_id: Optional[str] = name
+            target_id: str | None = name
         elif isinstance(prefixed, dict) and prefixed.get("type") == "basemap":
             target_id = prefixed_id
         else:
@@ -324,11 +327,11 @@ class DeckGLMap(MapWidget):
     def add_scatterplot_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_radius: Union[float, str, Callable] = 5,
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_radius: float | str | Callable = 5,
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
         radius_scale: float = 1,
         radius_min_pixels: float = 1,
         radius_max_pixels: float = 100,
@@ -392,12 +395,12 @@ class DeckGLMap(MapWidget):
     def add_arc_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Callable] = "source",
-        get_target_position: Union[str, Callable] = "target",
-        get_source_color: Union[List[int], str, Callable] = None,
-        get_target_color: Union[List[int], str, Callable] = None,
-        get_width: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_source_position: str | Callable = "source",
+        get_target_position: str | Callable = "target",
+        get_source_color: list[int] | str | Callable | None = None,
+        get_target_color: list[int] | str | Callable | None = None,
+        get_width: float | str | Callable = 1,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -445,14 +448,14 @@ class DeckGLMap(MapWidget):
     def add_point_cloud_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "position",
-        get_color: Union[List[int], str, Callable] = None,
-        get_normal: Union[str, Callable] = None,
+        name: str | None = None,
+        get_position: str | Callable = "position",
+        get_color: list[int] | str | Callable | None = None,
+        get_normal: str | Callable | None = None,
         point_size: float = 2,
         size_units: str = "pixels",
-        coordinate_system: Optional[str] = None,
-        coordinate_origin: Optional[List[float]] = None,
+        coordinate_system: str | None = None,
+        coordinate_origin: list[float] | None = None,
         pickable: bool = True,
         opacity: float = 1.0,
         **kwargs,
@@ -490,7 +493,7 @@ class DeckGLMap(MapWidget):
         layer_id = name or self._next_id("pointcloud")
         processed_data = self._process_deck_data(data)
 
-        layer_kwargs: Dict[str, Any] = {
+        layer_kwargs: dict[str, Any] = {
             "id": layer_id,
             "data": processed_data,
             "getPosition": get_position,
@@ -523,10 +526,10 @@ class DeckGLMap(MapWidget):
     def add_path_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Callable] = "path",
-        get_color: Union[List[int], str, Callable] = None,
-        get_width: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_path: str | Callable = "path",
+        get_color: list[int] | str | Callable | None = None,
+        get_width: float | str | Callable = 1,
         width_scale: float = 1,
         width_min_pixels: float = 1,
         pickable: bool = True,
@@ -576,12 +579,12 @@ class DeckGLMap(MapWidget):
     def add_polygon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Callable] = "polygon",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_polygon: str | Callable = "polygon",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
+        get_elevation: float | str | Callable = 0,
         extruded: bool = False,
         wireframe: bool = False,
         filled: bool = True,
@@ -644,12 +647,12 @@ class DeckGLMap(MapWidget):
     def add_hexagon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
         radius: float = 1000,
         elevation_scale: float = 4,
         extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -706,13 +709,13 @@ class DeckGLMap(MapWidget):
     def add_heatmap_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_weight: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_weight: float | str | Callable = 1,
         radius_pixels: float = 30,
         intensity: float = 1,
         threshold: float = 0.05,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         opacity: float = 1,
         **kwargs,
     ) -> None:
@@ -768,12 +771,12 @@ class DeckGLMap(MapWidget):
     def add_grid_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
         cell_size: float = 200,
         elevation_scale: float = 4,
         extruded: bool = True,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -830,13 +833,13 @@ class DeckGLMap(MapWidget):
     def add_icon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_icon: Union[str, Callable] = "icon",
-        get_size: Union[float, str, Callable] = 20,
-        get_color: Union[List[int], str, Callable] = None,
-        icon_atlas: Optional[str] = None,
-        icon_mapping: Optional[Dict] = None,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_icon: str | Callable = "icon",
+        get_size: float | str | Callable = 20,
+        get_color: list[int] | str | Callable | None = None,
+        icon_atlas: str | None = None,
+        icon_mapping: dict | None = None,
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
@@ -886,12 +889,12 @@ class DeckGLMap(MapWidget):
     def add_text_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_text: Union[str, Callable] = "text",
-        get_size: Union[float, str, Callable] = 12,
-        get_color: Union[List[int], str, Callable] = None,
-        get_angle: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_text: str | Callable = "text",
+        get_size: float | str | Callable = 12,
+        get_color: list[int] | str | Callable | None = None,
+        get_angle: float | str | Callable = 0,
         text_anchor: str = "middle",
         alignment_baseline: str = "center",
         pickable: bool = True,
@@ -946,12 +949,12 @@ class DeckGLMap(MapWidget):
     def add_geojson_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
-        get_point_radius: Union[float, str, Callable] = 5,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
+        get_point_radius: float | str | Callable = 5,
+        get_elevation: float | str | Callable = 0,
         extruded: bool = False,
         wireframe: bool = False,
         filled: bool = True,
@@ -1024,7 +1027,7 @@ class DeckGLMap(MapWidget):
     def add_vector(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -1064,7 +1067,7 @@ class DeckGLMap(MapWidget):
     def add_geojson(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -1078,11 +1081,11 @@ class DeckGLMap(MapWidget):
     def add_contour_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_weight: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_weight: float | str | Callable = 1,
         cell_size: float = 200,
-        contours: Optional[List[Dict]] = None,
+        contours: list[dict] | None = None,
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
@@ -1134,11 +1137,11 @@ class DeckGLMap(MapWidget):
     def add_screen_grid_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_weight: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_weight: float | str | Callable = 1,
         cell_size_pixels: float = 50,
-        color_range: Optional[List[List[int]]] = None,
+        color_range: list[list[int]] | None = None,
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
@@ -1194,7 +1197,7 @@ class DeckGLMap(MapWidget):
         self,
         layer_type: str,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add any supported deck.gl layer type using a single generic method.
@@ -1241,10 +1244,10 @@ class DeckGLMap(MapWidget):
     def add_trips_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_path: Union[str, Callable] = "waypoints",
-        get_timestamps: Union[str, Callable] = "timestamps",
-        get_color: Union[List[int], str, Callable] = None,
+        name: str | None = None,
+        get_path: str | Callable = "waypoints",
+        get_timestamps: str | Callable = "timestamps",
+        get_color: list[int] | str | Callable | None = None,
         width_min_pixels: float = 2,
         trail_length: float = 180,
         current_time: float = 0,
@@ -1314,7 +1317,7 @@ class DeckGLMap(MapWidget):
         """Pause an animated TripsLayer."""
         self.call_js_method("pauseTrips", layer_id)
 
-    def play_trips(self, layer_id: str, speed: Optional[float] = None) -> None:
+    def play_trips(self, layer_id: str, speed: float | None = None) -> None:
         """Resume or start animation of a TripsLayer.
 
         Args:
@@ -1323,7 +1326,7 @@ class DeckGLMap(MapWidget):
                 When omitted, resumes with the previously configured speed (or 30
                 when starting a static TripsLayer for the first time).
         """
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         if speed is not None:
             kwargs["speed"] = speed
         self.call_js_method("playTrips", layer_id, **kwargs)
@@ -1335,11 +1338,11 @@ class DeckGLMap(MapWidget):
     def add_line_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Callable] = "sourcePosition",
-        get_target_position: Union[str, Callable] = "targetPosition",
-        get_color: Union[List[int], str, Callable] = None,
-        get_width: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_source_position: str | Callable = "sourcePosition",
+        get_target_position: str | Callable = "targetPosition",
+        get_color: list[int] | str | Callable | None = None,
+        get_width: float | str | Callable = 1,
         width_min_pixels: float = 1,
         pickable: bool = True,
         opacity: float = 0.8,
@@ -1398,14 +1401,14 @@ class DeckGLMap(MapWidget):
     def add_cog_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         debug: bool = False,
         debug_opacity: float = 0.25,
         max_error: float = 0.125,
         fit_bounds: bool = True,
-        before_id: Optional[str] = None,
+        before_id: str | None = None,
         **kwargs,
     ) -> None:
         """Add a Cloud Optimized GeoTIFF (COG) layer via deck.gl-geotiff.
@@ -1470,13 +1473,13 @@ class DeckGLMap(MapWidget):
 
     def add_stac_layer(
         self,
-        url: Optional[str] = None,
-        item: Optional[Any] = None,
-        assets: Optional[List[str]] = None,
-        colormap: Optional[str] = None,
-        rescale: Optional[List[float]] = None,
+        url: str | None = None,
+        item: Any | None = None,
+        assets: list[str] | None = None,
+        colormap: str | None = None,
+        rescale: list[float] | None = None,
         opacity: float = 1.0,
-        layer_id: Optional[str] = None,
+        layer_id: str | None = None,
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "",
         fit_bounds: bool = True,
@@ -1525,7 +1528,7 @@ class DeckGLMap(MapWidget):
         else:
             stac_url = url
 
-        tile_params: Dict[str, Any] = {"url": stac_url}
+        tile_params: dict[str, Any] = {"url": stac_url}
         if assets:
             tile_params["assets"] = list(assets)
         if colormap:
@@ -1564,14 +1567,14 @@ class DeckGLMap(MapWidget):
     def add_bitmap_layer(
         self,
         image: str,
-        bounds: List[float],
-        name: Optional[str] = None,
+        bounds: list[float],
+        name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
         pickable: bool = False,
         desaturate: float = 0,
-        transparent_color: Optional[List[int]] = None,
-        tint_color: Optional[List[int]] = None,
+        transparent_color: list[int] | None = None,
+        tint_color: list[int] | None = None,
         **kwargs,
     ) -> None:
         """Add a bitmap layer for raster image overlay.
@@ -1612,11 +1615,11 @@ class DeckGLMap(MapWidget):
     def add_column_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_elevation: Union[float, str, Callable] = 1000,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_elevation: float | str | Callable = 1000,
         radius: float = 1000,
         disk_resolution: int = 20,
         elevation_scale: float = 1,
@@ -1682,10 +1685,10 @@ class DeckGLMap(MapWidget):
     def add_grid_cell_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_color: Union[List[int], str, Callable] = None,
-        get_elevation: Union[float, str, Callable] = 1000,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_color: list[int] | str | Callable | None = None,
+        get_elevation: float | str | Callable = 1000,
         cell_size: float = 200,
         coverage: float = 1,
         elevation_scale: float = 1,
@@ -1737,11 +1740,11 @@ class DeckGLMap(MapWidget):
     def add_solid_polygon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_polygon: Union[str, Callable] = "polygon",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_polygon: str | Callable = "polygon",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_elevation: float | str | Callable = 0,
         filled: bool = True,
         extruded: bool = False,
         wireframe: bool = False,
@@ -1794,8 +1797,8 @@ class DeckGLMap(MapWidget):
 
     def add_tile_layer(
         self,
-        data: Union[str, List[str]],
-        name: Optional[str] = None,
+        data: str | list[str],
+        name: str | None = None,
         min_zoom: int = 0,
         max_zoom: int = 19,
         tile_size: int = 256,
@@ -1839,15 +1842,15 @@ class DeckGLMap(MapWidget):
 
     def add_mvt_layer(
         self,
-        data: Union[str, List[str]],
-        name: Optional[str] = None,
+        data: str | list[str],
+        name: str | None = None,
         min_zoom: int = 0,
         max_zoom: int = 14,
         binary: bool = True,
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
-        get_point_radius: Union[float, str, Callable] = 5,
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
+        get_point_radius: float | str | Callable = 5,
         line_width_min_pixels: float = 1,
         point_radius_min_pixels: float = 2,
         pickable: bool = True,
@@ -1903,12 +1906,12 @@ class DeckGLMap(MapWidget):
     def add_tile3d_layer(
         self,
         data: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         point_size: float = 1,
         pickable: bool = True,
         visible: bool = True,
         opacity: float = 1.0,
-        load_options: Optional[Dict] = None,
+        load_options: dict | None = None,
         **kwargs,
     ) -> None:
         """Add a 3D Tiles layer for 3D building/terrain visualization.
@@ -1944,12 +1947,12 @@ class DeckGLMap(MapWidget):
 
     def add_terrain_layer(
         self,
-        elevation_data: Union[str, List[str]],
-        name: Optional[str] = None,
-        texture: Optional[str] = None,
+        elevation_data: str | list[str],
+        name: str | None = None,
+        texture: str | None = None,
         mesh_max_error: float = 4.0,
-        bounds: Optional[List[float]] = None,
-        elevation_decoder: Optional[Dict] = None,
+        bounds: list[float] | None = None,
+        elevation_decoder: dict | None = None,
         pickable: bool = False,
         visible: bool = True,
         opacity: float = 1.0,
@@ -2003,12 +2006,12 @@ class DeckGLMap(MapWidget):
     def add_great_circle_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_source_position: Union[str, Callable] = "source",
-        get_target_position: Union[str, Callable] = "target",
-        get_source_color: Union[List[int], str, Callable] = None,
-        get_target_color: Union[List[int], str, Callable] = None,
-        get_width: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_source_position: str | Callable = "source",
+        get_target_position: str | Callable = "target",
+        get_source_color: list[int] | str | Callable | None = None,
+        get_target_color: list[int] | str | Callable | None = None,
+        get_width: float | str | Callable = 1,
         width_min_pixels: float = 1,
         width_max_pixels: float = 100,
         pickable: bool = True,
@@ -2058,11 +2061,11 @@ class DeckGLMap(MapWidget):
     def add_h3_hexagon_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_hexagon: Union[str, Callable] = "hexagon",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_hexagon: str | Callable = "hexagon",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_elevation: float | str | Callable = 0,
         filled: bool = True,
         stroked: bool = True,
         extruded: bool = False,
@@ -2125,11 +2128,11 @@ class DeckGLMap(MapWidget):
     def add_h3_cluster_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_hexagons: Union[str, Callable] = "hexagons",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
+        name: str | None = None,
+        get_hexagons: str | Callable = "hexagons",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
         filled: bool = True,
         stroked: bool = True,
         extruded: bool = False,
@@ -2183,12 +2186,12 @@ class DeckGLMap(MapWidget):
     def add_s2_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_s2_token: Union[str, Callable] = "s2Token",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_s2_token: str | Callable = "s2Token",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
+        get_elevation: float | str | Callable = 0,
         filled: bool = True,
         stroked: bool = True,
         extruded: bool = False,
@@ -2247,12 +2250,12 @@ class DeckGLMap(MapWidget):
     def add_quadkey_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_quadkey: Union[str, Callable] = "quadkey",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_quadkey: str | Callable = "quadkey",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
+        get_elevation: float | str | Callable = 0,
         filled: bool = True,
         stroked: bool = True,
         extruded: bool = False,
@@ -2311,12 +2314,12 @@ class DeckGLMap(MapWidget):
     def add_geohash_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
-        get_geohash: Union[str, Callable] = "geohash",
-        get_fill_color: Union[List[int], str, Callable] = None,
-        get_line_color: Union[List[int], str, Callable] = None,
-        get_line_width: Union[float, str, Callable] = 1,
-        get_elevation: Union[float, str, Callable] = 0,
+        name: str | None = None,
+        get_geohash: str | Callable = "geohash",
+        get_fill_color: list[int] | str | Callable | None = None,
+        get_line_color: list[int] | str | Callable | None = None,
+        get_line_width: float | str | Callable = 1,
+        get_elevation: float | str | Callable = 0,
         filled: bool = True,
         stroked: bool = True,
         extruded: bool = False,
@@ -2375,10 +2378,10 @@ class DeckGLMap(MapWidget):
     def add_wms_layer(
         self,
         data: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         service_type: str = "wms",
-        layers: Optional[List[str]] = None,
-        srs: Optional[str] = None,
+        layers: list[str] | None = None,
+        srs: str | None = None,
         pickable: bool = False,
         visible: bool = True,
         opacity: float = 1.0,
@@ -2421,13 +2424,13 @@ class DeckGLMap(MapWidget):
         self,
         data: Any,
         mesh: str,
-        name: Optional[str] = None,
-        texture: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_color: Union[List[int], str, Callable] = None,
-        get_orientation: Union[str, Callable] = None,
-        get_scale: Union[str, Callable] = None,
-        get_translation: Union[str, Callable] = None,
+        name: str | None = None,
+        texture: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_color: list[int] | str | Callable | None = None,
+        get_orientation: str | Callable | None = None,
+        get_scale: str | Callable | None = None,
+        get_translation: str | Callable | None = None,
         size_scale: float = 1,
         wireframe: bool = False,
         pickable: bool = True,
@@ -2455,7 +2458,7 @@ class DeckGLMap(MapWidget):
         layer_id = name or self._next_id("simplemesh")
         processed_data = self._process_deck_data(data)
 
-        layer_kwargs: Dict[str, Any] = {
+        layer_kwargs: dict[str, Any] = {
             "id": layer_id,
             "data": processed_data,
             "mesh": mesh,
@@ -2488,12 +2491,12 @@ class DeckGLMap(MapWidget):
         self,
         data: Any,
         scenegraph: str,
-        name: Optional[str] = None,
-        get_position: Union[str, Callable] = "coordinates",
-        get_color: Union[List[int], str, Callable] = None,
-        get_orientation: Union[str, Callable] = None,
-        get_scale: Union[str, Callable] = None,
-        get_translation: Union[str, Callable] = None,
+        name: str | None = None,
+        get_position: str | Callable = "coordinates",
+        get_color: list[int] | str | Callable | None = None,
+        get_orientation: str | Callable | None = None,
+        get_scale: str | Callable | None = None,
+        get_translation: str | Callable | None = None,
         size_scale: float = 1,
         size_min_pixels: float = 0,
         size_max_pixels: float = 10000,
@@ -2522,7 +2525,7 @@ class DeckGLMap(MapWidget):
         layer_id = name or self._next_id("scenegraph")
         processed_data = self._process_deck_data(data)
 
-        layer_kwargs: Dict[str, Any] = {
+        layer_kwargs: dict[str, Any] = {
             "id": layer_id,
             "data": processed_data,
             "scenegraph": scenegraph,
@@ -2625,11 +2628,11 @@ class DeckGLMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        popup: Optional[str] = None,
-        tooltip: Optional[str] = None,
-        color: Union[str, List[int]] = "#3388ff",
+        popup: str | None = None,
+        tooltip: str | None = None,
+        color: str | list[int] = "#3388ff",
         radius: float = 8,
-        name: Optional[str] = None,
+        name: str | None = None,
     ) -> str:
         """Add an interactive marker rendered in DeckGL.
 
@@ -2682,11 +2685,11 @@ class DeckGLMap(MapWidget):
 
     def set_view_state(
         self,
-        longitude: Optional[float] = None,
-        latitude: Optional[float] = None,
-        zoom: Optional[float] = None,
-        pitch: Optional[float] = None,
-        bearing: Optional[float] = None,
+        longitude: float | None = None,
+        latitude: float | None = None,
+        zoom: float | None = None,
+        pitch: float | None = None,
+        bearing: float | None = None,
         transition_duration: int = 0,
         **kwargs,
     ) -> None:
@@ -2701,7 +2704,7 @@ class DeckGLMap(MapWidget):
             transition_duration: Optional animation duration in milliseconds.
             **kwargs: Additional viewState fields (e.g. ``target`` for OrbitView).
         """
-        payload: Dict[str, Any] = dict(kwargs)
+        payload: dict[str, Any] = dict(kwargs)
         if longitude is not None:
             payload["longitude"] = float(longitude)
         if latitude is not None:
@@ -2720,11 +2723,11 @@ class DeckGLMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        zoom: Optional[float] = None,
+        zoom: float | None = None,
         duration: int = 2000,
         *,
-        pitch: Optional[float] = None,
-        bearing: Optional[float] = None,
+        pitch: float | None = None,
+        bearing: float | None = None,
     ) -> None:
         """Smoothly fly to a location using DeckGL FlyToInterpolator.
 
@@ -2736,7 +2739,7 @@ class DeckGLMap(MapWidget):
             pitch: Optional pitch angle in degrees (keyword-only).
             bearing: Optional bearing in degrees (keyword-only).
         """
-        kwargs: Dict[str, Any] = {"duration": duration}
+        kwargs: dict[str, Any] = {"duration": duration}
         if zoom is not None:
             kwargs["zoom"] = zoom
         if pitch is not None:
@@ -2747,14 +2750,14 @@ class DeckGLMap(MapWidget):
 
     def ease_to(
         self,
-        center: Optional[Tuple[float, float]] = None,
-        zoom: Optional[float] = None,
-        pitch: Optional[float] = None,
-        bearing: Optional[float] = None,
+        center: tuple[float, float] | None = None,
+        zoom: float | None = None,
+        pitch: float | None = None,
+        bearing: float | None = None,
         duration: int = 1000,
     ) -> None:
         """Smoothly interpolate view state using DeckGL LinearInterpolator."""
-        kwargs: Dict[str, Any] = {"duration": duration}
+        kwargs: dict[str, Any] = {"duration": duration}
         if center is not None:
             kwargs["center"] = list(center)
         if zoom is not None:
@@ -2780,8 +2783,8 @@ class DeckGLMap(MapWidget):
 
     def set_lighting(
         self,
-        ambient: Optional[Dict[str, Any]] = None,
-        directional: Optional[List[Dict[str, Any]]] = None,
+        ambient: dict[str, Any] | None = None,
+        directional: list[dict[str, Any]] | None = None,
         enabled: bool = True,
     ) -> None:
         """Configure DeckGL LightingEffect for 3D layers.
@@ -2792,7 +2795,7 @@ class DeckGLMap(MapWidget):
                 ``[{"color": [r,g,b], "intensity": float, "direction": [x,y,z]}]``.
             enabled: Set ``False`` to disable lighting effects.
         """
-        kwargs: Dict[str, Any] = {"enabled": enabled}
+        kwargs: dict[str, Any] = {"enabled": enabled}
         if ambient is not None:
             kwargs["ambient"] = ambient
         if directional is not None:
@@ -2805,7 +2808,7 @@ class DeckGLMap(MapWidget):
 
     def set_tooltip(
         self,
-        tooltip: Union[bool, str, Dict[str, Any]] = True,
+        tooltip: bool | str | dict[str, Any] = True,
     ) -> None:
         """Configure hover tooltips for pickable DeckGL layers.
 
@@ -2823,7 +2826,7 @@ class DeckGLMap(MapWidget):
     def add_control(
         self,
         control_type: str,
-        position: Optional[str] = None,
+        position: str | None = None,
         **kwargs,
     ) -> None:
         """Add a UI control to the DeckGL map.
@@ -2851,7 +2854,7 @@ class DeckGLMap(MapWidget):
 
     def add_layer_control(
         self,
-        layers: Optional[List[str]] = None,
+        layers: list[str] | None = None,
         position: str = "top-right",
         collapsed: bool = True,
     ) -> None:
@@ -2885,11 +2888,11 @@ class DeckGLMap(MapWidget):
     def add_legend(
         self,
         title: str = "",
-        labels: Optional[List[str]] = None,
-        colors: Optional[List[str]] = None,
-        legend_dict: Optional[Dict[str, str]] = None,
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        legend_dict: dict[str, str] | None = None,
         position: str = "bottom-right",
-        legend_id: Optional[str] = None,
+        legend_id: str | None = None,
     ) -> str:
         """Add a categorical legend overlay.
 
@@ -2905,7 +2908,7 @@ class DeckGLMap(MapWidget):
             The legend control ID.
         """
         cid = legend_id or self._next_id("legend")
-        items: List[Dict[str, str]] = []
+        items: list[dict[str, str]] = []
         if legend_dict:
             items = [{"label": str(k), "color": str(v)} for k, v in legend_dict.items()]
         elif labels and colors:
@@ -2938,13 +2941,13 @@ class DeckGLMap(MapWidget):
 
     def add_colorbar(
         self,
-        colors: Optional[List[str]] = None,
+        colors: list[str] | None = None,
         colormap: str = "viridis",
         vmin: float = 0.0,
         vmax: float = 1.0,
         label: str = "",
         position: str = "bottom-right",
-        colorbar_id: Optional[str] = None,
+        colorbar_id: str | None = None,
     ) -> str:
         """Add a continuous gradient colorbar overlay.
 
@@ -3047,6 +3050,6 @@ class DeckGLMap(MapWidget):
             "layers": self._layers,
             "controls": _redact_controls_for_export(self._controls),
             "deckLayers": self._deck_layers,
-            "js_calls": _redact_calls_for_export(self._js_calls),
+            "js_calls": _redact_calls_for_export(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

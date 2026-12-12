@@ -1,7 +1,6 @@
 """Tests for CesiumMap widget."""
 
 import os
-import pytest
 from unittest.mock import patch
 
 from anymap_ts.cesium import CesiumMap, get_cesium_token

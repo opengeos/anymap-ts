@@ -199,7 +199,7 @@ Configuration in `vitest.config.ts`:
 
 ### Python
 - **Line length**: 88 characters (ruff default)
-- **Target version**: Python 3.9+
+- **Target version**: Python 3.10+
 - **Import style**: Use `from __future__ import annotations`
 - **Type hints**: Encouraged, use `typing` imports
 - **Formatting**: Black (via pre-commit)

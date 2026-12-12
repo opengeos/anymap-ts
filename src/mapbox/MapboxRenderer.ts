@@ -15,6 +15,8 @@ import type { COGSource } from '../core/cogLayer';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
+import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
@@ -350,6 +352,11 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
 
     // Vector data
     this.registerMethod('addGeoJSON', this.handleAddGeoJSON.bind(this));
+    this.registerMethod('addGeoArrowLayer', this.handleAddGeoArrowLayer.bind(this));
+    this.registerMethod('removeGeoArrowLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('addGeoParquetLayer', this.handleAddGeoParquetLayer.bind(this));
+    this.registerMethod('removeGeoParquetLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('querySql', this.handleQuerySql.bind(this));
 
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
@@ -519,13 +526,13 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Map navigation handlers
   // -------------------------------------------------------------------------
 
-  private handleSetCenter(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetCenter(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
     this.map.setCenter([lng, lat]);
   }
 
-  private handleSetZoom(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetZoom(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [zoom] = args as [number];
     this.map.setZoom(zoom);
@@ -580,7 +587,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.stateManager.addSource(sourceId, kwargs as any);
   }
 
-  private handleRemoveSource(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveSource(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [sourceId] = args as [string];
 
@@ -654,7 +661,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId] = args as [string];
 
@@ -688,7 +695,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.removeSourceIfUnused(sourceId);
   }
 
-  private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, visible] = args as [string, boolean];
 
@@ -711,7 +718,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.stateManager.setLayerVisibility(layerId, visible);
   }
 
-  private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, opacity] = args as [string, number];
 
@@ -762,7 +769,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     return opacityMap[layerType] || null;
   }
 
-  private handleSetPaintProperty(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetPaintProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
 
@@ -773,7 +780,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.map.setPaintProperty(layerId, property as any, value);
   }
 
-  private handleSetLayoutProperty(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetLayoutProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
 
@@ -1072,7 +1079,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleRemoveControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveControl(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [controlType] = args as [string];
 
@@ -1182,7 +1189,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.model.save_changes();
   }
 
-  private handleGetDrawData(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleGetDrawData(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.mapboxDraw) {
       return;
     }
@@ -1191,7 +1198,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.model.save_changes();
   }
 
-  private handleLoadDrawData(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleLoadDrawData(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.mapboxDraw) {
       console.warn('Draw control not initialized');
       return;
@@ -1200,7 +1207,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.mapboxDraw.set(geojson);
   }
 
-  private handleClearDrawData(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleClearDrawData(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.mapboxDraw) return;
     this.mapboxDraw.deleteAll();
     this.model.set('_draw_data', { type: 'FeatureCollection', features: [] });
@@ -1232,7 +1239,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.currentTerrainConfig = { sourceId, exaggeration };
   }
 
-  private handleRemoveTerrain(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveTerrain(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.map.setTerrain(null);
     this.currentTerrainConfig = null;
@@ -1343,7 +1350,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.markerGroupsMap.set(id, groupMarkers);
   }
 
-  private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveMarker(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     const group = this.markerGroupsMap.get(id);
     if (group) {
@@ -1448,7 +1455,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.legendsMap.set(legendId, legendDiv);
   }
 
-  private handleRemoveLegend(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveLegend(args: unknown[], _kwargs: Record<string, unknown>): void {
     const legendId = args[0] as string | undefined;
     if (legendId) {
       const legendDiv = this.legendsMap.get(legendId);
@@ -1489,7 +1496,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleMoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleMoveLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, beforeId] = args as [string, string | undefined];
     if (layerId && this.map.getLayer(layerId)) this.map.moveLayer(layerId, beforeId);
@@ -1612,7 +1619,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleRemoveCOGLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveCOGLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     this.deckLayers.delete(id);
     this.updateDeckOverlay();
@@ -1651,7 +1658,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.zarrLayers.set(id, layer);
   }
 
-  private handleRemoveZarrLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveZarrLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     if (this.map?.getLayer(id)) this.map.removeLayer(id);
     this.zarrLayers.delete(id);
@@ -1709,7 +1716,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleRemoveArcLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveArcLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     this.deckLayers.delete(id);
     this.updateDeckOverlay();
@@ -1760,7 +1767,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.updateDeckOverlay();
   }
 
-  private handleRemovePointCloudLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemovePointCloudLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     this.deckLayers.delete(id);
     this.updateDeckOverlay();
@@ -2356,7 +2363,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     if (!this.map) return;
     const layerId = kwargs.layerId as string;
     const template = (kwargs.template as string) || '';
-    const properties = kwargs.properties as string[] | undefined;
+    const _properties = kwargs.properties as string[] | undefined;
     if (!layerId) return;
 
     if (this.tooltipLayerHandlers.has(layerId)) {
@@ -2372,7 +2379,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
         return;
       }
       const props = e.features[0].properties || {};
-      let html = template
+      const html = template
         ? template.replace(/\{(\w+)\}/g, (_, k) => (props[k] !== undefined ? escapeHtml(props[k]) : ''))
         : Object.entries(props).map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`).join('<br>');
       popup.setLngLat(e.lngLat).setHTML(`<div style="font-size:12px">${html}</div>`).addTo(this.map!);
@@ -2412,7 +2419,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.coordinatesControl = div;
   }
 
-  private handleRemoveCoordinatesControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveCoordinatesControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.coordinatesControl) {
       this.coordinatesControl.remove();
       this.coordinatesControl = null;
@@ -2429,7 +2436,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     const property = kwargs.property as string;
     const min = (kwargs.min as number) ?? 0;
     const max = (kwargs.max as number) ?? 100;
-    const step = (kwargs.step as number) ?? 1;
+    const _step = (kwargs.step as number) ?? 1;
     const position = (kwargs.position as string) || 'bottom-left';
 
     this.handleRemoveTimeSlider([], {});
@@ -2458,7 +2465,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.timeSliderContainer = container;
   }
 
-  private handleRemoveTimeSlider(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveTimeSlider(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.timeSliderContainer) {
       this.timeSliderContainer.remove();
       this.timeSliderContainer = null;
@@ -2543,7 +2550,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.styleSwitcherContainer = container;
   }
 
-  private handleRemoveStyleSwitcher(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveStyleSwitcher(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.styleSwitcherContainer) {
       this.styleSwitcherContainer.remove();
       this.styleSwitcherContainer = null;
@@ -3113,7 +3120,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     });
   }
 
-  private handleRemovePMTilesLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemovePMTilesLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [layerId] = args as [string];
     this.cancelAsyncLayerOp(layerId);
     if (!this.map) return;
@@ -3460,7 +3467,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleRemoveClusterLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveClusterLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [layerId] = args as [string];
     const sourceId = `${layerId}-source`;
     for (const id of [`${layerId}-clusters`, `${layerId}-cluster-count`, `${layerId}-unclustered`]) {
@@ -3707,7 +3714,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     });
   }
 
-  private handleStopAnimation(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleStopAnimation(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     const anim = this.animations.get(id);
     if (!anim) return;
@@ -3718,7 +3725,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.animations.delete(id);
   }
 
-  private handlePauseAnimation(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handlePauseAnimation(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     const anim = this.animations.get(id);
     if (anim) {
@@ -3727,7 +3734,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleResumeAnimation(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleResumeAnimation(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id] = args as [string];
     const anim = this.animations.get(id);
     if (anim?.isPaused) {
@@ -3737,7 +3744,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
   }
 
-  private handleSetAnimationSpeed(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleSetAnimationSpeed(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [id, speed] = args as [string, number];
     const anim = this.animations.get(id);
     if (anim) anim.speed = speed;
@@ -3801,7 +3808,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.currentFogSpec = fog;
   }
 
-  private handleRemoveFog(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveFog(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     this.map.setFog(null);
     this.currentFogSpec = null;
@@ -3976,7 +3983,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     };
   }
 
-  private handleRemoveSplitMap(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveSplitMap(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.splitActive) return;
     if (this.splitSlider) {
       (this.splitSlider as any)?._cleanup?.();
@@ -4052,7 +4059,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.controlsMap.set('search-control', this.searchControl as unknown as mapboxgl.IControl);
   }
 
-  private handleRemoveSearchControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveSearchControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.searchControl && this.map) {
       this.map.removeControl(this.searchControl as unknown as mapboxgl.IControl);
       this.controlsMap.delete('search-control');
@@ -4074,7 +4081,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.controlsMap.set('measure-control', this.measureControl as unknown as mapboxgl.IControl);
   }
 
-  private handleRemoveMeasureControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemoveMeasureControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.measureControl && this.map) {
       this.map.removeControl(this.measureControl as unknown as mapboxgl.IControl);
       this.controlsMap.delete('measure-control');
@@ -4096,7 +4103,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     this.controlsMap.set('print-control', this.printControl as unknown as mapboxgl.IControl);
   }
 
-  private handleRemovePrintControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleRemovePrintControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
     if (this.printControl && this.map) {
       this.map.removeControl(this.printControl as unknown as mapboxgl.IControl);
       this.controlsMap.delete('print-control');
@@ -4320,6 +4327,86 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   // Cleanup
   // -------------------------------------------------------------------------
 
+  private handleAddGeoArrowLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+    buffers?: DataView[],
+  ): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `geoarrow-${Date.now()}`;
+    const payload = unpackGeoArrowPoints(kwargs, buffers);
+    const geojson = binaryPointsToGeoJSON(payload);
+    const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
+    const hexColor =
+      `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
+    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
+      'circle-color': hexColor,
+      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
+      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
+      'circle-stroke-width': 1,
+      'circle-stroke-color': '#ffffff',
+    };
+    this.handleAddGeoJSON([], {
+      name: id,
+      data: geojson,
+      layerType: 'circle',
+      paint,
+      fitBounds: Boolean(kwargs.fitBounds),
+      bounds: payload.bounds || undefined,
+    });
+  }
+
+  private handleAddGeoParquetLayer(
+    _args: unknown[],
+    kwargs: Record<string, unknown>,
+  ): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `geoparquet-${Date.now()}`;
+    const url = kwargs.url as string | undefined;
+    if (!url) return;
+
+    this.runDetached(
+      'addGeoParquetLayer',
+      queryRemoteGeoParquet({
+        url,
+        sql: kwargs.sql as string | undefined,
+        where: kwargs.where as string | undefined,
+        limit: typeof kwargs.limit === 'number' ? kwargs.limit : undefined,
+        geometryColumn: kwargs.geometryColumn as string | undefined,
+      }).then((geojson) => {
+        if (!this.map) return;
+        this.handleAddGeoJSON([], {
+          name: id,
+          data: geojson,
+          layerType: kwargs.layerType as string | undefined,
+          paint: kwargs.paint as Record<string, unknown> | undefined,
+          fitBounds: Boolean(kwargs.fitBounds),
+        });
+      }),
+    );
+  }
+
+  private handleQuerySql(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `sql-${Date.now()}`;
+    const sql = kwargs.sql as string | undefined;
+    if (!sql) return;
+
+    this.runDetached(
+      'querySql',
+      executeDuckDBSpatialSql(sql).then((geojson) => {
+        if (!this.map) return;
+        this.handleAddGeoJSON([], {
+          name: id,
+          data: geojson,
+          layerType: kwargs.layerType as string | undefined,
+          paint: kwargs.paint as Record<string, unknown> | undefined,
+          fitBounds: Boolean(kwargs.fitBounds),
+        });
+      }),
+    );
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.pendingAsyncOps.clear();
@@ -4399,7 +4486,7 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
     }
     this.deckLayers.clear();
 
-    this.animations.forEach((anim, id) => {
+    this.animations.forEach((anim, _id) => {
       cancelAnimationFrame(anim.animationId);
       anim.marker.remove();
       if (anim.trailLayerId && this.map?.getLayer(anim.trailLayerId)) this.map.removeLayer(anim.trailLayerId);

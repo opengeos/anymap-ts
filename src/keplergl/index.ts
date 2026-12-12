@@ -18,6 +18,48 @@ body.hide-table .show-data-table{display:none}</style>
 <script src="https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.js" crossorigin="anonymous" integrity="sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B"></script>
 </body></html>`;
 
+function isAllowedAssetBaseUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function buildRuntime(assetBaseUrl?: string, allowCustomBase?: boolean): string {
+  const base = (assetBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!base || !allowCustomBase || !isAllowedAssetBaseUrl(base)) {
+    return runtime;
+  }
+  const safeBase = base
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  return `<!doctype html><html><head>
+<style>body{margin:0;overflow:hidden;font:14px sans-serif}
+body.hide-table .show-data-table{display:none}</style>
+<link rel="stylesheet" href="${safeBase}/keplergl.min.css" crossorigin="anonymous" integrity="sha384-u8qEnz9ltEEh5MmHMTKZ2g+/pjPg1fI4Jgnmpu/UocZD3zCuGfldxCPCNdA6N9LS">
+</head><body><div id="app" role="status">Loading Kepler.gl…</div>
+<script src="${safeBase}/react.production.min.js" crossorigin="anonymous" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script>
+<script src="${safeBase}/react-dom.production.min.js" crossorigin="anonymous" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script>
+<script src="${safeBase}/redux.min.js" crossorigin="anonymous" integrity="sha384-rG4GKxh/ojcHqPD0zvAWGoTbdtGOR9jTH1oeTQ5pnRNDgts3oclAi9EI63TxXfMb"></script>
+<script src="${safeBase}/react-redux.min.js" crossorigin="anonymous" integrity="sha384-SolceUhVnIawRDbgCOJYlDOxNY288CfgrFwenvmpC4S9ucmE/Sd+rBLIKeoI/3u1"></script>
+<script src="${safeBase}/react-is.production.min.js" crossorigin="anonymous" integrity="sha384-XYVQ7LtYqgha4ByzNRLR6NHo9p0yVDvmTNuQkiIweU0U8WqLWBkH1L771VlP6fYx"></script>
+<script src="${safeBase}/styled-components.min.js" crossorigin="anonymous" integrity="sha384-kVzFUnoDFb5otuQ40F8HfY1/VWy+z4vDBuws9bxMLWv60gu1KlsJb49KJqwnqJvI"></script>
+<script src="${safeBase}/keplergl.min.js" crossorigin="anonymous" integrity="sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B"></script>
+</body></html>`;
+}
+
 interface Config {
   mapState?: MapState;
   visState?: VisState;
@@ -242,6 +284,7 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     let edited = false;
     let timer = 0;
     let previous = '';
+    let previousSelection = '';
     function snapshot() {
       return k.KeplerGlSchema.getConfigToSave(store.getState().keplerGl.map);
     }
@@ -255,26 +298,44 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
       if (!edited || configPending || !model.save_changes) return;
       const saved = snapshot();
       const serialized = JSON.stringify(saved);
-      if (previous === serialized) return;
-      previous = serialized;
-      const local = JSON.parse(serialized);
-      config = local.config;
+      const vis = store.getState()?.keplerGl?.map?.visState;
+      const clickedObj = vis?.clicked?.object ?? null;
+      const selectionSerialized = JSON.stringify(clickedObj);
+      const configChanged = previous !== serialized;
+      const selectionChanged = previousSelection !== selectionSerialized;
+      if (!configChanged && !selectionChanged) return;
       syncing = true;
       try {
-        if (cameraPending) {
-          // The editor snapshot predates the Python move. Preserve the new
-          // camera in config as well as in the standalone traits.
-          Object.assign(local.config.mapState, { longitude: center[0], latitude: center[1], zoom });
-        } else {
-          const { longitude, latitude, zoom: level } = saved.config.mapState;
-          center = [longitude, latitude];
-          zoom = level;
-          model.set('center', center);
-          model.set('zoom', zoom);
+        if (configChanged) {
+          previous = serialized;
+          const local = JSON.parse(serialized);
+          config = local.config;
+          if (cameraPending) {
+            // The editor snapshot predates the Python move. Preserve the new
+            // camera in config as well as in the standalone traits.
+            Object.assign(local.config.mapState, { longitude: center[0], latitude: center[1], zoom });
+          } else {
+            const { longitude, latitude, zoom: level } = saved.config.mapState;
+            center = [longitude, latitude];
+            zoom = level;
+            model.set('center', center);
+            model.set('zoom', zoom);
+          }
+          model.set('config', model.get('config')?.config ? local : config);
         }
-        model.set('config', model.get('config')?.config ? local : config);
+        if (vis) {
+          if (configChanged && Array.isArray(vis.filters)) {
+            model.set('active_filters', vis.filters);
+          }
+          if (selectionChanged) {
+            previousSelection = selectionSerialized;
+            model.set('selected_features', clickedObj ? [clickedObj] : []);
+          }
+        }
         model.save_changes();
-        describeView();
+        if (configChanged) {
+          describeView();
+        }
       } finally {
         syncing = false;
       }
@@ -446,7 +507,10 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     ...(buffered && { reply_if_empty: true }),
   });
   frame.onload = mount;
-  frame.srcdoc = runtime;
+  frame.srcdoc = buildRuntime(
+    model.get('asset_base_url') as string | undefined,
+    Boolean(model.get('allow_custom_assets')),
+  );
   el.append(description, frame);
   return () => {
     frame.onload = null;

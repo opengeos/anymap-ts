@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
+from urllib.parse import quote
 
 import traitlets
 
 from .base import MapWidget
+from .basemaps import get_basemap_url
 from .utils import to_geojson
 
 # Path to bundled static assets
@@ -56,11 +58,11 @@ class CesiumMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
-        access_token: Optional[str] = None,
+        access_token: str | None = None,
         terrain: bool = False,
         **kwargs,
     ):
@@ -100,30 +102,39 @@ class CesiumMap(MapWidget):
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
+        attribution: str | None = None,
         **kwargs,
     ) -> None:
-        """Add a basemap imagery layer.
+        """Add a basemap imagery layer using ``xyzservices`` or a direct tile URL.
 
         Args:
-            basemap: Name of basemap (e.g., "OpenStreetMap", "Bing").
+            basemap: Name of basemap (e.g., ``"OpenStreetMap"``,
+                ``"CartoDB.Positron"``, ``"Esri.WorldImagery"``) or direct XYZ
+                tile URL template.
+            attribution: Optional attribution override.
             **kwargs: Additional options.
         """
-        # Common basemap URLs
-        basemap_urls = {
-            "OpenStreetMap": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-            "CartoDB.Positron": "https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
-            "CartoDB.DarkMatter": "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-            "Stamen.Terrain": "https://tiles.stadiamaps.com/tiles/stamen_terrain/{z}/{x}/{y}.png",
-        }
+        if basemap.startswith(("http://", "https://")):
+            url = basemap
+            default_attr = ""
+        else:
+            try:
+                url, default_attr = get_basemap_url(basemap)
+            except ValueError:
+                url, default_attr = get_basemap_url("OpenStreetMap")
 
-        url = basemap_urls.get(basemap, basemap_urls["OpenStreetMap"])
-
-        self.call_js_method("addBasemap", url, name=basemap, **kwargs)
+        self.call_js_method(
+            "addBasemap",
+            url,
+            name=basemap,
+            attribution=attribution or default_attr,
+            **kwargs,
+        )
 
     def add_imagery_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         layer_type: str = "xyz",
         alpha: float = 1.0,
         **kwargs,
@@ -171,7 +182,7 @@ class CesiumMap(MapWidget):
 
     def set_terrain(
         self,
-        url: Optional[str] = None,
+        url: str | None = None,
         request_vertex_normals: bool = True,
         request_water_mask: bool = True,
     ) -> None:
@@ -201,8 +212,8 @@ class CesiumMap(MapWidget):
 
     def add_3d_tileset(
         self,
-        url: Union[str, int],
-        name: Optional[str] = None,
+        url: str | int,
+        name: str | None = None,
         maximum_screen_space_error: float = 16,
         fly_to: bool = True,
         **kwargs,
@@ -251,7 +262,7 @@ class CesiumMap(MapWidget):
     def add_geojson(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         stroke: str = "#3388ff",
         stroke_width: float = 2,
         fill: str = "rgba(51, 136, 255, 0.5)",
@@ -310,12 +321,12 @@ class CesiumMap(MapWidget):
     # Camera Methods
     # -------------------------------------------------------------------------
 
-    def fly_to(
+    def fly_to(  # type: ignore[override]
         self,
         lng: float,
         lat: float,
-        height: Optional[float] = None,
-        zoom: Optional[float] = None,
+        height: float | None = None,
+        zoom: float | None = None,
         heading: float = 0,
         pitch: float = -90,
         roll: float = 0,
@@ -411,6 +422,286 @@ class CesiumMap(MapWidget):
             opacity: Opacity value (0-1).
         """
         self.call_js_method("setOpacity", name, opacity)
+
+    # -------------------------------------------------------------------------
+    # Extended 3D GIS, CZML/KML, glTF, Terrain, Clock, Clipping, and UI Methods
+    # -------------------------------------------------------------------------
+
+    def add_vector(
+        self,
+        data: Any,
+        name: str | None = None,
+        stroke: str = "#3388ff",
+        stroke_width: float = 2,
+        fill: str = "rgba(51, 136, 255, 0.5)",
+        clamp_to_ground: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Add vector data (GeoDataFrame, GeoJSON, Parquet, DataFrame, or path)."""
+        layer_id = name or self._next_id("vector")
+        self.add_geojson(
+            data,
+            name=layer_id,
+            stroke=stroke,
+            stroke_width=stroke_width,
+            fill=fill,
+            clamp_to_ground=clamp_to_ground,
+            **kwargs,
+        )
+        return layer_id
+
+    def add_czml(
+        self,
+        source: str | list[dict[str, Any]],
+        name: str | None = None,
+        fly_to: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Load a CZML document or URL for time-dynamic 3D tracks and scenes."""
+        layer_id = name or self._next_id("czml")
+        self.call_js_method(
+            "addCZML",
+            source=source,
+            name=layer_id,
+            flyTo=fly_to,
+            **kwargs,
+        )
+        self._layers = {**self._layers, layer_id: {"id": layer_id, "type": "czml"}}
+        return layer_id
+
+    def add_kml(
+        self,
+        source: str,
+        name: str | None = None,
+        clamp_to_ground: bool = True,
+        fly_to: bool = True,
+        **kwargs: Any,
+    ) -> str:
+        """Load a KML or KMZ URL onto the globe."""
+        layer_id = name or self._next_id("kml")
+        self.call_js_method(
+            "addKML",
+            source=source,
+            name=layer_id,
+            clampToGround=clamp_to_ground,
+            flyTo=fly_to,
+            **kwargs,
+        )
+        self._layers = {**self._layers, layer_id: {"id": layer_id, "type": "kml"}}
+        return layer_id
+
+    def add_gltf_model(
+        self,
+        url: str,
+        lng: float,
+        lat: float,
+        height: float = 0.0,
+        scale: float = 1.0,
+        heading: float = 0.0,
+        pitch: float = 0.0,
+        roll: float = 0.0,
+        minimum_pixel_size: float = 64.0,
+        name: str | None = None,
+        fly_to: bool = False,
+        **kwargs: Any,
+    ) -> str:
+        """Place a 3D glTF/GLB model at the specified geographic position."""
+        entity_id = name or self._next_id("gltf")
+        self.call_js_method(
+            "addGltfModel",
+            url=url,
+            lng=lng,
+            lat=lat,
+            height=height,
+            scale=scale,
+            heading=heading,
+            pitch=pitch,
+            roll=roll,
+            minimumPixelSize=minimum_pixel_size,
+            name=entity_id,
+            flyTo=fly_to,
+            **kwargs,
+        )
+        self._layers = {
+            **self._layers,
+            entity_id: {"id": entity_id, "type": "gltf", "url": url},
+        }
+        return entity_id
+
+    def add_entity(
+        self,
+        entity_type: str,
+        lng: float,
+        lat: float,
+        height: float = 0.0,
+        name: str | None = None,
+        label: str | None = None,
+        color: str = "#3388ff",
+        properties: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> str:
+        """Add a Cesium 3D entity (``point``, ``box``, ``cylinder``, ``ellipsoid``, ``billboard``)."""
+        entity_id = name or self._next_id("entity")
+        self.call_js_method(
+            "addEntity",
+            id=entity_id,
+            entityType=entity_type,
+            lng=lng,
+            lat=lat,
+            height=height,
+            label=label,
+            color=color,
+            properties=properties or {},
+            **kwargs,
+        )
+        self._layers = {
+            **self._layers,
+            entity_id: {"id": entity_id, "type": f"entity-{entity_type}"},
+        }
+        return entity_id
+
+    def remove_entity(self, name: str) -> None:
+        """Remove a Cesium entity or glTF model by ID."""
+        self.call_js_method("removeEntity", name)
+        if name in self._layers:
+            layers = dict(self._layers)
+            del layers[name]
+            self._layers = layers
+
+    def add_google_photorealistic_3d_tiles(
+        self,
+        api_key: str | None = None,
+        ion_asset_id: int = 2275207,
+        name: str = "google-3d-tiles",
+        **kwargs: Any,
+    ) -> str:
+        """Load Google Photorealistic 3D Tiles via Google Maps API key or Cesium Ion.
+
+        If ``api_key`` is omitted, checks ``GOOGLE_MAPS_API_KEY`` before falling
+        back to Cesium Ion asset ``ion_asset_id``. Note that API keys embedded
+        in tile URLs are redacted by ``to_dict()`` and ``save()``.
+        """
+        resolved_key = (
+            api_key if api_key is not None else os.environ.get("GOOGLE_MAPS_API_KEY")
+        )
+        if resolved_key:
+            encoded_key = quote(resolved_key, safe="")
+            url = f"https://tile.googleapis.com/v1/3dtiles/root.json?key={encoded_key}"
+            self.add_3d_tileset(url=url, name=name, **kwargs)
+            # Redact the key in synced _layers metadata while keeping live call working
+            if name in self._layers and isinstance(self._layers[name], dict):
+                safe_layer = {
+                    **self._layers[name],
+                    "url": "https://tile.googleapis.com/v1/3dtiles/root.json?key=REDACTED",
+                }
+                self._layers = {**self._layers, name: safe_layer}
+        else:
+            self.add_3d_tileset(url=ion_asset_id, name=name, **kwargs)
+        return name
+
+    def set_terrain_exaggeration(
+        self,
+        exaggeration: float = 1.0,
+        relative_height: float = 0.0,
+    ) -> None:
+        """Set vertical terrain exaggeration factor on the 3D globe."""
+        self.call_js_method(
+            "setTerrainExaggeration",
+            exaggeration=exaggeration,
+            relativeHeight=relative_height,
+        )
+
+    def set_clock(
+        self,
+        start_time: str | None = None,
+        stop_time: str | None = None,
+        current_time: str | None = None,
+        multiplier: float = 1.0,
+        should_animate: bool = True,
+    ) -> None:
+        """Configure Cesium's simulation clock for temporal playback."""
+        self.call_js_method(
+            "setClock",
+            startTime=start_time,
+            stopTime=stop_time,
+            currentTime=current_time,
+            multiplier=multiplier,
+            shouldAnimate=should_animate,
+        )
+
+    def add_clipping_planes(
+        self,
+        target: str,
+        planes: list[dict[str, Any]],
+        edge_color: str = "#ffffff",
+        edge_width: float = 1.0,
+    ) -> None:
+        """Apply 3D clipping planes to a named 3D Tileset or ``"globe"``."""
+        self.call_js_method(
+            "addClippingPlanes",
+            target=target,
+            planes=planes,
+            edgeColor=edge_color,
+            edgeWidth=edge_width,
+        )
+
+    def remove_clipping_planes(self, target: str) -> None:
+        """Remove clipping planes from a named 3D Tileset or ``"globe"``."""
+        self.call_js_method("removeClippingPlanes", target=target)
+
+    def add_layer_control(
+        self,
+        position: str = "top-right",
+        collapsed: bool = False,
+    ) -> None:
+        """Add an interactive HTML layer control toggling imagery, tilesets, and data sources."""
+        self.call_js_method("addLayerControl", position=position, collapsed=collapsed)
+        self._controls = {
+            **self._controls,
+            "layer-control": {"position": position, "collapsed": collapsed},
+        }
+
+    def remove_layer_control(self) -> None:
+        """Remove the Cesium layer control panel."""
+        self.call_js_method("removeLayerControl")
+        if "layer-control" in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls["layer-control"]
+            self._controls = ctrls
+
+    def add_legend(
+        self,
+        title: str,
+        labels: list[str],
+        colors: list[str],
+        position: str = "bottom-right",
+        name: str = "legend",
+    ) -> str:
+        """Add a legend overlay to the Cesium globe."""
+        if len(labels) != len(colors):
+            raise ValueError("labels and colors must have the same length")
+        items = [{"label": lbl, "color": col} for lbl, col in zip(labels, colors)]
+        self.call_js_method(
+            "addLegend",
+            id=name,
+            title=title,
+            items=items,
+            position=position,
+        )
+        self._controls = {
+            **self._controls,
+            f"legend-{name}": {"title": title, "items": items, "position": position},
+        }
+        return name
+
+    def remove_legend(self, name: str = "legend") -> None:
+        """Remove a legend overlay by name."""
+        self.call_js_method("removeLegend", id=name)
+        key = f"legend-{name}"
+        if key in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls[key]
+            self._controls = ctrls
 
     # -------------------------------------------------------------------------
     # HTML Export

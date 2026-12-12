@@ -3,24 +3,23 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .ogc import OGCMixin
 from .utils import (
-    to_geojson,
-    get_bounds,
-    fetch_geojson,
-    get_choropleth_colors,
     compute_breaks,
+    get_choropleth_colors,
+    to_geojson,
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-class OpenLayersMap(MapWidget):
+class OpenLayersMap(OGCMixin, MapWidget):
     """Interactive map widget using OpenLayers.
 
     OpenLayers excels at WMS/WMTS support, projection handling,
@@ -45,13 +44,13 @@ class OpenLayersMap(MapWidget):
 
     def __init__(
         self,
-        center: Tuple[float, float] = (0.0, 0.0),
+        center: tuple[float, float] = (0.0, 0.0),
         zoom: float = 2.0,
         width: str = "100%",
         height: str = "600px",
         projection: str = "EPSG:3857",
         rotation: float = 0.0,
-        controls: Optional[Dict[str, Any]] = None,
+        controls: dict[str, Any] | None = None,
         **kwargs,
     ):
         """Initialize an OpenLayers map.
@@ -100,7 +99,7 @@ class OpenLayersMap(MapWidget):
     def add_basemap(
         self,
         basemap: str = "OpenStreetMap",
-        attribution: Optional[str] = None,
+        attribution: str | None = None,
         **kwargs,
     ) -> None:
         """Add a basemap layer.
@@ -138,7 +137,7 @@ class OpenLayersMap(MapWidget):
     def add_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
@@ -181,11 +180,11 @@ class OpenLayersMap(MapWidget):
     def add_vector(
         self,
         data: Any,
-        name: Optional[str] = None,
-        style: Optional[Dict] = None,
+        name: str | None = None,
+        style: dict | None = None,
         fit_bounds: bool = True,
-        popup: Optional[str] = None,
-        popup_properties: Optional[List[str]] = None,
+        popup: str | None = None,
+        popup_properties: list[str] | None = None,
         **kwargs,
     ) -> None:
         """Add vector data to the map.
@@ -235,12 +234,12 @@ class OpenLayersMap(MapWidget):
 
     def add_geojson(
         self,
-        data: Union[str, Dict],
-        name: Optional[str] = None,
-        style: Optional[Dict] = None,
+        data: str | dict,
+        name: str | None = None,
+        style: dict | None = None,
         fit_bounds: bool = True,
-        popup: Optional[str] = None,
-        popup_properties: Optional[List[str]] = None,
+        popup: str | None = None,
+        popup_properties: list[str] | None = None,
         **kwargs,
     ) -> None:
         """Add GeoJSON data to the map.
@@ -267,8 +266,8 @@ class OpenLayersMap(MapWidget):
     def add_geojson_from_url(
         self,
         url: str,
-        name: Optional[str] = None,
-        style: Optional[Dict] = None,
+        name: str | None = None,
+        style: dict | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -305,7 +304,7 @@ class OpenLayersMap(MapWidget):
             layer_id: {"id": layer_id, "type": "vector-url"},
         }
 
-    def _get_default_style(self, geojson: Dict) -> Dict:
+    def _get_default_style(self, geojson: dict) -> dict:
         """Get default style based on geometry type."""
         geom_type = self._infer_geom_type(geojson)
 
@@ -328,14 +327,14 @@ class OpenLayersMap(MapWidget):
                 "strokeWidth": 2,
             }
 
-    def _infer_geom_type(self, geojson: Dict) -> str:
+    def _infer_geom_type(self, geojson: dict) -> str:
         """Infer geometry type from GeoJSON."""
         if geojson.get("type") == "FeatureCollection":
             features = geojson.get("features", [])
             if features:
-                return features[0].get("geometry", {}).get("type", "Point")
+                return str(features[0].get("geometry", {}).get("type", "Point"))
         elif geojson.get("type") == "Feature":
-            return geojson.get("geometry", {}).get("type", "Point")
+            return str(geojson.get("geometry", {}).get("type", "Point"))
         return "Point"
 
     # -------------------------------------------------------------------------
@@ -345,12 +344,12 @@ class OpenLayersMap(MapWidget):
     def add_heatmap(
         self,
         data: Any,
-        name: Optional[str] = None,
-        weight: Optional[str] = None,
+        name: str | None = None,
+        weight: str | None = None,
         blur: int = 15,
         radius: int = 8,
         opacity: float = 0.8,
-        gradient: Optional[List[str]] = None,
+        gradient: list[str] | None = None,
         fit_bounds: bool = True,
         **kwargs,
     ) -> None:
@@ -395,7 +394,7 @@ class OpenLayersMap(MapWidget):
     def add_cluster_layer(
         self,
         data: Any,
-        name: Optional[str] = None,
+        name: str | None = None,
         distance: int = 40,
         min_distance: int = 20,
         cluster_color: str = "rgba(51, 136, 255, 0.7)",
@@ -457,13 +456,13 @@ class OpenLayersMap(MapWidget):
         cmap: str = "YlOrRd",
         k: int = 5,
         classification: str = "quantile",
-        name: Optional[str] = None,
+        name: str | None = None,
         stroke_color: str = "#333",
         stroke_width: float = 1,
         opacity: float = 0.7,
         fit_bounds: bool = True,
         legend: bool = True,
-        manual_breaks: Optional[List[float]] = None,
+        manual_breaks: list[float] | None = None,
         **kwargs,
     ) -> None:
         """Add a choropleth (thematic) map layer.
@@ -531,10 +530,10 @@ class OpenLayersMap(MapWidget):
         self,
         url: str,
         layers: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         format: str = "image/png",
         transparent: bool = True,
-        server_type: Optional[str] = None,
+        server_type: str | None = None,
         attribution: str = "",
         **kwargs,
     ) -> None:
@@ -573,10 +572,10 @@ class OpenLayersMap(MapWidget):
         self,
         url: str,
         layers: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         format: str = "image/png",
         transparent: bool = True,
-        server_type: Optional[str] = None,
+        server_type: str | None = None,
         attribution: str = "",
         **kwargs,
     ) -> None:
@@ -615,7 +614,7 @@ class OpenLayersMap(MapWidget):
         self,
         url: str,
         layer: str,
-        name: Optional[str] = None,
+        name: str | None = None,
         matrix_set: str = "EPSG:3857",
         format: str = "image/png",
         style: str = "default",
@@ -666,8 +665,8 @@ class OpenLayersMap(MapWidget):
     def add_vector_tile_layer(
         self,
         url: str,
-        name: Optional[str] = None,
-        style: Optional[Dict] = None,
+        name: str | None = None,
+        style: dict | None = None,
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
@@ -709,8 +708,8 @@ class OpenLayersMap(MapWidget):
     def add_image_layer(
         self,
         url: str,
-        bounds: List[float],
-        name: Optional[str] = None,
+        bounds: list[float],
+        name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
     ) -> None:
@@ -773,7 +772,7 @@ class OpenLayersMap(MapWidget):
         """
         self.call_js_method("setOpacity", layer_id, opacity)
 
-    def set_layer_style(self, layer_id: str, style: Dict) -> None:
+    def set_layer_style(self, layer_id: str, style: dict) -> None:
         """Update the style of a vector layer.
 
         Args:
@@ -876,7 +875,7 @@ class OpenLayersMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        zoom: Optional[float] = None,
+        zoom: float | None = None,
         duration: int = 2000,
     ) -> None:
         """Animate to a new location.
@@ -888,14 +887,14 @@ class OpenLayersMap(MapWidget):
                 zoom is kept.
             duration: Animation duration in milliseconds.
         """
-        kwargs: Dict[str, Any] = {"duration": duration}
+        kwargs: dict[str, Any] = {"duration": duration}
         if zoom is not None:
             kwargs["zoom"] = zoom
         self.call_js_method("flyTo", lng, lat, **kwargs)
 
     def fit_bounds(
         self,
-        bounds: List[float],
+        bounds: list[float],
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
@@ -910,7 +909,7 @@ class OpenLayersMap(MapWidget):
 
     def fit_extent(
         self,
-        extent: List[float],
+        extent: list[float],
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
@@ -940,11 +939,12 @@ class OpenLayersMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        popup: Optional[str] = None,
+        popup: str | None = None,
         color: str = "#3388ff",
-        name: Optional[str] = None,
+        name: str | None = None,
         radius: int = 8,
         draggable: bool = False,
+        allow_html: bool = False,
         **kwargs,
     ) -> None:
         """Add a marker to the map.
@@ -952,14 +952,17 @@ class OpenLayersMap(MapWidget):
         Args:
             lng: Marker longitude.
             lat: Marker latitude.
-            popup: Popup content (HTML string).
+            popup: Popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
             color: Marker color.
             name: Marker identifier.
             radius: Marker radius in pixels.
             draggable: Whether the marker can be dragged.
+            allow_html: Allow sanitized rich HTML in popup (default ``False``).
             **kwargs: Additional options.
         """
         marker_id = name or self._next_id("marker")
+        if allow_html:
+            kwargs["allowHtml"] = True
         self.call_js_method(
             "addMarker",
             lng,
@@ -989,15 +992,21 @@ class OpenLayersMap(MapWidget):
         lng: float,
         lat: float,
         content: str,
+        allow_html: bool = False,
     ) -> None:
         """Show a popup at a location.
 
         Args:
             lng: Longitude.
             lat: Latitude.
-            content: HTML content for the popup.
+            content: Popup text (escaped by default; pass ``allow_html=True``
+                to allow sanitized HTML).
+            allow_html: Allow sanitized rich HTML in popup content.
         """
-        self.call_js_method("showPopup", lng=lng, lat=lat, content=content)
+        kw: dict[str, Any] = {"lng": lng, "lat": lat, "content": content}
+        if allow_html:
+            kw["allowHtml"] = True
+        self.call_js_method("showPopup", **kw)
 
     def remove_popup(self) -> None:
         """Remove/close the current popup."""
@@ -1034,7 +1043,7 @@ class OpenLayersMap(MapWidget):
         self._call_js_method_ephemeral("clearDrawData")
 
     @property
-    def draw_data(self) -> Dict:
+    def draw_data(self) -> dict:
         """Get the current drawn features as GeoJSON.
 
         Returns:

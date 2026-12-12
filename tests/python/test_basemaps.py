@@ -1,12 +1,13 @@
 """Tests for basemap utilities."""
 
 import pytest
+
 from anymap_ts.basemaps import (
-    get_basemap_url,
-    get_basemap_names,
-    get_maplibre_style,
     BASEMAP_SHORTCUTS,
     MAPLIBRE_STYLES,
+    get_basemap_names,
+    get_basemap_url,
+    get_maplibre_style,
 )
 
 

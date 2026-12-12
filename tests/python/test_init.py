@@ -2,16 +2,16 @@
 
 import anymap_ts
 from anymap_ts import (
-    Map,
-    MapLibreMap,
-    MapboxMap,
-    LeafletMap,
-    DeckGLMap,
-    OpenLayersMap,
     CesiumMap,
-    KeplerGLMap,
-    PotreeViewer,
+    DeckGLMap,
     GeoLibreMap,
+    KeplerGLMap,
+    LeafletMap,
+    Map,
+    MapboxMap,
+    MapLibreMap,
+    OpenLayersMap,
+    PotreeViewer,
 )
 
 

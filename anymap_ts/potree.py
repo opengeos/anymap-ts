@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any
 from urllib.parse import quote, unquote, urlparse
 from urllib.request import url2pathname
 
@@ -93,10 +93,10 @@ class _LocalPotreeServer:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._mounts_by_token: Dict[str, Path] = {}
-        self._tokens_by_dir: Dict[Path, str] = {}
-        self._httpd: Optional[ThreadingHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
+        self._mounts_by_token: dict[str, Path] = {}
+        self._tokens_by_dir: dict[Path, str] = {}
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
 
     @property
     def port(self) -> int:
@@ -126,7 +126,7 @@ class _LocalPotreeServer:
                     "Content-Length, Content-Range, Accept-Ranges",
                 )
 
-            def _resolve_target(self) -> Optional[Path]:
+            def _resolve_target(self) -> Path | None:
                 parsed = urlparse(self.path)
                 raw_path = unquote(parsed.path)
                 if "\x00" in raw_path:
@@ -263,7 +263,7 @@ class _LocalPotreeServer:
         self._httpd = httpd
         self._thread = thread
 
-    def _get_mount(self, token: str) -> Optional[Path]:
+    def _get_mount(self, token: str) -> Path | None:
         with self._lock:
             return self._mounts_by_token.get(token)
 
@@ -341,7 +341,7 @@ def _resolve_local_potree_entry(path: Path) -> Path:
 
 
 def _resolve_point_cloud_url(
-    url_or_path: Union[str, Path], *, require_local: bool = False
+    url_or_path: str | Path, *, require_local: bool = False
 ) -> str:
     """Return an HTTP(S) URL for a remote URL or a local Potree path.
 
@@ -419,12 +419,14 @@ class PotreeViewer(MapWidget):
     # Point clouds, annotations, and clipping
     point_clouds = traitlets.Dict({}).tag(sync=True)
     annotations = traitlets.Dict({}).tag(sync=True)
-    clip_boxes = traitlets.List([]).tag(sync=True)
+    clip_boxes: traitlets.List[Any] = traitlets.List([]).tag(sync=True)
     clip_mode = traitlets.Unicode("disabled").tag(sync=True)
 
     # Camera (native Potree Z-up coordinates)
-    camera_position = traitlets.List([0, 0, 100]).tag(sync=True)
-    camera_target = traitlets.List([0, 0, 0]).tag(sync=True)
+    camera_position: traitlets.List[Any] = traitlets.List([0.0, 0.0, 100.0]).tag(
+        sync=True
+    )
+    camera_target: traitlets.List[Any] = traitlets.List([0.0, 0.0, 0.0]).tag(sync=True)
 
     def __init__(
         self,
@@ -481,17 +483,17 @@ class PotreeViewer(MapWidget):
 
     def load_point_cloud(
         self,
-        url: Union[str, Path],
-        name: Optional[str] = None,
+        url: str | Path,
+        name: str | None = None,
         visible: bool = True,
-        point_size: Optional[float] = None,
+        point_size: float | None = None,
         point_size_type: str = "adaptive",
         shape: str = "circle",
-        color: Optional[str] = None,
-        point_color_type: Optional[str] = None,
-        gradient: Optional[str] = None,
-        elevation_range: Optional[tuple[float, float]] = None,
-        opacity: Optional[float] = None,
+        color: str | None = None,
+        point_color_type: str | None = None,
+        gradient: str | None = None,
+        elevation_range: tuple[float, float] | None = None,
+        opacity: float | None = None,
         fit_to_screen: bool = True,
         **kwargs,
     ) -> str:
@@ -535,7 +537,7 @@ class PotreeViewer(MapWidget):
         else:
             cloud_id = name
 
-        material: Dict[str, Any] = {
+        material: dict[str, Any] = {
             "size": point_size if point_size is not None else self.point_size,
             "pointSizeType": point_size_type,
             "shape": shape,
@@ -574,17 +576,17 @@ class PotreeViewer(MapWidget):
 
     def load_local_point_cloud(
         self,
-        path: Union[str, Path],
-        name: Optional[str] = None,
+        path: str | Path,
+        name: str | None = None,
         visible: bool = True,
-        point_size: Optional[float] = None,
+        point_size: float | None = None,
         point_size_type: str = "adaptive",
         shape: str = "circle",
-        color: Optional[str] = None,
-        point_color_type: Optional[str] = None,
-        gradient: Optional[str] = None,
-        elevation_range: Optional[tuple[float, float]] = None,
-        opacity: Optional[float] = None,
+        color: str | None = None,
+        point_color_type: str | None = None,
+        gradient: str | None = None,
+        elevation_range: tuple[float, float] | None = None,
+        opacity: float | None = None,
         fit_to_screen: bool = True,
         **kwargs,
     ) -> str:
@@ -669,12 +671,12 @@ class PotreeViewer(MapWidget):
         self.call_js_method("setPointCloudVisibility", name=name, visible=visible)
 
     def _update_stored_material(
-        self, patch: Dict[str, Any], name: Optional[str] = None
+        self, patch: dict[str, Any], name: str | None = None
     ) -> None:
         """Mirror material updates into ``self.point_clouds`` for HTML export."""
         if not self.point_clouds:
             return
-        updated: Dict[str, Any] = {}
+        updated: dict[str, Any] = {}
         for k, v in self.point_clouds.items():
             if name is None or k == name:
                 mat = {**(v.get("material") or {}), **patch}
@@ -731,7 +733,7 @@ class PotreeViewer(MapWidget):
 
     def fly_to_point_cloud(
         self,
-        name: Optional[str] = None,
+        name: str | None = None,
         duration: int = 350,
     ) -> None:
         """Fly to a point cloud or all loaded point clouds.
@@ -759,7 +761,7 @@ class PotreeViewer(MapWidget):
         self.point_budget = budget
         self.call_js_method("setPointBudget", budget=budget)
 
-    def set_point_size(self, size: float, name: Optional[str] = None) -> None:
+    def set_point_size(self, size: float, name: str | None = None) -> None:
         """Set point size globally or for a specific point cloud.
 
         Args:
@@ -769,12 +771,12 @@ class PotreeViewer(MapWidget):
         if name is None:
             self.point_size = size
         self._update_stored_material({"size": size}, name=name)
-        kwargs: Dict[str, Any] = {"size": size}
+        kwargs: dict[str, Any] = {"size": size}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setPointSize", **kwargs)
 
-    def set_point_size_type(self, size_type: str, name: Optional[str] = None) -> None:
+    def set_point_size_type(self, size_type: str, name: str | None = None) -> None:
         """Set point size attenuation mode.
 
         Args:
@@ -783,12 +785,12 @@ class PotreeViewer(MapWidget):
         """
         _validate_choice(size_type, _VALID_POINT_SIZE_TYPES, "size_type")
         self._update_stored_material({"pointSizeType": size_type}, name=name)
-        kwargs: Dict[str, Any] = {"sizeType": size_type}
+        kwargs: dict[str, Any] = {"sizeType": size_type}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setPointSizeType", **kwargs)
 
-    def set_point_shape(self, shape: str, name: Optional[str] = None) -> None:
+    def set_point_shape(self, shape: str, name: str | None = None) -> None:
         """Set point shape.
 
         Args:
@@ -797,12 +799,12 @@ class PotreeViewer(MapWidget):
         """
         _validate_choice(shape, _VALID_POINT_SHAPES, "shape")
         self._update_stored_material({"shape": shape}, name=name)
-        kwargs: Dict[str, Any] = {"shape": shape}
+        kwargs: dict[str, Any] = {"shape": shape}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setPointShape", **kwargs)
 
-    def set_point_color_type(self, color_type: str, name: Optional[str] = None) -> None:
+    def set_point_color_type(self, color_type: str, name: str | None = None) -> None:
         """Set point coloring mode.
 
         Args:
@@ -814,12 +816,12 @@ class PotreeViewer(MapWidget):
         """
         _validate_choice(color_type.lower(), _VALID_COLOR_TYPES, "color_type")
         self._update_stored_material({"pointColorType": color_type}, name=name)
-        kwargs: Dict[str, Any] = {"colorType": color_type}
+        kwargs: dict[str, Any] = {"colorType": color_type}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setPointColorType", **kwargs)
 
-    def set_solid_color(self, color: str, name: Optional[str] = None) -> None:
+    def set_solid_color(self, color: str, name: str | None = None) -> None:
         """Color points with a uniform hex color.
 
         Args:
@@ -829,12 +831,12 @@ class PotreeViewer(MapWidget):
         self._update_stored_material(
             {"color": color, "pointColorType": "color"}, name=name
         )
-        kwargs: Dict[str, Any] = {"color": color}
+        kwargs: dict[str, Any] = {"color": color}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setSolidColor", **kwargs)
 
-    def set_gradient(self, gradient: str, name: Optional[str] = None) -> None:
+    def set_gradient(self, gradient: str, name: str | None = None) -> None:
         """Set color gradient used for elevation or intensity_gradient coloring.
 
         Args:
@@ -844,7 +846,7 @@ class PotreeViewer(MapWidget):
         """
         _validate_choice(gradient, _VALID_GRADIENTS, "gradient")
         self._update_stored_material({"gradient": gradient}, name=name)
-        kwargs: Dict[str, Any] = {"gradient": gradient}
+        kwargs: dict[str, Any] = {"gradient": gradient}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setGradient", **kwargs)
@@ -853,7 +855,7 @@ class PotreeViewer(MapWidget):
         self,
         min_height: float,
         max_height: float,
-        name: Optional[str] = None,
+        name: str | None = None,
     ) -> None:
         """Set elevation range used for elevation-based coloring.
 
@@ -865,12 +867,12 @@ class PotreeViewer(MapWidget):
         self._update_stored_material(
             {"elevationRange": [min_height, max_height]}, name=name
         )
-        kwargs: Dict[str, Any] = {"min": min_height, "max": max_height}
+        kwargs: dict[str, Any] = {"min": min_height, "max": max_height}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setElevationRange", **kwargs)
 
-    def set_opacity(self, opacity: float, name: Optional[str] = None) -> None:
+    def set_opacity(self, opacity: float, name: str | None = None) -> None:
         """Set point cloud opacity.
 
         Args:
@@ -878,7 +880,7 @@ class PotreeViewer(MapWidget):
             name: Optional point cloud name (None applies to all).
         """
         self._update_stored_material({"opacity": opacity}, name=name)
-        kwargs: Dict[str, Any] = {"opacity": opacity}
+        kwargs: dict[str, Any] = {"opacity": opacity}
         if name is not None:
             kwargs["name"] = name
         self.call_js_method("setOpacity", **kwargs)
@@ -942,9 +944,9 @@ class PotreeViewer(MapWidget):
         position: Sequence[float],
         title: str,
         description: str = "",
-        camera_position: Optional[Sequence[float]] = None,
-        camera_target: Optional[Sequence[float]] = None,
-        annotation_id: Optional[str] = None,
+        camera_position: Sequence[float] | None = None,
+        camera_target: Sequence[float] | None = None,
+        annotation_id: str | None = None,
     ) -> str:
         """Add a 3D annotation marker in world coordinates.
 
@@ -965,7 +967,7 @@ class PotreeViewer(MapWidget):
                 ann_id = self._next_id("annotation", sep="_")
         else:
             ann_id = annotation_id
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "id": ann_id,
             "position": [float(position[0]), float(position[1]), float(position[2])],
             "title": title,
@@ -1013,8 +1015,8 @@ class PotreeViewer(MapWidget):
         self,
         center: Sequence[float],
         size: Sequence[float],
-        mode: Optional[str] = None,
-        box_id: Optional[str] = None,
+        mode: str | None = None,
+        box_id: str | None = None,
     ) -> str:
         """Add a 3D clipping box volume.
 
@@ -1035,7 +1037,7 @@ class PotreeViewer(MapWidget):
                 cid = self._next_id("clipbox", sep="_")
         else:
             cid = box_id
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "id": cid,
             "center": [float(center[0]), float(center[1]), float(center[2])],
             "size": [float(size[0]), float(size[1]), float(size[2])],

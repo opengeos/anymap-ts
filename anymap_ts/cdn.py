@@ -13,7 +13,7 @@ import json
 import os
 import warnings
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from ._version import __version__
 
@@ -25,8 +25,8 @@ _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off"}
 
 # Process-wide overrides set via set_cdn(). None means fall back to env vars.
-_global_use_cdn: Optional[bool] = None
-_global_cdn_url: Optional[str] = None
+_global_use_cdn: bool | None = None
+_global_cdn_url: str | None = None
 
 
 def _is_dev_version(version: str) -> bool:
@@ -47,7 +47,7 @@ def _js_str(value: str) -> str:
     )
 
 
-def _parse_bool_env(value: Optional[str]) -> Optional[bool]:
+def _parse_bool_env(value: str | None) -> bool | None:
     """Parse a boolean environment variable string."""
     if value is None:
         return None
@@ -59,7 +59,7 @@ def _parse_bool_env(value: Optional[str]) -> Optional[bool]:
     return None
 
 
-def _normalize_base_url(url: str) -> Optional[str]:
+def _normalize_base_url(url: str) -> str | None:
     """Normalize a CDN base URL, preserving ``"/"`` while treating blanks as None."""
     stripped = url.strip()
     if not stripped:
@@ -70,8 +70,8 @@ def _normalize_base_url(url: str) -> Optional[str]:
 
 
 def set_cdn(
-    enabled: Optional[bool] = True,
-    base_url: Optional[str] = None,
+    enabled: bool | None = True,
+    base_url: str | None = None,
 ) -> None:
     """Configure process-wide CDN module loading for all new map widgets.
 
@@ -107,7 +107,7 @@ def is_cdn_enabled() -> bool:
     return False
 
 
-def get_cdn_base_url(cdn_url: Optional[str] = None) -> str:
+def get_cdn_base_url(cdn_url: str | None = None) -> str:
     """Resolve the base URL for CDN static assets.
 
     Precedence: explicit ``cdn_url`` argument > ``set_cdn(base_url=...)`` >
@@ -127,7 +127,7 @@ def get_cdn_base_url(cdn_url: Optional[str] = None) -> str:
     return DEFAULT_CDN_BASE_URL
 
 
-def get_cdn_config() -> Dict[str, Any]:
+def get_cdn_config() -> dict[str, Any]:
     """Return the active CDN configuration."""
     return {
         "enabled": is_cdn_enabled(),
@@ -136,8 +136,8 @@ def get_cdn_config() -> Dict[str, Any]:
 
 
 def resolve_cdn_settings(
-    use_cdn: Optional[bool] = None,
-    cdn_url: Optional[str] = None,
+    use_cdn: bool | None = None,
+    cdn_url: str | None = None,
 ) -> tuple[bool, str]:
     """Resolve effective ``(enabled, base_url)`` for a widget instance.
 
@@ -172,7 +172,7 @@ def resolve_cdn_settings(
     return enabled, resolved_url
 
 
-def extract_static_filename(asset: Any) -> Optional[str]:
+def extract_static_filename(asset: Any) -> str | None:
     """Extract the filename from a class-level ``_esm`` or ``_css`` asset.
 
     Handles ``pathlib.Path`` objects as well as ``anywidget``'s internal
@@ -197,8 +197,8 @@ def extract_static_filename(asset: Any) -> Optional[str]:
 
 def build_cdn_esm(
     js_url: str,
-    css_url: Optional[str] = None,
-    fallback_js_url: Optional[str] = None,
+    css_url: str | None = None,
+    fallback_js_url: str | None = None,
 ) -> str:
     """Build a lightweight (~1-2 KB) ESM loader for a remote widget bundle.
 

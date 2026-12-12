@@ -17,7 +17,7 @@
     "build:potree": "esbuild --alias:mapbox-gl=./mapbox-gl-must-load-from-cdn src/potree/index.ts --bundle --format=esm --outfile=anymap_ts/static/potree.js --loader:.css=css --minify",
     "build:geolibre": "esbuild src/geolibre/index.ts --bundle --format=esm --outfile=anymap_ts/static/geolibre.js --minify",
     "postbuild:cdn": "node scripts/isolateMaplibreRegistry.mjs anymap_ts/static/cdn",
-    "build:cdn": "rm -rf anymap_ts/static/cdn && esbuild --alias:mapbox-gl=./mapbox-gl-must-load-from-cdn maplibre=src/maplibre/index.ts mapbox=src/mapbox/index.ts --bundle --splitting --format=esm --outdir=anymap_ts/static/cdn --loader:.css=css --external:path --external:fs --external:node:module --minify",
+    "build:cdn": "rm -rf anymap_ts/static/cdn && esbuild --alias:mapbox-gl=./mapbox-gl-must-load-from-cdn maplibre=src/maplibre/index.ts mapbox=src/mapbox/index.ts deckgl=src/deckgl/index.ts openlayers=src/openlayers/index.ts leaflet=src/leaflet/index.ts potree=src/potree/index.ts --bundle --splitting --format=esm --outdir=anymap_ts/static/cdn --loader:.css=css --loader:.png=dataurl --external:path --external:fs --external:node:module --minify",
     "build:custom-css": "esbuild src/styles/maplibre.css --bundle --outfile=anymap_ts/static/custom.css --loader:.css=css --minify",
     "build": "npm run build:maplibre",
     "build:all": "npm run build:lib && npm run build:examples",
@@ -32,6 +32,7 @@
     "lint": "eslint src/",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "npm --prefix tests/e2e run test:standalone",
     "clean": "rm -rf anymap_ts/static/*.js anymap_ts/static/*.css anymap_ts/static/*.map anymap_ts/static/cdn"
   },
   "dependencies": {

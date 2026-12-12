@@ -4,21 +4,21 @@
 
 | Class | Base Library | Key Features |
 |-------|--------------|--------------|
-| `Map` / `MapLibreMap` | MapLibre GL JS | Vector tiles, drawing, layer control |
-| `MapboxMap` | Mapbox GL JS | 3D terrain, Mapbox styles |
-| `LeafletMap` | Leaflet | Lightweight, plugins |
-| `OpenLayersMap` | OpenLayers | WMS/WMTS, projections |
-| `DeckGLMap` | DeckGL + MapLibre | GPU layers, aggregations |
-| `CesiumMap` | Cesium | 3D globe, terrain, 3D Tiles |
-| `KeplerGLMap` | KeplerGL | Data exploration UI |
-| `PotreeViewer` | Potree | Point cloud visualization |
+| `Map` / `MapLibreMap` | MapLibre GL JS | Vector tiles, COG/Zarr/LiDAR/PMTiles, GeoArrow, GeoParquet, 3D terrain, Gaussian splatting |
+| `MapboxMap` | Mapbox GL JS | Mapbox styles, 3D terrain, DeckGL overlays, GeoArrow, GeoParquet |
+| `LeafletMap` | Leaflet | Lightweight 2D maps, clustering, draw/measure/fullscreen/locate/minimap controls |
+| `OpenLayersMap` | OpenLayers | WMS/WMTS, projections, vector tiles, graticules |
+| `DeckGLMap` | DeckGL + MapLibre | GPU layers, aggregations, binary GeoArrow ScatterplotLayer |
+| `CesiumMap` | Cesium | 3D globe, terrain, 3D Tiles, Google Photorealistic 3D Tiles, CZML/KML, glTF, clipping planes |
+| `KeplerGLMap` | KeplerGL | Interactive data exploration UI with bidirectional camera/filter/selection sync |
+| `PotreeViewer` | Potree | High-density LiDAR point cloud visualization |
+| `GeoLibreMap` | GeoLibre | Full web GIS workbench embedded via `postMessage` bridge |
 
 ## MapLibre GL JS (Default)
 
 ```python
 from anymap_ts import Map
 
-# Create a map centered on a location
 m = Map(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("OpenStreetMap")
 m.add_draw_control()
@@ -28,10 +28,9 @@ m
 ## Mapbox GL JS
 
 ```python
-import os
 from anymap_ts import MapboxMap
 
-# Set your Mapbox token (or use MAPBOX_TOKEN env var)
+# Uses MAPBOX_TOKEN environment variable when access_token is omitted
 m = MapboxMap(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("OpenStreetMap")
 m
@@ -45,6 +44,10 @@ from anymap_ts import LeafletMap
 m = LeafletMap(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("OpenStreetMap")
 m.add_marker(-122.4194, 37.7749, popup="San Francisco")
+m.add_draw_control()
+m.add_measure_control()
+m.add_fullscreen_control()
+m.add_minimap()
 m
 ```
 
@@ -56,11 +59,10 @@ from anymap_ts import OpenLayersMap
 m = OpenLayersMap(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("OpenStreetMap")
 
-# Add WMS layer
 m.add_wms_layer(
     url="https://example.com/wms",
     layers="layer_name",
-    name="WMS Layer"
+    name="WMS Layer",
 )
 m
 ```
@@ -73,11 +75,8 @@ from anymap_ts import DeckGLMap
 m = DeckGLMap(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("CartoDB.DarkMatter")
 
-# Add scatterplot layer
 points = [{"coordinates": [-122.4, 37.8], "value": 100}]
 m.add_scatterplot_layer(data=points, get_radius=100)
-
-# Add hexagon aggregation
 m.add_hexagon_layer(data=points, radius=500, extruded=True)
 m
 ```
@@ -87,10 +86,12 @@ m
 ```python
 from anymap_ts import CesiumMap
 
-# Set CESIUM_TOKEN env var for terrain/3D Tiles
+# Set CESIUM_TOKEN (or GOOGLE_MAPS_API_KEY for Google 3D Tiles)
 m = CesiumMap(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("OpenStreetMap")
-m.set_terrain()  # Enable Cesium World Terrain
+m.set_terrain()
+m.set_terrain_exaggeration(1.5)
+m.add_layer_control()
 m.fly_to(-122.4194, 37.7749, height=50000, heading=45, pitch=-45)
 m
 ```
@@ -98,18 +99,16 @@ m
 ## KeplerGL
 
 ```python
-from anymap_ts import KeplerGLMap
 import pandas as pd
+from anymap_ts import KeplerGLMap
 
 m = KeplerGLMap(center=[-122.4, 37.8], zoom=10)
-
-# Add DataFrame data
 df = pd.DataFrame({
-    'latitude': [37.7749, 37.8044],
-    'longitude': [-122.4194, -122.2712],
-    'value': [100, 200]
+    "latitude": [37.7749, 37.8044],
+    "longitude": [-122.4194, -122.2712],
+    "value": [100, 200],
 })
-m.add_data(df, name='points')
+m.add_data(df, name="points")
 m
 ```
 
@@ -118,64 +117,83 @@ m
 ```python
 from anymap_ts import PotreeViewer
 
-viewer = PotreeViewer(
-    point_budget=1000000,
-    edl_enabled=True
-)
+viewer = PotreeViewer(point_budget=1_000_000, edl_enabled=True)
 viewer.load_point_cloud("path/to/pointcloud/cloud.js", name="lidar")
 viewer
+```
+
+## GeoLibre (Embedded Web GIS)
+
+```python
+from anymap_ts import GeoLibreMap
+
+m = GeoLibreMap(center=[-122.4, 37.8], zoom=10)
+m.add_basemap("OpenStreetMap")
+m
 ```
 
 ## Common Methods
 
 | Method | Description |
 |--------|-------------|
-| `add_basemap(name)` | Add a basemap layer |
-| `add_vector(data, name)` | Add vector data (GeoJSON/GeoDataFrame) |
+| `add_basemap(name)` | Add a basemap layer via `xyzservices` |
+| `add_vector(data, name)` | Add vector data (GeoJSON, GeoDataFrame, pandas, Polars, PyArrow, DuckDB, PySTAC, Parquet) |
 | `add_geojson(data, name)` | Add GeoJSON data |
-| `add_tile_layer(url, name)` | Add XYZ tile layer |
-| `fly_to(lng, lat, zoom)` | Fly to location |
-| `fit_bounds(bounds)` | Fit map to bounds |
-| `set_visibility(layer, visible)` | Set layer visibility |
-| `set_opacity(layer, opacity)` | Set layer opacity |
-| `to_html(filepath)` | Export to HTML |
+| `add_geoarrow(data, name)` | Add high-volume point data over binary comm buffers |
+| `add_geoparquet(source, ...)` | Query local or remote GeoParquet with SQL/WHERE/limit |
+| `add_tile_layer(url, name)` | Add an XYZ tile layer |
+| `layer(layer_id)` | Return a fluent `LayerHandle` for chaining visibility, opacity, filter, and paint |
+| `fly_to(lng, lat, zoom)` | Smoothly fly camera to a location |
+| `fit_bounds(bounds)` | Fit map viewport to `[west, south, east, north]` |
+| `set_visibility(layer, visible)` | Toggle layer visibility |
+| `set_opacity(layer, opacity)` | Adjust layer opacity |
+| `save(path)` / `MapWidget.load(path)` | Save and reload declarative JSON/YAML map projects |
+| `to_html(filepath)` | Export to standalone HTML |
+| `to_image(filepath)` / `to_pdf(filepath)` | Render static PNG/JPEG/WEBP or PDF with cartographic overlays |
 
-## Add Vector Data
+## Fluent LayerHandle API
 
-```python
-geojson = {
-    "type": "FeatureCollection",
-    "features": [
-        {
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
-            "properties": {"name": "San Francisco"}
-        }
-    ]
-}
-
-# Works with MapLibre, Mapbox, Leaflet, OpenLayers
-m.add_vector(geojson, name="points")
-
-# Or with GeoDataFrame (requires geopandas)
-import geopandas as gpd
-gdf = gpd.read_file("path/to/data.geojson")
-m.add_vector(gdf, name="polygons")
-```
-
-## Map Navigation
+Every widget exposes `m.layer(name)` returning a `LayerHandle` (which compares equal to its string ID for backward compatibility):
 
 ```python
-# Fly to location with animation
-m.fly_to(-122.4, 37.8, zoom=14)
+m = Map(center=[-122.4, 37.8], zoom=10)
+m.add_vector(gdf, name="parcels")
 
-# Fit to bounds [west, south, east, north]
-m.fit_bounds([-123, 37, -122, 38])
+handle = m.layer("parcels")
+handle.set_opacity(0.6).set_paint("fill-color", "#2563eb").show()
+print(handle.exists, handle.config)
+handle.remove()
 ```
 
-## Export to HTML
+!!! note "Popup and tooltip HTML escaping"
+    Marker popups and tooltips on MapLibre, Leaflet, and OpenLayers escape HTML by default so untrusted text cannot execute script. If you intentionally pass rich HTML markup (such as `<b>San Francisco</b>`), pass `allow_html=True` to `add_marker(...)` to render sanitized HTML.
+
+## Reactive Brushing & Async RPC Queries
+
+Subscribe to hover and selection traits or query rendered features asynchronously from Python:
 
 ```python
-# All map types support HTML export
-m.to_html("map.html", title="My Map")
+m.on_hover(lambda feat: print("Hovered:", feat.get("properties")))
+m.on_select(lambda feats: print("Selected count:", len(feats)))
+
+# Inside an async notebook cell (Jupyter supports top-level await):
+rendered = await m.query_rendered_features_async(layers=["parcels"])
+snapshot_data_url = await m.get_canvas_data_url_async()
 ```
+
+## Saving, Loading & Exporting
+
+```python
+# Standalone HTML
+m.to_html("map.html", title="My Interactive Map")
+
+# Static PNG and PDF with print cartography
+m.to_image("map.png", title="San Francisco", north_arrow=True, scale_bar=True)
+m.to_pdf("map.pdf", title="San Francisco", attribution="OpenStreetMap contributors")
+
+# Declarative JSON/YAML project serialization
+m.save("project.json")
+restored = Map.load("project.json")
+```
+
+For deeper guides, see [Data Pipelines](data_pipelines.md), [Geospatial Analytics & OGC](geospatial_analytics.md), [Export, Projects & Linked Maps](export_and_projects.md), and [Web App Frameworks](webapps.md).

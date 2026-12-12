@@ -1,0 +1,45 @@
+# Which Backend Should I Choose?
+
+`anymap-ts` ships nine distinct mapping backends behind a consistent Python widget API. Use this guide and capability matrix to choose the best engine for your project.
+
+## Quick Decision Guide
+
+- **General-purpose interactive maps, vector tiles, COG/Zarr/LiDAR/PMTiles, 3D terrain & globe:** Use **`Map` (`MapLibreMap`)**. Open-source, no API token required, and our most feature-rich backend.
+- **Commercial Mapbox Styles or Mapbox Studio tokens:** Use **`MapboxMap`**.
+- **Millions of GPU-accelerated points, arcs, hex bins, H3/S2/Quadkey, GeoArrow binary buffers, 3D views without MapLibre:** Use **`DeckGLMap`**.
+- **True 3D WGS84 globe, Cesium World Terrain, Google Photorealistic 3D Tiles, CZML/KML, glTF 3D models, clipping planes:** Use **`CesiumMap`**.
+- **Ultra-lightweight 2D maps, simple markers/shapes, smallest bundle size (~180 KB):** Use **`LeafletMap`**.
+- **Enterprise GIS projections, WMS/WMTS, vector tiles, graticules, rotation:** Use **`OpenLayersMap`**.
+- **Interactive no-code data exploration UI with built-in filters and time playback:** Use **`KeplerGLMap`**.
+- **High-density LiDAR point clouds (Potree 1.x / 2.0, Eye Dome Lighting, 3D clip boxes):** Use **`PotreeViewer`**.
+- **Full desktop-style web GIS workbench embedded via iframe (`postMessage` bridge):** Use **`GeoLibreMap`**.
+
+## Programmatic Discovery
+
+```python
+from anymap_ts import get_backend_capabilities, recommend_backend
+
+# Find backends supporting both COG rasters and 3D globe views
+print(recommend_backend(["cog_raster", "globe_3d"]))
+# ['maplibre', 'mapbox', 'geolibre', 'deckgl']
+
+# Inspect a specific backend
+print(get_backend_capabilities("cesium"))
+```
+
+## Feature Capability Matrix
+
+| Feature | MapLibre | Mapbox | DeckGL | Cesium | Leaflet | OpenLayers | KeplerGL | Potree | GeoLibre |
+|---|---|---|---|---|---|---|---|---|---|
+| Basemaps (`xyzservices`) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes |
+| GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes |
+| GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No |
+| GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes |
+| COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes |
+| 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes |
+| 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No |
+| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes |
+| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes |
+| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes |
+| Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) |
