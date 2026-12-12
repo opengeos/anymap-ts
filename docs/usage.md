@@ -13,6 +13,7 @@
 | `KeplerGLMap` | KeplerGL | Interactive data exploration UI with bidirectional camera/filter/selection sync |
 | `PotreeViewer` | Potree | High-density LiDAR point cloud visualization |
 | `GeoLibreMap` | GeoLibre | Full web GIS workbench embedded via `postMessage` bridge |
+| `GoogleMapsMap` | Google Maps JS API | Roadmap/satellite/hybrid/terrain, live traffic/transit/bicycling, Street View, GeoJSON, heatmaps |
 
 ## MapLibre GL JS (Default)
 
@@ -129,6 +130,18 @@ from anymap_ts import GeoLibreMap
 
 m = GeoLibreMap(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("OpenStreetMap")
+m
+```
+
+## Google Maps
+
+```python
+from anymap_ts import GoogleMapsMap
+
+# Reads GOOGLE_MAPS_API_KEY from the environment when api_key is omitted
+m = GoogleMapsMap(center=[-122.4194, 37.7749], zoom=12, map_type="hybrid", traffic=True)
+m.add_marker(-122.4194, 37.7749, popup="San Francisco")
+m.add_layer_control()
 m
 ```
 

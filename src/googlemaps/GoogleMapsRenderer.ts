@@ -1,0 +1,1117 @@
+/**
+ * Google Maps JavaScript API renderer implementation for anymap-ts.
+ *
+ * Note: anymap-ts uses [lng, lat] coordinate order across all backends; this
+ * renderer converts to Google Maps' { lat, lng } format internally.
+ */
+
+import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
+import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
+import type { MapWidgetModel } from '../types/anywidget';
+import type {
+  GoogleDataLayer,
+  GoogleImageMapType,
+  GoogleInfoWindowInstance,
+  GoogleLatLng,
+  GoogleLatLngLiteral,
+  GoogleMapInstance,
+  GoogleMapTypeId,
+  GoogleMapsEventListener,
+  GoogleMapsNamespace,
+  GoogleMarkerInstance,
+  GoogleOverlayInstance,
+} from '../types/googlemaps';
+import { loadGoogleMaps } from './googleMapsLoader';
+
+interface TrackedLayer {
+  id: string;
+  kind: 'geojson' | 'tile' | 'shape' | 'image' | 'heatmap';
+  visible: boolean;
+  opacity: number;
+  dataLayer?: GoogleDataLayer;
+  tileLayer?: GoogleImageMapType;
+  overlay?: GoogleOverlayInstance;
+  style?: Record<string, unknown>;
+}
+
+const POSITION_STYLES: Record<string, string> = {
+  'top-left': 'top:10px;left:10px;',
+  'top-right': 'top:10px;right:10px;',
+  'bottom-left': 'bottom:24px;left:10px;',
+  'bottom-right': 'bottom:24px;right:10px;',
+};
+
+/**
+ * Google Maps JS API renderer extending BaseMapRenderer.
+ */
+export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
+  private gmaps: GoogleMapsNamespace | null = null;
+  private trackedLayers: globalThis.Map<string, TrackedLayer> = new globalThis.Map();
+  private markersMap: globalThis.Map<string, GoogleMarkerInstance> = new globalThis.Map();
+  private listeners: GoogleMapsEventListener[] = [];
+  private activeInfoWindow: GoogleInfoWindowInstance | null = null;
+  private trafficLayer: GoogleOverlayInstance | null = null;
+  private transitLayer: GoogleOverlayInstance | null = null;
+  private bicyclingLayer: GoogleOverlayInstance | null = null;
+  private layerControlEl: HTMLElement | null = null;
+  private legendElements: globalThis.Map<string, HTMLElement> = new globalThis.Map();
+  private isSyncingFromMap = false;
+  private isDestroyed = false;
+
+  constructor(model: MapWidgetModel, el: HTMLElement) {
+    super(model, el);
+    this.registerMethods();
+  }
+
+  async initialize(): Promise<void> {
+    this.createMapContainer();
+    if (this.mapContainer) {
+      this.mapContainer.classList.add('anymap-googlemaps-container');
+    }
+
+    const apiKey = String(this.model.get('api_key') || '').trim();
+    try {
+      this.gmaps = await loadGoogleMaps({ apiKey });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.renderErrorBanner(msg);
+      this.sendEvent('error', { message: msg });
+      return;
+    }
+
+    if (this.isDestroyed || !this.mapContainer) return;
+
+    this.map = this.createMap();
+    this.setupMapEvents();
+    this.setupModelListeners();
+    this.isMapReady = true;
+
+    // Apply initial Google-specific layer toggles if set on traits
+    if (this.model.get('traffic_enabled')) {
+      this.handleSetTrafficLayer([], { visible: true });
+    }
+    if (this.model.get('transit_enabled')) {
+      this.handleSetTransitLayer([], { visible: true });
+    }
+    if (this.model.get('bicycling_enabled')) {
+      this.handleSetBicyclingLayer([], { visible: true });
+    }
+
+    this.processJsCalls();
+    this.processPendingCalls();
+    await this.flushCallQueue();
+    this.syncCameraToModel();
+    this.sendEvent('load', {});
+  }
+
+  protected createMap(): GoogleMapInstance {
+    if (!this.gmaps || !this.mapContainer) {
+      throw new Error('Google Maps API or container not initialized');
+    }
+    const center = (this.model.get('center') as [number, number]) || [0, 0];
+    const zoom = Number(this.model.get('zoom') ?? 2);
+    const mapTypeId = (String(this.model.get('map_type') || 'roadmap') as GoogleMapTypeId);
+    const tilt = Number(this.model.get('tilt') ?? 0);
+    const heading = Number(this.model.get('heading') ?? 0);
+    const mapId = String(this.model.get('map_id') || '').trim();
+    const styles = this.model.get('map_styles');
+
+    const mapOptions: Record<string, unknown> = {
+      center: { lat: Number(center[1]), lng: Number(center[0]) },
+      zoom,
+      mapTypeId,
+      tilt,
+      heading,
+    };
+    if (mapId) {
+      mapOptions.mapId = mapId;
+    }
+    if (Array.isArray(styles) && styles.length > 0 && !mapId) {
+      mapOptions.styles = styles;
+    }
+
+    return new this.gmaps.Map(this.mapContainer, mapOptions);
+  }
+
+  private renderErrorBanner(message: string): void {
+    if (!this.mapContainer) return;
+    this.mapContainer.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'anymap-googlemaps-error';
+    const heading = document.createElement('h3');
+    heading.textContent = 'Google Maps could not be initialized';
+    const body = document.createElement('p');
+    body.textContent = message;
+    box.appendChild(heading);
+    box.appendChild(body);
+    this.mapContainer.appendChild(box);
+  }
+
+  private setupMapEvents(): void {
+    if (!this.map) return;
+
+    this.listeners.push(
+      this.map.addListener('click', (e) => {
+        if (!e.latLng) return;
+        const lng = e.latLng.lng();
+        const lat = e.latLng.lat();
+        this.model.set('clicked', { lng, lat });
+        this.sendEvent('click', { lngLat: [lng, lat] });
+        this.model.save_changes();
+      }),
+    );
+
+    this.listeners.push(
+      this.map.addListener('idle', () => {
+        this.syncCameraToModel(true);
+      }),
+    );
+
+    this.listeners.push(
+      this.map.addListener('zoom_changed', () => {
+        if (!this.map) return;
+        const zoom = this.map.getZoom();
+        if (typeof zoom === 'number') {
+          this.sendEvent('zoomend', { zoom });
+        }
+      }),
+    );
+  }
+
+  private syncCameraToModel(emitMoveEnd = false): void {
+    if (!this.map || this.isDestroyed) return;
+    const center = this.map.getCenter();
+    const zoom = this.map.getZoom();
+    const boundsObj = this.map.getBounds();
+
+    this.isSyncingFromMap = true;
+    try {
+      if (center) {
+        const c: [number, number] = [center.lng(), center.lat()];
+        this.model.set('current_center', c);
+      }
+      if (typeof zoom === 'number') {
+        this.model.set('current_zoom', zoom);
+      }
+      let boundsArr: [number, number, number, number] | undefined;
+      if (boundsObj) {
+        const sw = boundsObj.getSouthWest();
+        const ne = boundsObj.getNorthEast();
+        boundsArr = [sw.lng(), sw.lat(), ne.lng(), ne.lat()];
+        this.model.set('current_bounds', boundsArr);
+        this.model.set('viewport_bounds', boundsArr);
+      }
+      this.model.save_changes();
+
+      if (emitMoveEnd && center) {
+        this.sendEvent('moveend', {
+          center: [center.lng(), center.lat()],
+          zoom,
+          bounds: boundsArr,
+        });
+      }
+    } finally {
+      this.isSyncingFromMap = false;
+    }
+  }
+
+  protected override setupModelListeners(): void {
+    super.setupModelListeners();
+
+    const onMapType = (): void => {
+      if (!this.map) return;
+      const mt = String(this.model.get('map_type') || 'roadmap');
+      this.map.setMapTypeId(mt);
+    };
+    const onTilt = (): void => {
+      if (!this.map) return;
+      this.map.setTilt(Number(this.model.get('tilt') ?? 0));
+    };
+    const onHeading = (): void => {
+      if (!this.map) return;
+      this.map.setHeading(Number(this.model.get('heading') ?? 0));
+    };
+
+    this.model.on('change:map_type', onMapType);
+    this.model.on('change:tilt', onTilt);
+    this.model.on('change:heading', onHeading);
+    this.modelListeners.push(
+      () => this.model.off('change:map_type', onMapType),
+      () => this.model.off('change:tilt', onTilt),
+      () => this.model.off('change:heading', onHeading),
+    );
+  }
+
+  protected onCenterChange(): void {
+    if (!this.map || this.isSyncingFromMap) return;
+    const center = this.model.get('center') as [number, number];
+    if (Array.isArray(center) && center.length >= 2) {
+      this.map.setCenter({ lat: Number(center[1]), lng: Number(center[0]) });
+    }
+  }
+
+  protected onZoomChange(): void {
+    if (!this.map || this.isSyncingFromMap) return;
+    const zoom = Number(this.model.get('zoom'));
+    if (Number.isFinite(zoom)) {
+      this.map.setZoom(zoom);
+    }
+  }
+
+  protected onStyleChange(): void {
+    if (!this.map) return;
+    const style = this.model.get('style');
+    if (typeof style === 'string') {
+      const lower = style.toLowerCase();
+      if (['roadmap', 'satellite', 'hybrid', 'terrain'].includes(lower)) {
+        this.map.setMapTypeId(lower as GoogleMapTypeId);
+      }
+    }
+  }
+
+  private registerMethods(): void {
+    this.registerMethod('setCenter', this.handleSetCenter.bind(this));
+    this.registerMethod('setZoom', this.handleSetZoom.bind(this));
+    this.registerMethod('flyTo', this.handleFlyTo.bind(this));
+    this.registerMethod('fitBounds', this.handleFitBounds.bind(this));
+    this.registerMethod('setMapType', this.handleSetMapType.bind(this));
+    this.registerMethod('setTilt', this.handleSetTilt.bind(this));
+    this.registerMethod('setHeading', this.handleSetHeading.bind(this));
+    this.registerMethod('setMapStyles', this.handleSetMapStyles.bind(this));
+
+    // Basemap / Tile layers
+    this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
+    this.registerMethod('addBasemap', this.handleAddBasemap.bind(this));
+    this.registerMethod('removeTileLayer', this.handleRemoveLayer.bind(this));
+
+    // GeoJSON / Vector layers
+    this.registerMethod('addGeoJSON', this.handleAddGeoJSON.bind(this));
+    this.registerMethod('removeLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('setVisibility', this.handleSetVisibility.bind(this));
+    this.registerMethod('setOpacity', this.handleSetOpacity.bind(this));
+
+    // Markers & InfoWindow
+    this.registerMethod('addMarker', this.handleAddMarker.bind(this));
+    this.registerMethod('removeMarker', this.handleRemoveMarker.bind(this));
+    this.registerMethod('showPopup', this.handleShowPopup.bind(this));
+
+    // Shapes & Image overlay & Heatmap
+    this.registerMethod('addPolyline', this.handleAddPolyline.bind(this));
+    this.registerMethod('addPolygon', this.handleAddPolygon.bind(this));
+    this.registerMethod('addCircle', this.handleAddCircle.bind(this));
+    this.registerMethod('addRectangle', this.handleAddRectangle.bind(this));
+    this.registerMethod('addImageOverlay', this.handleAddImageOverlay.bind(this));
+    this.registerMethod('addHeatmap', this.handleAddHeatmap.bind(this));
+
+    // Google Maps native layers & Street View
+    this.registerMethod('setTrafficLayer', this.handleSetTrafficLayer.bind(this));
+    this.registerMethod('setTransitLayer', this.handleSetTransitLayer.bind(this));
+    this.registerMethod('setBicyclingLayer', this.handleSetBicyclingLayer.bind(this));
+    this.registerMethod('setStreetView', this.handleSetStreetView.bind(this));
+
+    // UI Controls
+    this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', this.handleRemoveLayerControl.bind(this));
+    this.registerMethod('addLegend', this.handleAddLegend.bind(this));
+    this.registerMethod('removeLegend', this.handleRemoveLegend.bind(this));
+  }
+
+  // -------------------------------------------------------------------------
+  // Navigation & View Handlers
+  // -------------------------------------------------------------------------
+
+  private handleSetCenter(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const lng = Number(args[0] ?? kwargs.lng ?? 0);
+    const lat = Number(args[1] ?? kwargs.lat ?? 0);
+    this.map.setCenter({ lat, lng });
+  }
+
+  private handleSetZoom(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const zoom = Number(args[0] ?? kwargs.zoom ?? 2);
+    this.map.setZoom(zoom);
+  }
+
+  private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const lng = Number(args[0] ?? kwargs.lng ?? 0);
+    const lat = Number(args[1] ?? kwargs.lat ?? 0);
+    this.map.panTo({ lat, lng });
+    if (kwargs.zoom !== undefined && kwargs.zoom !== null) {
+      this.map.setZoom(Number(kwargs.zoom));
+    }
+    if (kwargs.tilt !== undefined && kwargs.tilt !== null) {
+      this.map.setTilt(Number(kwargs.tilt));
+    }
+    if (kwargs.heading !== undefined && kwargs.heading !== null) {
+      this.map.setHeading(Number(kwargs.heading));
+    }
+  }
+
+  private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const bounds = (args[0] || kwargs.bounds) as [number, number, number, number] | undefined;
+    if (!Array.isArray(bounds) || bounds.length < 4) return;
+    const [west, south, east, north] = bounds.map(Number);
+    const padding = kwargs.padding !== undefined ? Number(kwargs.padding) : 50;
+    this.map.fitBounds({ south, west, north, east }, padding);
+  }
+
+  private handleSetMapType(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const mapType = String(args[0] || kwargs.mapType || 'roadmap') as GoogleMapTypeId;
+    this.map.setMapTypeId(mapType);
+  }
+
+  private handleSetTilt(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    this.map.setTilt(Number(args[0] ?? kwargs.tilt ?? 0));
+  }
+
+  private handleSetHeading(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    this.map.setHeading(Number(args[0] ?? kwargs.heading ?? 0));
+  }
+
+  private handleSetMapStyles(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const styles = args[0] ?? kwargs.styles ?? null;
+    this.map.setOptions({ styles });
+  }
+
+  // -------------------------------------------------------------------------
+  // Tile & Basemap Layers
+  // -------------------------------------------------------------------------
+
+  private handleAddBasemap(args: unknown[], kwargs: Record<string, unknown>): void {
+    const url = String(args[0] || kwargs.url || '');
+    const mapType = String(kwargs.mapType || '').toLowerCase();
+    if (mapType && ['roadmap', 'satellite', 'hybrid', 'terrain'].includes(mapType)) {
+      this.map?.setMapTypeId(mapType as GoogleMapTypeId);
+      return;
+    }
+    if (url) {
+      this.handleAddTileLayer([url], kwargs);
+    }
+  }
+
+  private handleAddTileLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const urlTemplate = String(args[0] || kwargs.url || '');
+    const id = String(kwargs.name || kwargs.id || `tile-${Date.now()}`);
+    const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 1.0;
+    if (!urlTemplate) return;
+
+    this.handleRemoveLayer([id], {});
+
+    const gmaps = this.gmaps;
+    const imageMapType = new gmaps.ImageMapType({
+      getTileUrl: (coord: { x: number; y: number }, zoom: number) => {
+        const tilesPerGlobe = 1 << zoom;
+        if (coord.y < 0 || coord.y >= tilesPerGlobe) return null;
+        const x = ((coord.x % tilesPerGlobe) + tilesPerGlobe) % tilesPerGlobe;
+        return urlTemplate
+          .replace(/\{z\}/gi, String(zoom))
+          .replace(/\{x\}/gi, String(x))
+          .replace(/\{y\}/gi, String(coord.y))
+          .replace(/\{s\}/gi, 'a');
+      },
+      tileSize: new gmaps.Size(256, 256),
+      maxZoom: Number(kwargs.maxZoom ?? 20),
+      minZoom: Number(kwargs.minZoom ?? 0),
+      opacity,
+      name: id,
+    });
+
+    this.map.overlayMapTypes.push(imageMapType);
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'tile',
+      visible: true,
+      opacity,
+      tileLayer: imageMapType,
+    });
+    this.refreshLayerControl();
+  }
+
+  // -------------------------------------------------------------------------
+  // GeoJSON Layer
+  // -------------------------------------------------------------------------
+
+  private handleAddGeoJSON(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const data = kwargs.data as Record<string, unknown> | undefined;
+    const id = String(kwargs.name || kwargs.id || `geojson-${Date.now()}`);
+    if (!data) return;
+
+    this.handleRemoveLayer([id], {});
+
+    const dataLayer = new this.gmaps.Data({ map: this.map });
+    dataLayer.addGeoJson(data);
+
+    const style = (kwargs.style as Record<string, unknown>) || {};
+    const fillOpacity =
+      typeof style.fillOpacity === 'number'
+        ? style.fillOpacity
+        : typeof style.opacity === 'number'
+          ? style.opacity
+          : 0.5;
+    const strokeOpacity = typeof style.strokeOpacity === 'number' ? style.strokeOpacity : 0.9;
+
+    dataLayer.setStyle({
+      fillColor: typeof style.fillColor === 'string' ? style.fillColor : '#3388ff',
+      fillOpacity,
+      strokeColor: typeof style.strokeColor === 'string' ? style.strokeColor : '#1d4ed8',
+      strokeOpacity,
+      strokeWeight: typeof style.strokeWeight === 'number' ? style.strokeWeight : 2,
+      visible: true,
+    });
+
+    const popupProps = kwargs.popupProperties as string[] | boolean | undefined;
+    if (popupProps !== false) {
+      dataLayer.addListener('click', (e) => {
+        if (!e.latLng || !this.map) return;
+        const rows: string[] = [];
+        const allowed = Array.isArray(popupProps) ? new Set(popupProps) : null;
+        e.feature.forEachProperty((val, key) => {
+          if (allowed && !allowed.has(key)) return;
+          rows.push(`<strong>${escapeHtml(key)}:</strong> ${escapeHtml(String(val ?? ''))}`);
+        });
+        if (rows.length > 0) {
+          this.openInfoWindow(
+            { lat: e.latLng.lat(), lng: e.latLng.lng() },
+            rows.join('<br>'),
+            true,
+          );
+        }
+      });
+    }
+
+    dataLayer.addListener('mouseover', (e) => {
+      const props: Record<string, unknown> = {};
+      e.feature.forEachProperty((val, key) => {
+        props[key] = val;
+      });
+      this.setHoveredFeature({ layer: id, id: e.feature.getId(), properties: props });
+    });
+
+    dataLayer.addListener('mouseout', () => {
+      this.setHoveredFeature(null);
+    });
+
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'geojson',
+      visible: true,
+      opacity: fillOpacity,
+      dataLayer,
+      style,
+    });
+
+    if (kwargs.fitBounds && Array.isArray(kwargs.bounds) && kwargs.bounds.length === 4) {
+      this.handleFitBounds([kwargs.bounds], {});
+    }
+    this.refreshLayerControl();
+  }
+
+  // -------------------------------------------------------------------------
+  // Markers & Popups (XSS-safe)
+  // -------------------------------------------------------------------------
+
+  private openInfoWindow(
+    position: GoogleLatLngLiteral,
+    content: string,
+    alreadySafeHtml: boolean,
+    anchor?: GoogleMarkerInstance,
+  ): void {
+    if (!this.map || !this.gmaps) return;
+    if (this.activeInfoWindow) {
+      this.activeInfoWindow.close();
+    }
+    const iw = new this.gmaps.InfoWindow();
+    const container = document.createElement('div');
+    container.style.cssText = 'font-size:13px;color:#0f172a;max-width:280px;';
+    if (alreadySafeHtml) {
+      container.innerHTML = renderSafeHtml(content, true);
+    } else {
+      container.textContent = content;
+    }
+    iw.setContent(container);
+    if (anchor) {
+      iw.open({ map: this.map, anchor });
+    } else {
+      iw.setPosition(position);
+      iw.open({ map: this.map });
+    }
+    this.activeInfoWindow = iw;
+  }
+
+  private handleAddMarker(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const lng = Number(args[0] ?? kwargs.lng ?? 0);
+    const lat = Number(args[1] ?? kwargs.lat ?? 0);
+    const id = String(kwargs.id || `marker-${Date.now()}-${this.markersMap.size}`);
+
+    this.handleRemoveMarker([id], {});
+
+    const markerOpts: Record<string, unknown> = {
+      position: { lat, lng },
+      map: this.map,
+      draggable: Boolean(kwargs.draggable),
+    };
+    if (typeof kwargs.title === 'string' && kwargs.title) {
+      markerOpts.title = kwargs.title;
+    } else if (typeof kwargs.tooltip === 'string' && kwargs.tooltip) {
+      markerOpts.title = kwargs.tooltip;
+    }
+    if (typeof kwargs.label === 'string' && kwargs.label) {
+      markerOpts.label = kwargs.label;
+    }
+
+    const marker = new this.gmaps.Marker(markerOpts);
+    const popup = kwargs.popup as string | undefined;
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (popup) {
+      marker.addListener('click', () => {
+        this.openInfoWindow({ lat, lng }, popup, allowHtml, marker);
+      });
+    }
+
+    this.markersMap.set(id, marker);
+  }
+
+  private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(args[0] || kwargs.id || '');
+    const marker = this.markersMap.get(id);
+    if (marker) {
+      marker.setMap(null);
+      this.markersMap.delete(id);
+    }
+  }
+
+  private handleShowPopup(args: unknown[], kwargs: Record<string, unknown>): void {
+    const lng = Number(args[0] ?? kwargs.lng ?? 0);
+    const lat = Number(args[1] ?? kwargs.lat ?? 0);
+    const content = String(args[2] ?? kwargs.content ?? '');
+    const allowHtml = Boolean(kwargs.allowHtml);
+    if (!content) return;
+    this.openInfoWindow({ lat, lng }, content, allowHtml);
+  }
+
+  // -------------------------------------------------------------------------
+  // Shapes, GroundOverlay, Heatmap
+  // -------------------------------------------------------------------------
+
+  private handleAddPolyline(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const coords = (kwargs.coordinates as Array<[number, number]>) || [];
+    const id = String(kwargs.name || kwargs.id || `polyline-${Date.now()}`);
+    this.handleRemoveLayer([id], {});
+
+    const path = coords.map(([lng, lat]) => ({ lat: Number(lat), lng: Number(lng) }));
+    const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.9;
+    const overlay = new this.gmaps.Polyline({
+      path,
+      map: this.map,
+      strokeColor: String(kwargs.color || '#2563eb'),
+      strokeOpacity: opacity,
+      strokeWeight: Number(kwargs.weight ?? 3),
+    });
+    this.trackedLayers.set(id, { id, kind: 'shape', visible: true, opacity, overlay });
+    this.refreshLayerControl();
+  }
+
+  private handleAddPolygon(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const coords = (kwargs.coordinates as Array<[number, number]>) || [];
+    const id = String(kwargs.name || kwargs.id || `polygon-${Date.now()}`);
+    this.handleRemoveLayer([id], {});
+
+    const paths = coords.map(([lng, lat]) => ({ lat: Number(lat), lng: Number(lng) }));
+    const fillOpacity = kwargs.fillOpacity !== undefined ? Number(kwargs.fillOpacity) : 0.35;
+    const overlay = new this.gmaps.Polygon({
+      paths,
+      map: this.map,
+      strokeColor: String(kwargs.color || '#2563eb'),
+      strokeOpacity: Number(kwargs.opacity ?? 0.9),
+      strokeWeight: Number(kwargs.weight ?? 2),
+      fillColor: String(kwargs.fillColor || kwargs.color || '#3b82f6'),
+      fillOpacity,
+    });
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'shape',
+      visible: true,
+      opacity: fillOpacity,
+      overlay,
+    });
+    this.refreshLayerControl();
+  }
+
+  private handleAddCircle(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const lng = Number(kwargs.lng ?? 0);
+    const lat = Number(kwargs.lat ?? 0);
+    const radius = Number(kwargs.radius ?? 1000);
+    const id = String(kwargs.name || kwargs.id || `circle-${Date.now()}`);
+    this.handleRemoveLayer([id], {});
+
+    const fillOpacity = kwargs.fillOpacity !== undefined ? Number(kwargs.fillOpacity) : 0.35;
+    const overlay = new this.gmaps.Circle({
+      center: { lat, lng },
+      radius,
+      map: this.map,
+      strokeColor: String(kwargs.color || '#2563eb'),
+      strokeOpacity: Number(kwargs.opacity ?? 0.9),
+      strokeWeight: Number(kwargs.weight ?? 2),
+      fillColor: String(kwargs.fillColor || kwargs.color || '#3b82f6'),
+      fillOpacity,
+    });
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'shape',
+      visible: true,
+      opacity: fillOpacity,
+      overlay,
+    });
+    this.refreshLayerControl();
+  }
+
+  private handleAddRectangle(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const bounds = kwargs.bounds as [number, number, number, number] | undefined;
+    if (!Array.isArray(bounds) || bounds.length !== 4) return;
+    const [west, south, east, north] = bounds.map(Number);
+    const id = String(kwargs.name || kwargs.id || `rectangle-${Date.now()}`);
+    this.handleRemoveLayer([id], {});
+
+    const fillOpacity = kwargs.fillOpacity !== undefined ? Number(kwargs.fillOpacity) : 0.3;
+    const overlay = new this.gmaps.Rectangle({
+      bounds: { north, south, east, west },
+      map: this.map,
+      strokeColor: String(kwargs.color || '#2563eb'),
+      strokeOpacity: Number(kwargs.opacity ?? 0.9),
+      strokeWeight: Number(kwargs.weight ?? 2),
+      fillColor: String(kwargs.fillColor || kwargs.color || '#3b82f6'),
+      fillOpacity,
+    });
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'shape',
+      visible: true,
+      opacity: fillOpacity,
+      overlay,
+    });
+    this.refreshLayerControl();
+  }
+
+  private handleAddImageOverlay(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const url = String(kwargs.url || '');
+    const bounds = kwargs.bounds as [number, number, number, number] | undefined;
+    if (!url || !Array.isArray(bounds) || bounds.length !== 4) return;
+    const [west, south, east, north] = bounds.map(Number);
+    const id = String(kwargs.name || kwargs.id || `image-${Date.now()}`);
+    const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.85;
+    this.handleRemoveLayer([id], {});
+
+    const overlay = new this.gmaps.GroundOverlay(
+      url,
+      { north, south, east, west },
+      { opacity },
+    );
+    overlay.setMap(this.map);
+    this.trackedLayers.set(id, { id, kind: 'image', visible: true, opacity, overlay });
+    this.refreshLayerControl();
+  }
+
+  private handleAddHeatmap(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const points = (kwargs.data as Array<[number, number, number?]>) || [];
+    const id = String(kwargs.name || kwargs.id || `heatmap-${Date.now()}`);
+    this.handleRemoveLayer([id], {});
+
+    const createHeatmap = (
+      HeatmapCtor: new (options: Record<string, unknown>) => GoogleOverlayInstance,
+    ): void => {
+      if (!this.gmaps || !this.map || this.isDestroyed) return;
+      const gmaps = this.gmaps;
+      const data = points.map((pt) => {
+        const loc = new gmaps.LatLng(Number(pt[1]), Number(pt[0]));
+        return pt.length >= 3 && pt[2] !== undefined
+          ? { location: loc, weight: Number(pt[2]) }
+          : loc;
+      });
+
+      const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.7;
+      const overlay = new HeatmapCtor({
+        data,
+        map: this.map,
+        radius: Number(kwargs.radius ?? 20),
+        opacity,
+        dissipating: kwargs.dissipating !== false,
+        ...(kwargs.maxIntensity !== undefined && kwargs.maxIntensity !== null
+          ? { maxIntensity: Number(kwargs.maxIntensity) }
+          : {}),
+      });
+      this.trackedLayers.set(id, { id, kind: 'heatmap', visible: true, opacity, overlay });
+      this.refreshLayerControl();
+    };
+
+    const existingCtor = this.gmaps.visualization?.HeatmapLayer;
+    if (existingCtor) {
+      createHeatmap(existingCtor);
+      return;
+    }
+
+    if (typeof this.gmaps.importLibrary === 'function') {
+      const importLib = this.gmaps.importLibrary.bind(this.gmaps);
+      this.runDetached(
+        'addHeatmap',
+        importLib('visualization').then((viz) => {
+          const Ctor = viz.HeatmapLayer as
+            | (new (options: Record<string, unknown>) => GoogleOverlayInstance)
+            | undefined;
+          if (Ctor) createHeatmap(Ctor);
+        }),
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Google Native Layers & Street View
+  // -------------------------------------------------------------------------
+
+  private handleSetTrafficLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const visible = Boolean(args[0] ?? kwargs.visible ?? true);
+    if (!this.trafficLayer && visible) {
+      this.trafficLayer = new this.gmaps.TrafficLayer();
+    }
+    this.trafficLayer?.setMap(visible ? this.map : null);
+  }
+
+  private handleSetTransitLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const visible = Boolean(args[0] ?? kwargs.visible ?? true);
+    if (!this.transitLayer && visible) {
+      this.transitLayer = new this.gmaps.TransitLayer();
+    }
+    this.transitLayer?.setMap(visible ? this.map : null);
+  }
+
+  private handleSetBicyclingLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map || !this.gmaps) return;
+    const visible = Boolean(args[0] ?? kwargs.visible ?? true);
+    if (!this.bicyclingLayer && visible) {
+      this.bicyclingLayer = new this.gmaps.BicyclingLayer();
+    }
+    this.bicyclingLayer?.setMap(visible ? this.map : null);
+  }
+
+  private handleSetStreetView(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const sv = this.map.getStreetView();
+    const visible = kwargs.visible !== false;
+    if (visible && kwargs.lng !== undefined && kwargs.lat !== undefined) {
+      sv.setPosition({ lat: Number(kwargs.lat), lng: Number(kwargs.lng) });
+      sv.setPov({
+        heading: Number(kwargs.heading ?? 0),
+        pitch: Number(kwargs.pitch ?? 0),
+      });
+    }
+    sv.setVisible(visible);
+  }
+
+  // -------------------------------------------------------------------------
+  // Layer Visibility, Opacity & Removal
+  // -------------------------------------------------------------------------
+
+  private removeTileFromOverlayArray(tileLayer: GoogleImageMapType): void {
+    if (!this.map) return;
+    const arr = this.map.overlayMapTypes;
+    for (let i = arr.getLength() - 1; i >= 0; i--) {
+      if (arr.getAt(i) === tileLayer) {
+        arr.removeAt(i);
+      }
+    }
+  }
+
+  private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(args[0] || kwargs.id || kwargs.name || '');
+    const entry = this.trackedLayers.get(id);
+    if (!entry) return;
+    if (entry.dataLayer) entry.dataLayer.setMap(null);
+    if (entry.overlay) entry.overlay.setMap(null);
+    if (entry.tileLayer) this.removeTileFromOverlayArray(entry.tileLayer);
+    this.trackedLayers.delete(id);
+    this.refreshLayerControl();
+  }
+
+  private handleSetVisibility(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = String(args[0] || kwargs.id || kwargs.name || '');
+    const visible = Boolean(args[1] ?? kwargs.visible ?? true);
+    const entry = this.trackedLayers.get(id);
+    if (!entry) return;
+    entry.visible = visible;
+    if (entry.dataLayer) {
+      entry.dataLayer.setMap(visible ? this.map : null);
+    } else if (entry.overlay) {
+      entry.overlay.setMap(visible ? this.map : null);
+    } else if (entry.tileLayer) {
+      this.removeTileFromOverlayArray(entry.tileLayer);
+      if (visible) {
+        this.map.overlayMapTypes.push(entry.tileLayer);
+      }
+    }
+    this.refreshLayerControl();
+  }
+
+  private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(args[0] || kwargs.id || kwargs.name || '');
+    const opacity = Math.max(0, Math.min(1, Number(args[1] ?? kwargs.opacity ?? 1)));
+    const entry = this.trackedLayers.get(id);
+    if (!entry) return;
+    entry.opacity = opacity;
+    if (entry.dataLayer) {
+      const style = entry.style || {};
+      entry.dataLayer.setStyle({
+        fillColor: typeof style.fillColor === 'string' ? style.fillColor : '#3388ff',
+        fillOpacity: opacity,
+        strokeColor: typeof style.strokeColor === 'string' ? style.strokeColor : '#1d4ed8',
+        strokeOpacity: opacity,
+        strokeWeight: typeof style.strokeWeight === 'number' ? style.strokeWeight : 2,
+      });
+    } else if (entry.tileLayer && typeof entry.tileLayer.setOpacity === 'function') {
+      entry.tileLayer.setOpacity(opacity);
+    } else if (entry.overlay) {
+      if (typeof entry.overlay.setOpacity === 'function') {
+        entry.overlay.setOpacity(opacity);
+      } else if (typeof entry.overlay.setOptions === 'function') {
+        entry.overlay.setOptions({ opacity, fillOpacity: opacity, strokeOpacity: opacity });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // UI Controls (Layer Control & Legend)
+  // -------------------------------------------------------------------------
+
+  private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    this.handleRemoveLayerControl([], {});
+    const pos = String(kwargs.position || 'top-right');
+    const el = document.createElement('div');
+    el.className = 'anymap-googlemaps-layer-control';
+    el.style.cssText = POSITION_STYLES[pos] || POSITION_STYLES['top-right'];
+    this.mapContainer.appendChild(el);
+    this.layerControlEl = el;
+    this.refreshLayerControl();
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControlEl) return;
+    this.layerControlEl.textContent = '';
+
+    const title = document.createElement('div');
+    title.className = 'anymap-googlemaps-layer-control-title';
+    title.textContent = 'Layers';
+    this.layerControlEl.appendChild(title);
+
+    if (this.trackedLayers.size === 0) {
+      const empty = document.createElement('div');
+      empty.style.color = '#64748b';
+      empty.textContent = 'No overlay layers';
+      this.layerControlEl.appendChild(empty);
+      return;
+    }
+
+    for (const [id, entry] of this.trackedLayers.entries()) {
+      const row = document.createElement('label');
+      row.className = 'anymap-googlemaps-layer-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = entry.visible;
+      cb.addEventListener('change', () => {
+        this.handleSetVisibility([id, cb.checked], {});
+      });
+      const span = document.createElement('span');
+      span.textContent = id;
+      row.appendChild(cb);
+      row.appendChild(span);
+      this.layerControlEl.appendChild(row);
+    }
+  }
+
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.layerControlEl) {
+      this.layerControlEl.remove();
+      this.layerControlEl = null;
+    }
+  }
+
+  private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.mapContainer) return;
+    const id = String(kwargs.id || 'legend');
+    this.handleRemoveLegend([], { id });
+
+    const pos = String(kwargs.position || 'bottom-right');
+    const titleText = String(kwargs.title || 'Legend');
+    const items = (kwargs.items as Array<{ label: string; color: string }>) || [];
+
+    const el = document.createElement('div');
+    el.className = 'anymap-legend anymap-googlemaps-legend';
+    el.style.cssText = POSITION_STYLES[pos] || POSITION_STYLES['bottom-right'];
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'anymap-googlemaps-legend-title';
+    titleEl.textContent = titleText;
+    el.appendChild(titleEl);
+
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'anymap-googlemaps-legend-item';
+      const swatch = document.createElement('span');
+      swatch.className = 'anymap-googlemaps-legend-swatch';
+      swatch.style.backgroundColor = sanitizeCssColor(item.color || '#3388ff');
+      const label = document.createElement('span');
+      label.textContent = String(item.label || '');
+      row.appendChild(swatch);
+      row.appendChild(label);
+      el.appendChild(row);
+    }
+
+    this.mapContainer.appendChild(el);
+    this.legendElements.set(id, el);
+  }
+
+  private handleRemoveLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(kwargs.id || 'legend');
+    const el = this.legendElements.get(id);
+    if (el) {
+      el.remove();
+      this.legendElements.delete(id);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Spatial Box/Lasso Selection
+  // -------------------------------------------------------------------------
+
+  protected override onSpatialSelection(
+    geom: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map || !this.mapContainer) return;
+    const bounds = this.map.getBounds();
+    if (!bounds) return;
+
+    const rect = this.mapContainer.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const sw = bounds.getSouthWest();
+    const ne = bounds.getNorthEast();
+    const minLng = sw.lng();
+    const maxLng = ne.lng();
+    const minLat = sw.lat();
+    const maxLat = ne.lat();
+
+    const toPixel = (ll: GoogleLatLng): [number, number] => {
+      const x = ((ll.lng() - minLng) / Math.max(1e-9, maxLng - minLng)) * w;
+      const y = ((maxLat - ll.lat()) / Math.max(1e-9, maxLat - minLat)) * h;
+      return [x, y];
+    };
+
+    const [minX, minY, maxX, maxY] = geom.bbox;
+    const allowed = targetLayers && targetLayers.length > 0 ? new Set(targetLayers) : null;
+    const matched: Array<Record<string, unknown>> = [];
+
+    for (const [id, entry] of this.trackedLayers.entries()) {
+      if (allowed && !allowed.has(id)) continue;
+      if (!entry.visible || !entry.dataLayer) continue;
+
+      entry.dataLayer.forEach((feat) => {
+        const g = feat.getGeometry();
+        if (!g || typeof g.forEachLatLng !== 'function') return;
+        let hit = false;
+        g.forEachLatLng((ll) => {
+          if (hit) return;
+          const [px, py] = toPixel(ll);
+          if (px < minX || px > maxX || py < minY || py > maxY) return;
+          if (geom.mode === 'lasso' && geom.polygon.length >= 3) {
+            if (!pointInPolygon(px, py, geom.polygon)) return;
+          }
+          hit = true;
+        });
+        if (hit) {
+          const props: Record<string, unknown> = {};
+          feat.forEachProperty((val, key) => {
+            props[key] = val;
+          });
+          matched.push({ layer: id, id: feat.getId(), properties: props });
+        }
+      });
+    }
+
+    this.setSelectedFeatures(matched);
+  }
+
+  // -------------------------------------------------------------------------
+  // Cleanup
+  // -------------------------------------------------------------------------
+
+  destroy(): void {
+    this.isDestroyed = true;
+    this.removeModelListeners();
+
+    for (const listener of this.listeners) {
+      try {
+        listener.remove();
+      } catch {
+        // ignore teardown errors
+      }
+    }
+    this.listeners = [];
+
+    if (this.activeInfoWindow) {
+      this.activeInfoWindow.close();
+      this.activeInfoWindow = null;
+    }
+
+    for (const marker of this.markersMap.values()) {
+      marker.setMap(null);
+    }
+    this.markersMap.clear();
+
+    for (const id of Array.from(this.trackedLayers.keys())) {
+      this.handleRemoveLayer([id], {});
+    }
+    this.trackedLayers.clear();
+
+    this.trafficLayer?.setMap(null);
+    this.transitLayer?.setMap(null);
+    this.bicyclingLayer?.setMap(null);
+    this.trafficLayer = null;
+    this.transitLayer = null;
+    this.bicyclingLayer = null;
+
+    this.handleRemoveLayerControl([], {});
+    for (const el of this.legendElements.values()) {
+      el.remove();
+    }
+    this.legendElements.clear();
+
+    if (this.map && this.gmaps?.event) {
+      this.gmaps.event.clearInstanceListeners(this.map);
+    }
+    this.map = null;
+
+    if (this.mapContainer) {
+      this.mapContainer.remove();
+      this.mapContainer = null;
+    }
+  }
+}
