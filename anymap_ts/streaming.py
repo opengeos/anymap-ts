@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections import deque
 from collections.abc import AsyncIterable, Iterable
 from typing import Any
@@ -22,6 +23,12 @@ def normalize_stream_feature(item: Any) -> dict[str, Any] | None:
     lng = item.get("lng", item.get("lon", item.get("longitude")))
     lat = item.get("lat", item.get("latitude"))
     if lng is not None and lat is not None:
+        try:
+            fx, fy = float(lng), float(lat)
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return None
         props = {
             k: v
             for k, v in item.items()
@@ -30,7 +37,7 @@ def normalize_stream_feature(item: Any) -> dict[str, Any] | None:
         return {
             "type": "Feature",
             "id": item.get("id"),
-            "geometry": {"type": "Point", "coordinates": [float(lng), float(lat)]},
+            "geometry": {"type": "Point", "coordinates": [fx, fy]},
             "properties": props,
         }
     return None
@@ -89,32 +96,35 @@ class StreamLayerHandle:
             feat = normalize_stream_feature(item)
             if feat is None:
                 continue
-            normalized.append(feat)
             if self.id_field:
                 entity_key = feat["properties"].get(self.id_field, feat.get("id"))
-                if entity_key is not None:
-                    key_str = str(entity_key)
-                    self._by_id.pop(key_str, None)
-                    self._by_id[key_str] = feat
-                    if len(self._by_id) > self.max_features:
-                        oldest_key = next(iter(self._by_id))
-                        self._by_id.pop(oldest_key, None)
-                        self._trails.pop(oldest_key, None)
-                    geom = feat.get("geometry") or {}
-                    if self.trail_length > 1 and geom.get("type") == "Point":
-                        coords = geom.get("coordinates")
-                        if isinstance(coords, (list, tuple)) and len(coords) >= 2:
-                            trail = self._trails.setdefault(
-                                key_str, deque(maxlen=self.trail_length)
-                            )
-                            trail.append([float(coords[0]), float(coords[1])])
-                else:
-                    self._features.append(feat)
+                if entity_key is None:
+                    continue
+                normalized.append(feat)
+                key_str = str(entity_key)
+                self._by_id.pop(key_str, None)
+                self._by_id[key_str] = feat
+                if len(self._by_id) > self.max_features:
+                    oldest_key = next(iter(self._by_id))
+                    self._by_id.pop(oldest_key, None)
+                    self._trails.pop(oldest_key, None)
+                geom = feat.get("geometry") or {}
+                if self.trail_length > 1 and geom.get("type") == "Point":
+                    coords = geom.get("coordinates")
+                    if isinstance(coords, (list, tuple)) and len(coords) >= 2:
+                        trail = self._trails.setdefault(
+                            key_str, deque(maxlen=self.trail_length)
+                        )
+                        trail.append([float(coords[0]), float(coords[1])])
             else:
+                normalized.append(feat)
                 self._features.append(feat)
 
         if normalized:
-            self._widget.call_js_method(
+            call_fn = getattr(
+                self._widget, "_call_js_method_ephemeral", self._widget.call_js_method
+            )
+            call_fn(
                 "pushStreamFeatures",
                 id=self.layer_id,
                 features=normalized,

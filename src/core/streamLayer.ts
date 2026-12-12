@@ -184,6 +184,9 @@ export class StreamLayerInstance {
           }
           continue;
         }
+        // Skip keyless features when idField is configured so they do not sit
+        // invisibly in the fallback ring buffer.
+        continue;
       }
       this.ring.push(feat);
       if (this.ring.length > this.maxFeatures) {

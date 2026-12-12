@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import uuid
 import warnings
 from pathlib import Path
@@ -514,7 +515,10 @@ class DataPipelineMixin:
 
     def push_stream_features(self, name: str, features: Any) -> None:
         """Push a batch of features directly to an existing streaming layer by ID."""
-        self.call_js_method("pushStreamFeatures", id=name, features=features)  # type: ignore[attr-defined]
+        call_fn: Any = getattr(
+            self, "_call_js_method_ephemeral", self.call_js_method  # type: ignore[attr-defined]
+        )
+        call_fn("pushStreamFeatures", id=name, features=features)
 
     def remove_stream_layer(self, name: str) -> None:
         """Remove a streaming layer by ID."""
@@ -533,6 +537,8 @@ class DataPipelineMixin:
         payload = data
         if not isinstance(data, (list, dict)):
             payload = to_geojson(data)
+        elif isinstance(data, dict) and data.get("type") == "Feature":
+            payload = {"type": "FeatureCollection", "features": [data]}
         self.call_js_method(  # type: ignore[attr-defined]
             "addAttributeTable",
             name=name or title,
@@ -698,8 +704,12 @@ class DataPipelineMixin:
         )
         add_fn = getattr(self, "add_geojson", None)
         if callable(add_fn) and fc.get("features"):
-            try:
+            params = inspect.signature(add_fn).parameters
+            supports_fit_bounds = "fit_bounds" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+            if supports_fit_bounds:
                 add_fn(fc, name=name, fit_bounds=fit_bounds)
-            except TypeError:
+            else:
                 add_fn(fc, name=name)
         return fc

@@ -80,6 +80,18 @@ export function normalizeTableRows(data: unknown): AttributeTableRow[] {
         };
       });
     }
+    const maybeFeat = data as Partial<Feature>;
+    if (maybeFeat.type === 'Feature') {
+      const { center, bounds } = computeGeometryCenterAndBounds(maybeFeat.geometry);
+      return [
+        {
+          _index: 0,
+          _center: center,
+          _bounds: bounds,
+          values: { ...(maybeFeat.properties || {}) },
+        },
+      ];
+    }
   }
   if (Array.isArray(data)) {
     return data.map((item, idx) => {
