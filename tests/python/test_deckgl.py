@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from anymap_ts.base import MapWidget
 from anymap_ts.deckgl import DeckGLMap
 from anymap_ts.maplibre import MapLibreMap
@@ -266,10 +268,75 @@ class TestDeckGLControlsAndCamera:
         assert m.background_color == "#000000"
         assert m.hover_tooltip == "Value: {value}"
 
+    def test_controls_true_enables_defaults(self):
+        m = DeckGLMap(controls=True)
+        assert "navigation" in m._controls
+        assert "attribution" in m._controls
+
+    def test_style_xyz_template_precedes_aliases_and_unknown_warns(self):
+        url = "https://tiles.example.org/voyager/{z}/{x}/{y}.png"
+        m = DeckGLMap(style=url, controls={})
+        basemap_calls = [c for c in m._js_calls if c["method"] == "addBasemap"]
+        assert len(basemap_calls) == 1
+        assert basemap_calls[0]["args"][0] == url
+
+        with pytest.warns(UserWarning, match="Unrecognized DeckGLMap style"):
+            DeckGLMap(style="https://demotiles.maplibre.org/style.json", controls={})
+
+        with pytest.warns(UserWarning, match="MapLibre style dicts"):
+            DeckGLMap(style={"version": 8, "sources": {}, "layers": []}, controls={})
+
+    def test_remove_basemap_with_basemap_prefix(self):
+        m = DeckGLMap(controls={})
+        m.add_basemap(
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png", name="basemap-custom"
+        )
+        assert "basemap-basemap-custom" in m._layers
+        m.remove_basemap("basemap-custom")
+        assert "basemap-basemap-custom" not in m._layers
+
+    def test_stac_layer_route_and_repeated_assets(self):
+        m = DeckGLMap(controls={})
+        m.add_stac_layer(
+            url="https://example.com/item.json",
+            assets=["red", "green", "blue"],
+            rescale=[0, 3000],
+        )
+        call = [c for c in m._js_calls if c["method"] == "addTileLayer"][-1]
+        data_url = call["kwargs"]["data"]
+        assert "/stac/tiles/WebMercatorQuad/{z}/{x}/{y}?" in data_url
+        assert "assets=red&assets=green&assets=blue" in data_url
+        assert "rescale=0%2C3000" in data_url
+
+    def test_cog_before_id_warns_deprecated(self):
+        m = DeckGLMap(controls={})
+        with pytest.warns(DeprecationWarning, match="before_id"):
+            m.add_cog_layer("https://example.com/cog.tif", before_id="some-layer")
+
+    def test_clear_layers_also_clears_vectors_and_keeps_basemaps(self, geojson_point):
+        m = DeckGLMap(controls={})
+        m.add_basemap("OpenStreetMap")
+        m.add_vector(geojson_point, name="vec1")
+        assert "vec1" in m._layers
+        m.clear_layers()
+        assert "vec1" not in m._layers
+        assert "basemap-OpenStreetMap" in m._layers
+
+    def test_fly_to_preserves_base_positional_duration(self):
+        m = DeckGLMap(controls={})
+        m.fly_to(-122.4, 37.8, 12, 1500, pitch=40, bearing=10)
+        call = [c for c in m._js_calls if c["method"] == "flyTo"][-1]
+        assert call["args"] == [-122.4, 37.8]
+        assert call["kwargs"]["zoom"] == 12
+        assert call["kwargs"]["duration"] == 1500
+        assert call["kwargs"]["pitch"] == 40
+        assert call["kwargs"]["bearing"] == 10
+
     def test_html_export_embeds_standalone_deckgl_state(self):
         m = DeckGLMap(
             center=(-122.4, 37.8), zoom=10, pitch=35, view_type="map", controls={}
         )
+        m.set_pitch(60)
         m.add_basemap("CartoDB.DarkMatter")
         m.add_scatterplot_layer([{"coordinates": [-122.4, 37.8]}], name="pts")
         html = m.to_html(title="Standalone DeckGL")
@@ -278,6 +345,7 @@ class TestDeckGLControlsAndCamera:
         match = re.search(r"const state = (\{.*?\n\});", html, re.DOTALL)
         assert match is not None
         state = json.loads(match.group(1))
-        assert state["pitch"] == 35.0
+        assert state["pitch"] == 60.0
+        assert state["initial_view_state"]["pitch"] == 35.0
         assert state["view_type"] == "map"
         assert "pts" in state["deckLayers"]

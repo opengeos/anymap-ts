@@ -66,27 +66,46 @@ export function computeScaleBar(
     if (maxFeet >= 5280) {
       const miles = pickNice(maxFeet / 5280);
       const widthPx = Math.round(((miles * 5280) / maxFeet) * maxWidthPx);
-      return { label: `${miles} mi`, widthPx: Math.max(24, Math.min(maxWidthPx, widthPx)) };
+      return { label: `${miles} mi`, widthPx: Math.max(16, Math.min(maxWidthPx, widthPx)) };
+    }
+    if (maxFeet < 1) {
+      const inches = pickNice(maxFeet * 12);
+      const widthPx = Math.round((inches / (maxFeet * 12)) * maxWidthPx);
+      const formatted = inches >= 1 ? `${Math.round(inches)} in` : `${Number(inches.toPrecision(2))} in`;
+      return { label: formatted, widthPx: Math.max(16, Math.min(maxWidthPx, widthPx)) };
     }
     const feet = pickNice(maxFeet);
     const widthPx = Math.round((feet / maxFeet) * maxWidthPx);
-    return { label: `${feet} ft`, widthPx: Math.max(24, Math.min(maxWidthPx, widthPx)) };
+    return { label: `${Math.round(feet)} ft`, widthPx: Math.max(16, Math.min(maxWidthPx, widthPx)) };
   }
 
   const niceMeters = pickNice(maxMeters);
   const widthPx = Math.round((niceMeters / maxMeters) * maxWidthPx);
-  const label =
-    niceMeters >= 1000 ? `${niceMeters / 1000} km` : `${Math.round(niceMeters)} m`;
-  return { label, widthPx: Math.max(24, Math.min(maxWidthPx, widthPx)) };
+  let label: string;
+  if (niceMeters >= 1000) {
+    label = `${niceMeters / 1000} km`;
+  } else if (niceMeters >= 1) {
+    label = `${Math.round(niceMeters)} m`;
+  } else if (niceMeters >= 0.01) {
+    label = `${Math.round(niceMeters * 100)} cm`;
+  } else {
+    label = `${Number((niceMeters * 1000).toPrecision(2))} mm`;
+  }
+  return { label, widthPx: Math.max(16, Math.min(maxWidthPx, widthPx)) };
+}
+
+export interface FormattedTooltip {
+  content: string;
+  isHtml: boolean;
 }
 
 /**
- * Format picked object fields into a safe HTML string for the hover tooltip.
+ * Format picked object fields into either HTML or plain text for the hover tooltip.
  */
-export function formatTooltipHtml(
+export function formatTooltipContent(
   info: PickingInfo,
   tooltipConfig: boolean | string | DeckTooltipConfig,
-): string | null {
+): FormattedTooltip | null {
   if (!tooltipConfig || !info.picked || !info.object) return null;
   if (typeof tooltipConfig === 'object' && tooltipConfig.enabled === false) {
     return null;
@@ -130,23 +149,35 @@ export function formatTooltipHtml(
     }
   }
 
-  // Template string mode
-  const template =
+  const resolveFieldRaw = (key: string): string => {
+    const k = key.trim();
+    if (k in fields) return fields[k] == null ? '' : String(fields[k]);
+    if (k in obj) return obj[k] == null ? '' : String(obj[k]);
+    if (k === 'layer') return layerId;
+    return '';
+  };
+
+  // Explicit plain-text mode (`{ text: ... }`) renders literally without HTML parsing
+  if (typeof tooltipConfig === 'object' && typeof tooltipConfig.text === 'string' && !tooltipConfig.html) {
+    const rendered = tooltipConfig.text.replace(/\{([^}]+)\}/g, (_match, key: string) =>
+      resolveFieldRaw(key),
+    );
+    return rendered.trim() ? { content: rendered, isHtml: false } : null;
+  }
+
+  // Explicit HTML template mode (`string` or `{ html: ... }`) escapes interpolated values
+  const htmlTemplate =
     typeof tooltipConfig === 'string'
       ? tooltipConfig
       : typeof tooltipConfig === 'object'
-        ? tooltipConfig.html || tooltipConfig.text
+        ? tooltipConfig.html
         : undefined;
 
-  if (template) {
-    const rendered = template.replace(/\{([^}]+)\}/g, (_match, key: string) => {
-      const k = key.trim();
-      if (k in fields) return escapeHtml(fields[k]);
-      if (k in obj) return escapeHtml(obj[k]);
-      if (k === 'layer') return escapeHtml(layerId);
-      return '';
-    });
-    return rendered.trim() ? rendered : null;
+  if (htmlTemplate) {
+    const rendered = htmlTemplate.replace(/\{([^}]+)\}/g, (_match, key: string) =>
+      escapeHtml(resolveFieldRaw(key)),
+    );
+    return rendered.trim() ? { content: rendered, isHtml: true } : null;
   }
 
   // Optional field allow-list
@@ -161,7 +192,10 @@ export function formatTooltipHtml(
 
   if (entries.length === 0) {
     if (!layerId) return null;
-    return `<div class="anymap-deckgl-tooltip-title">${escapeHtml(layerId)}</div>`;
+    return {
+      content: `<div class="anymap-deckgl-tooltip-title">${escapeHtml(layerId)}</div>`,
+      isHtml: true,
+    };
   }
 
   const rows = entries
@@ -175,7 +209,19 @@ export function formatTooltipHtml(
   const header = layerId
     ? `<div class="anymap-deckgl-tooltip-title">${escapeHtml(layerId)}</div>`
     : '';
-  return `${header}<table>${rows}</table>`;
+  return { content: `${header}<table>${rows}</table>`, isHtml: true };
+}
+
+/**
+ * Format picked object fields into a safe HTML string for the hover tooltip.
+ */
+export function formatTooltipHtml(
+  info: PickingInfo,
+  tooltipConfig: boolean | string | DeckTooltipConfig,
+): string | null {
+  const formatted = formatTooltipContent(info, tooltipConfig);
+  if (!formatted) return null;
+  return formatted.isHtml ? formatted.content : escapeHtml(formatted.content);
 }
 
 /**
@@ -197,6 +243,7 @@ export class DeckGLUI {
   private popupContentEl: HTMLDivElement;
   private currentLayers: DeckLayerMeta[] = [];
   private lastLayerControlSignature: string = '';
+  private appliedTooltipStyleKeys: string[] = [];
 
   constructor(root: HTMLElement, actions: DeckGLUIActions) {
     this.root = root;
@@ -668,6 +715,16 @@ export class DeckGLUI {
           this.actions.setLayerOpacity(meta.id, pct / 100);
         });
 
+        slider.addEventListener('blur', () => {
+          const latest = this.currentLayers.find((l) => l.id === meta.id);
+          if (!latest) return;
+          const pct = Math.round(latest.opacity * 100);
+          if (Number(slider.value) !== pct) {
+            slider.value = String(pct);
+            valueLabel.textContent = `${pct}%`;
+          }
+        });
+
         opacityRow.appendChild(slider);
         opacityRow.appendChild(valueLabel);
         card.appendChild(opacityRow);
@@ -684,13 +741,24 @@ export class DeckGLUI {
     info: PickingInfo,
     tooltipConfig: boolean | string | DeckTooltipConfig,
   ): void {
-    const html = formatTooltipHtml(info, tooltipConfig);
-    if (!html || info.x < 0 || info.y < 0) {
+    const formatted = formatTooltipContent(info, tooltipConfig);
+    if (!formatted || info.x < 0 || info.y < 0) {
       this.tooltipEl.style.display = 'none';
       return;
     }
 
-    this.tooltipEl.innerHTML = html;
+    // Clear any previously configured tooltip style overrides before applying current ones
+    for (const prevKey of this.appliedTooltipStyleKeys) {
+      this.tooltipEl.style.removeProperty(prevKey);
+    }
+    this.appliedTooltipStyleKeys = [];
+
+    if (formatted.isHtml) {
+      this.tooltipEl.innerHTML = formatted.content;
+    } else {
+      this.tooltipEl.textContent = formatted.content;
+    }
+
     if (
       typeof tooltipConfig === 'object' &&
       tooltipConfig &&
@@ -698,6 +766,7 @@ export class DeckGLUI {
     ) {
       for (const [k, v] of Object.entries(tooltipConfig.style)) {
         this.tooltipEl.style.setProperty(k, v);
+        this.appliedTooltipStyleKeys.push(k);
       }
     }
 
@@ -727,9 +796,24 @@ export class DeckGLUI {
 
   showPopup(x: number, y: number, text: string): void {
     this.popupContentEl.innerHTML = escapeHtml(text).replace(/\n/g, '<br>');
-    this.popupEl.style.left = `${x}px`;
-    this.popupEl.style.top = `${y}px`;
     this.popupEl.style.display = 'block';
+
+    const rootRect = this.root.getBoundingClientRect();
+    const maxW = rootRect.width || 800;
+    const maxH = rootRect.height || 600;
+    const popupW = this.popupEl.offsetWidth || 180;
+    const popupH = this.popupEl.offsetHeight || 48;
+    const margin = 8;
+    const offset = 12;
+
+    const left = Math.max(margin, Math.min(maxW - popupW - margin, x - popupW / 2));
+    let top = y - popupH - offset;
+    if (top < margin) {
+      top = Math.min(maxH - popupH - margin, y + offset);
+    }
+
+    this.popupEl.style.left = `${left}px`;
+    this.popupEl.style.top = `${Math.max(margin, top)}px`;
   }
 
   hidePopup(): void {

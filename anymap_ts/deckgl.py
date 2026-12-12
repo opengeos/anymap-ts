@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlencode
@@ -29,30 +30,80 @@ _STYLE_TO_BASEMAP: Dict[str, str] = {
 }
 
 
+def _redact_secret_fields(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a shallow copy of a control/call kwargs dict without credential fields."""
+    redacted = {k: v for k, v in config.items() if k != "apiKeys"}
+    earth_engine = redacted.get("earthEngine")
+    if isinstance(earth_engine, dict):
+        redacted["earthEngine"] = {
+            k: v
+            for k, v in earth_engine.items()
+            if k not in ("accessToken", "tokenType", "tokenExpiresIn")
+        }
+    return redacted
+
+
+def _redact_controls_for_export(controls: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip credential fields from serialized control configs before HTML export."""
+    return {
+        k: (_redact_secret_fields(v) if isinstance(v, dict) else v)
+        for k, v in controls.items()
+    }
+
+
+def _redact_calls_for_export(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Strip credential fields from serialized JS calls before HTML export."""
+    result: List[Dict[str, Any]] = []
+    for call in calls:
+        kwargs = call.get("kwargs")
+        if isinstance(kwargs, dict) and (
+            "apiKeys" in kwargs or "earthEngine" in kwargs
+        ):
+            call = {**call, "kwargs": _redact_secret_fields(kwargs)}
+        result.append(call)
+    return result
+
+
 def _resolve_style_basemap(style: Union[str, Dict[str, Any], None]) -> Optional[str]:
     """Map legacy style strings to a native DeckGL raster basemap name or URL."""
+    if style is None:
+        return None
     if not isinstance(style, str):
+        warnings.warn(
+            "DeckGLMap no longer uses MapLibre style dicts; pass `basemap=` or "
+            "call `add_basemap(...)` with a raster basemap name or XYZ tile URL.",
+            UserWarning,
+            stacklevel=3,
+        )
         return None
     cleaned = style.strip()
     if not cleaned:
         return None
+    # Preserve direct XYZ tile template URLs verbatim before matching aliases
+    if "{z}" in cleaned and "{x}" in cleaned and "{y}" in cleaned:
+        return cleaned
     lower = cleaned.lower()
     if lower in _STYLE_TO_BASEMAP:
         return _STYLE_TO_BASEMAP[lower]
-    if "dark-matter" in lower:
-        return "CartoDB.DarkMatter"
-    if "positron" in lower:
-        return "CartoDB.Positron"
-    if "voyager" in lower:
-        return "CartoDB.Voyager"
-    # Direct XYZ tile template URL
-    if "{z}" in cleaned and "{x}" in cleaned and "{y}" in cleaned:
-        return cleaned
+    if "basemaps.cartocdn.com" in lower:
+        if "dark-matter" in lower:
+            return "CartoDB.DarkMatter"
+        if "positron" in lower:
+            return "CartoDB.Positron"
+        if "voyager" in lower:
+            return "CartoDB.Voyager"
     # Named xyzservices provider
     try:
         get_basemap_url(cleaned)
         return cleaned
     except (ValueError, KeyError):
+        warnings.warn(
+            f"Unrecognized DeckGLMap style {style!r} was ignored. DeckGLMap renders "
+            "natively with deck.gl and does not load MapLibre style JSON; pass "
+            "`basemap=` or call `add_basemap(...)` instead.",
+            UserWarning,
+            stacklevel=3,
+        )
         return None
 
 
@@ -162,6 +213,17 @@ class DeckGLMap(MapWidget):
         )
         self._deck_layers = {}
         self._cog_layer_counter = 0
+        self._initial_view_state: Dict[str, Any] = {
+            "longitude": float(center[0]),
+            "latitude": float(center[1]),
+            "zoom": float(zoom),
+            "pitch": float(pitch),
+            "bearing": float(bearing),
+            "minZoom": float(min_zoom),
+            "maxZoom": float(max_zoom),
+            "minPitch": float(min_pitch),
+            "maxPitch": float(max_pitch),
+        }
 
         # Add initial basemap if requested via basemap or compatible style
         initial_basemap = basemap or _resolve_style_basemap(style)
@@ -169,7 +231,7 @@ class DeckGLMap(MapWidget):
             self.add_basemap(initial_basemap)
 
         # Add default controls unless explicitly disabled
-        if controls is None:
+        if controls is None or controls is True:
             controls = {
                 "navigation": True,
                 "attribution": True,
@@ -237,10 +299,14 @@ class DeckGLMap(MapWidget):
         Args:
             name: Basemap name or ``basemap-<name>`` layer ID.
         """
-        layer_id = name if name.startswith("basemap-") else f"basemap-{name}"
-        if layer_id in self._layers:
+        target_id = (
+            name
+            if name in self._layers
+            else (f"basemap-{name}" if f"basemap-{name}" in self._layers else None)
+        )
+        if target_id is not None:
             layers = dict(self._layers)
-            del layers[layer_id]
+            del layers[target_id]
             self._layers = layers
         self.call_js_method("removeBasemap", name)
 
@@ -1195,9 +1261,19 @@ class DeckGLMap(MapWidget):
         """Pause an animated TripsLayer."""
         self.call_js_method("pauseTrips", layer_id)
 
-    def play_trips(self, layer_id: str, speed: float = 30) -> None:
-        """Resume or start animation of a TripsLayer."""
-        self.call_js_method("playTrips", layer_id, speed=speed)
+    def play_trips(self, layer_id: str, speed: Optional[float] = None) -> None:
+        """Resume or start animation of a TripsLayer.
+
+        Args:
+            layer_id: Layer identifier.
+            speed: Optional animation speed override (timestamp units per second).
+                When omitted, resumes with the previously configured speed (or 30
+                when starting a static TripsLayer for the first time).
+        """
+        kwargs: Dict[str, Any] = {}
+        if speed is not None:
+            kwargs["speed"] = speed
+        self.call_js_method("playTrips", layer_id, **kwargs)
 
     # -------------------------------------------------------------------------
     # DeckGL Line Layer
@@ -1266,6 +1342,7 @@ class DeckGLMap(MapWidget):
         debug_opacity: float = 0.25,
         max_error: float = 0.125,
         fit_bounds: bool = True,
+        before_id: Optional[str] = None,
         **kwargs,
     ) -> None:
         """Add a Cloud Optimized GeoTIFF (COG) layer via deck.gl-geotiff.
@@ -1279,8 +1356,17 @@ class DeckGLMap(MapWidget):
             debug_opacity: Opacity of debug mesh (0-1).
             max_error: Maximum reprojection error in pixels.
             fit_bounds: Whether to fit viewport to COG bounds after loading.
+            before_id: Deprecated. Standalone DeckGL renders layers in insertion
+                order; passing ``before_id`` emits a ``DeprecationWarning``.
             **kwargs: Additional COGLayer props.
         """
+        if before_id is not None:
+            warnings.warn(
+                "`before_id` is ignored in standalone DeckGLMap; layers render in "
+                "insertion order above basemaps.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         counter = getattr(self, "_cog_layer_counter", 0)
         layer_id = name or f"cog-{counter}"
         self._cog_layer_counter = counter + 1
@@ -1337,7 +1423,9 @@ class DeckGLMap(MapWidget):
             layer_id: Custom layer identifier.
             titiler_endpoint: TiTiler server endpoint URL.
             attribution: Attribution text for the layer.
-            fit_bounds: Whether to fit map to STAC item bounds.
+            fit_bounds: Whether to fit map to STAC item bounds (applies when
+                ``item`` with a ``bbox`` is provided; URL-only callers should
+                call :meth:`fit_bounds` manually if desired).
             **kwargs: Additional TileLayer options.
         """
         if url is None and item is None:
@@ -1366,7 +1454,7 @@ class DeckGLMap(MapWidget):
 
         tile_params: Dict[str, Any] = {"url": stac_url}
         if assets:
-            tile_params["assets"] = ",".join(assets)
+            tile_params["assets"] = list(assets)
         if colormap:
             tile_params["colormap_name"] = colormap
         if rescale:
@@ -1375,9 +1463,9 @@ class DeckGLMap(MapWidget):
             else:
                 raise ValueError("rescale must be a list of two values [min, max]")
 
-        query_string = urlencode(tile_params)
+        query_string = urlencode(tile_params, doseq=True)
         tile_url = (
-            f"{titiler_endpoint.rstrip('/')}/stac/tiles/{{z}}/{{x}}/{{y}}"
+            f"{titiler_endpoint.rstrip('/')}/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}"
             f"?{query_string}"
         )
         layer_name = layer_id or self._next_id("stac")
@@ -1391,12 +1479,9 @@ class DeckGLMap(MapWidget):
         )
 
         if fit_bounds and item is not None:
-            try:
-                bbox = item.bbox
-                if bbox and len(bbox) == 4:
-                    self.fit_bounds([bbox[0], bbox[1], bbox[2], bbox[3]])
-            except Exception:
-                pass
+            bbox = getattr(item, "bbox", None)
+            if bbox and len(bbox) == 4:
+                self.fit_bounds(list(bbox))
 
     # -------------------------------------------------------------------------
     # Additional DeckGL Layer Types
@@ -2197,6 +2282,9 @@ class DeckGLMap(MapWidget):
     def clear_layers(self) -> None:
         """Remove all deck.gl data layers (keeping basemaps)."""
         self._deck_layers = {}
+        self._layers = {
+            k: v for k, v in self._layers.items() if v.get("type") == "basemap"
+        }
         self.call_js_method("clearLayers")
 
     # -------------------------------------------------------------------------
@@ -2303,9 +2391,10 @@ class DeckGLMap(MapWidget):
         lng: float,
         lat: float,
         zoom: Optional[float] = None,
+        duration: int = 2000,
+        *,
         pitch: Optional[float] = None,
         bearing: Optional[float] = None,
-        duration: int = 2000,
     ) -> None:
         """Smoothly fly to a location using DeckGL FlyToInterpolator.
 
@@ -2313,9 +2402,9 @@ class DeckGLMap(MapWidget):
             lng: Target longitude.
             lat: Target latitude.
             zoom: Optional zoom level.
-            pitch: Optional pitch angle in degrees.
-            bearing: Optional bearing in degrees.
             duration: Animation duration in milliseconds.
+            pitch: Optional pitch angle in degrees (keyword-only).
+            bearing: Optional bearing in degrees (keyword-only).
         """
         kwargs: Dict[str, Any] = {"duration": duration}
         if zoom is not None:
@@ -2615,14 +2704,15 @@ class DeckGLMap(MapWidget):
             "max_zoom": self.max_zoom,
             "min_pitch": self.min_pitch,
             "max_pitch": self.max_pitch,
+            "initial_view_state": self._initial_view_state,
             "view_type": self.view_type,
             "background_color": self.background_color,
             "hover_tooltip": self.hover_tooltip,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
-            "controls": self._controls,
+            "controls": _redact_controls_for_export(self._controls),
             "deckLayers": self._deck_layers,
-            "js_calls": self._js_calls,
+            "js_calls": _redact_calls_for_export(self._js_calls),
         }
         return self._generate_bundle_html(state)

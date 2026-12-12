@@ -34,14 +34,17 @@ const BASEMAPS = [
   {
     name: 'Esri Dark Gray',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'deck.gl | Tiles (C) Esri',
   },
   {
     name: 'OpenStreetMap',
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: 'deck.gl | (C) OpenStreetMap contributors',
   },
   {
     name: 'Esri World Imagery',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'deck.gl | Tiles (C) Esri',
   },
 ];
 
@@ -326,12 +329,42 @@ function buildActiveDataLayer(): Layer {
   }
 }
 
+function updateAttribution(): void {
+  const el = document.getElementById('attribution');
+  if (el) {
+    el.textContent = BASEMAPS[basemapIndex].attribution;
+  }
+}
+
 function updateLayers(): void {
+  updateAttribution();
   deck.setProps({ layers: [createBasemapLayer(), buildActiveDataLayer()] });
+}
+
+function setMapViewMode(enableGlobe: boolean): void {
+  isGlobe = enableGlobe;
+  // HeatmapLayer is not supported in GlobeView; fall back to Scatterplot when enabling globe
+  if (isGlobe && activeMode === 'heatmap') {
+    stopTripsLoop();
+    activeMode = 'scatter';
+    setActiveButton('btn-scatter');
+  }
+  const view = isGlobe
+    ? new GlobeView({ id: 'globe', resolution: 10 })
+    : new MapView({ id: 'map', repeat: true });
+  viewState = isGlobe
+    ? { longitude: -122.4, latitude: 37.8, zoom: 2.5 }
+    : { longitude: -122.4, latitude: 37.8, zoom: 10, pitch: 0, bearing: 0 };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  deck.setProps({ views: view, viewState: viewState as any });
 }
 
 function showMode(mode: typeof activeMode, btnId: string, cameraPatch?: Record<string, unknown>): void {
   stopTripsLoop();
+  // HeatmapLayer requires MapView
+  if (mode === 'heatmap' && isGlobe) {
+    setMapViewMode(false);
+  }
   activeMode = mode;
   setActiveButton(btnId);
   if (cameraPatch && !isGlobe) {
@@ -372,13 +405,7 @@ document.getElementById('btn-geojson')?.addEventListener('click', () =>
 );
 
 document.getElementById('btn-globe')?.addEventListener('click', () => {
-  isGlobe = !isGlobe;
-  const view = isGlobe ? new GlobeView({ id: 'globe', resolution: 10 }) : new MapView({ id: 'map', repeat: true });
-  viewState = isGlobe
-    ? { longitude: -122.4, latitude: 37.8, zoom: 2.5 }
-    : { longitude: -122.4, latitude: 37.8, zoom: 10, pitch: 0, bearing: 0 };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  deck.setProps({ views: view, viewState: viewState as any });
+  setMapViewMode(!isGlobe);
   updateLayers();
 });
 

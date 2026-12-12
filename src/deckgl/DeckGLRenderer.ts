@@ -74,6 +74,7 @@ interface TripsLayerConfig {
   opacity: number;
   widthMinPixels: number;
   trailLength: number;
+  currentTime: number;
   fadeTrail: boolean;
   jointRounded: boolean;
   capRounded: boolean;
@@ -163,6 +164,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private basemapEntries: globalThis.Map<string, LayerEntry> = new globalThis.Map();
   private layerEntries: globalThis.Map<string, LayerEntry> = new globalThis.Map();
   private markers: globalThis.Map<string, DeckMarkerItem> = new globalThis.Map();
+  private markersLayer: Layer | null = null;
+  private activePopupMarkerId: string | null = null;
   private tripsConfigs: globalThis.Map<string, TripsLayerConfig> = new globalThis.Map();
   private tripsAnimations: globalThis.Map<string, TripsAnimationState> = new globalThis.Map();
   private viewState: DeckViewState;
@@ -200,7 +203,11 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       minPitch,
       maxPitch,
     };
-    this.initialViewState = { ...this.viewState };
+    const savedInitial = model.get('initial_view_state') as Partial<DeckViewState> | undefined;
+    this.initialViewState =
+      savedInitial && typeof savedInitial === 'object'
+        ? { ...this.viewState, ...savedInitial }
+        : { ...this.viewState };
 
     const rawViewType = model.get('view_type') as string | undefined;
     if (rawViewType) {
@@ -510,12 +517,12 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const onBearingChange = () => {
       if (this.isSyncingFromView) return;
       const bearing = (this.model.get('bearing') as number | undefined) ?? 0;
-      this.applyViewState({ bearing });
+      this.applyViewState({ bearing }, undefined, false);
     };
     const onPitchChange = () => {
       if (this.isSyncingFromView) return;
       const pitch = (this.model.get('pitch') as number | undefined) ?? 0;
-      this.applyViewState({ pitch });
+      this.applyViewState({ pitch }, undefined, false);
     };
     const onViewTypeChange = () => {
       const vt = this.model.get('view_type') as string | undefined;
@@ -556,6 +563,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         if (this.isDestroyed || !this.map) return;
         this.map.setProps({ width: '100%', height: '100%' });
         this.ui?.updateViewState(this.viewState);
+        this.syncBoundsToModel();
         this.resizeTimer = null;
       }, 60);
     });
@@ -571,7 +579,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (this.isSyncingFromView) return;
     const center = this.model.get('center') as [number, number] | undefined;
     if (Array.isArray(center) && center.length >= 2) {
-      this.applyViewState({ longitude: center[0], latitude: center[1] });
+      this.applyViewState({ longitude: center[0], latitude: center[1] }, undefined, false);
     }
   }
 
@@ -579,7 +587,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (this.isSyncingFromView) return;
     const zoom = this.model.get('zoom') as number | undefined;
     if (typeof zoom === 'number' && Number.isFinite(zoom)) {
-      this.applyViewState({ zoom });
+      this.applyViewState({ zoom }, undefined, false);
     }
   }
 
@@ -594,6 +602,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private applyViewState(
     patch: Partial<DeckViewState>,
     options?: { duration?: number; interpolator?: 'fly' | 'linear' },
+    syncCanonical: boolean = true,
   ): void {
     const clampedPitch =
       patch.pitch !== undefined
@@ -635,6 +644,9 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     }
     this.ui?.updateViewState(this.viewState);
     this.syncBoundsToModel();
+    if (syncCanonical) {
+      this.scheduleViewStateSync();
+    }
   }
 
   private animateTo(patch: Partial<DeckViewState>, duration: number = 400): void {
@@ -717,9 +729,14 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (info.picked && info.layer?.id === MARKERS_LAYER_ID && info.object) {
       const marker = info.object as DeckMarkerItem;
       if (marker.popup) {
+        this.activePopupMarkerId = marker.id;
         this.ui?.showPopup(info.x, info.y, marker.popup);
+      } else {
+        this.activePopupMarkerId = null;
+        this.ui?.hidePopup();
       }
     } else {
+      this.activePopupMarkerId = null;
       this.ui?.hidePopup();
     }
 
@@ -747,6 +764,26 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   // Layer Stack Synchronization
   // =========================================================================
 
+  private rebuildMarkersLayer(): void {
+    if (this.markers.size === 0) {
+      this.markersLayer = null;
+      return;
+    }
+    this.markersLayer = new ScatterplotLayer<DeckMarkerItem>({
+      id: MARKERS_LAYER_ID,
+      data: Array.from(this.markers.values()),
+      pickable: true,
+      stroked: true,
+      filled: true,
+      radiusUnits: 'pixels',
+      getPosition: (d) => d.coordinates,
+      getRadius: (d) => d.radius,
+      getFillColor: (d) => d.color,
+      getLineColor: [255, 255, 255, 255],
+      lineWidthMinPixels: 2,
+    });
+  }
+
   private renderLayers(notifyUI: boolean = true): void {
     if (!this.map || this.isDestroyed) return;
 
@@ -757,22 +794,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     for (const entry of this.layerEntries.values()) {
       layers.push(entry.layer);
     }
-    if (this.markers.size > 0) {
-      layers.push(
-        new ScatterplotLayer<DeckMarkerItem>({
-          id: MARKERS_LAYER_ID,
-          data: Array.from(this.markers.values()),
-          pickable: true,
-          stroked: true,
-          filled: true,
-          radiusUnits: 'pixels',
-          getPosition: (d) => d.coordinates,
-          getRadius: (d) => d.radius,
-          getFillColor: (d) => d.color,
-          getLineColor: [255, 255, 255, 255],
-          lineWidthMinPixels: 2,
-        }),
-      );
+    if (this.markersLayer) {
+      layers.push(this.markersLayer);
     }
 
     this.map.setProps({ layers });
@@ -889,12 +912,46 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   // Specialized Layer Handlers
   // =========================================================================
 
+  private buildCogCallbacks(id: string, fitBounds: boolean): { onSourceLoad: (source: COGSource) => void } {
+    return {
+      onSourceLoad: (source: COGSource) => {
+        if (fitBounds && !this.isDestroyed && this.layerEntries.has(id)) {
+          const { west, south, east, north } = source.geographicBounds;
+          this.handleFitBounds([[west, south, east, north]], {
+            padding: 40,
+            duration: 1000,
+          });
+        }
+      },
+    };
+  }
+
   private handleAddGeoJsonLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
-    const layer = createDeckLayer('GeoJsonLayer', kwargs);
+    const wantsFitBounds = kwargs.fitBounds === true;
+    const isRemote = typeof kwargs.data === 'string';
+    let createdLayer: Layer | null = null;
+    const layer = createDeckLayer(
+      'GeoJsonLayer',
+      kwargs,
+      wantsFitBounds && isRemote
+        ? {
+            onDataLoad: (loadedData: unknown) => {
+              if (this.isDestroyed || !createdLayer) return;
+              const current = this.layerEntries.get(createdLayer.id);
+              if (!current || current.layer !== createdLayer) return;
+              const bounds = computeGeoJsonBounds(loadedData);
+              if (bounds) {
+                this.handleFitBounds([bounds], { padding: 50, duration: 800 });
+              }
+            },
+          }
+        : undefined,
+    );
     if (!layer) return;
+    createdLayer = layer;
     this.addOrReplaceDataLayer('GeoJsonLayer', kwargs, layer);
 
-    if (kwargs.fitBounds === true && kwargs.data && typeof kwargs.data === 'object') {
+    if (wantsFitBounds && !isRemote && kwargs.data && typeof kwargs.data === 'object') {
       const bounds = computeGeoJsonBounds(kwargs.data);
       if (bounds) {
         this.handleFitBounds([bounds], { padding: 50, duration: 800 });
@@ -906,17 +963,11 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const id = (kwargs.id as string) || `cog-${Date.now()}`;
     const fitBounds = kwargs.fitBounds !== false;
 
-    const layer = createDeckLayer('COGLayer', { ...kwargs, id }, {
-      onSourceLoad: (source: COGSource) => {
-        if (fitBounds && !this.isDestroyed && this.layerEntries.has(id)) {
-          const { west, south, east, north } = source.geographicBounds;
-          this.handleFitBounds([[west, south, east, north]], {
-            padding: 40,
-            duration: 1000,
-          });
-        }
-      },
-    });
+    const layer = createDeckLayer(
+      'COGLayer',
+      { ...kwargs, id },
+      this.buildCogCallbacks(id, fitBounds),
+    );
     if (layer) {
       this.addOrReplaceDataLayer('COGLayer', { ...kwargs, id }, layer);
     }
@@ -996,6 +1047,14 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const currentTime = (kwargs.currentTime as number) ?? 0;
     const shouldAnimate = kwargs.animate !== false;
 
+    const maxTimestamp = this.getMaxTimestamp(data, getTimestamps);
+    const loopLength = Math.max(maxTimestamp + trailLength, trailLength * 2, 1);
+    // Animated trips start at the normalized requested current_time so the initial
+    // layer and first animation frame match; static layers keep the exact currentTime.
+    const initialTime = shouldAnimate
+      ? ((currentTime % loopLength) + loopLength) % loopLength
+      : currentTime;
+
     const config: TripsLayerConfig = {
       id,
       data,
@@ -1003,6 +1062,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       opacity,
       widthMinPixels,
       trailLength,
+      currentTime: initialTime,
       fadeTrail,
       jointRounded,
       capRounded,
@@ -1012,7 +1072,6 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     };
     this.tripsConfigs.set(id, config);
 
-    const initialTime = shouldAnimate ? currentTime : currentTime;
     const layer = new TripsLayer({
       id,
       data,
@@ -1060,7 +1119,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       lastTime: 0,
       speed,
       loopLength,
-      currentTime: startTime % loopLength,
+      currentTime: ((startTime % loopLength) + loopLength) % loopLength,
       paused: false,
     };
 
@@ -1076,6 +1135,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         const dt = (now - current.lastTime) / 1000;
         current.lastTime = now;
         current.currentTime = (current.currentTime + dt * current.speed) % current.loopLength;
+        cfg.currentTime = current.currentTime;
 
         const updatedLayer = new TripsLayer({
           id: cfg.id,
@@ -1124,6 +1184,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const entry = this.layerEntries.get(layerId);
     if (!cfg || !entry) return;
 
+    cfg.currentTime = currentTime;
     const anim = this.tripsAnimations.get(layerId);
     if (anim) anim.currentTime = currentTime;
 
@@ -1155,15 +1216,22 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
 
   private handlePlayTrips(args: unknown[], kwargs: Record<string, unknown>): void {
     const layerId = (args[0] as string) || (kwargs.id as string);
+    const explicitSpeed =
+      typeof kwargs.speed === 'number' && Number.isFinite(kwargs.speed)
+        ? kwargs.speed
+        : undefined;
     const anim = this.tripsAnimations.get(layerId);
     if (anim) {
+      if (explicitSpeed !== undefined) {
+        anim.speed = explicitSpeed;
+      }
       anim.paused = false;
       anim.lastTime = 0;
     } else {
       const cfg = this.tripsConfigs.get(layerId);
       if (cfg) {
-        const speed = (kwargs.speed as number) ?? 30;
-        this.startTripsAnimation(layerId, cfg.trailLength, 0, speed);
+        const speed = explicitSpeed ?? 30;
+        this.startTripsAnimation(layerId, cfg.trailLength, cfg.currentTime, speed);
       }
     }
   }
@@ -1175,12 +1243,13 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = (args[0] as string) || (kwargs.id as string);
     if (!id) return;
-    this.stopTripsAnimation(id);
-    this.tripsConfigs.delete(id);
-    const deletedData = this.layerEntries.delete(id);
-    const deletedBasemap =
-      this.basemapEntries.delete(id) || this.basemapEntries.delete(`basemap-${id}`);
-    if (deletedData || deletedBasemap) {
+    if (this.layerEntries.delete(id)) {
+      this.stopTripsAnimation(id);
+      this.tripsConfigs.delete(id);
+      this.renderLayers();
+      return;
+    }
+    if (this.basemapEntries.delete(id)) {
       this.renderLayers();
     }
   }
@@ -1192,14 +1261,74 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const entry = this.layerEntries.get(id);
     if (!entry) return;
 
-    const mergedKwargs = { ...entry.kwargs, ...kwargs, id };
-    const updated = createDeckLayer(entry.type, mergedKwargs);
+    const mergedKwargs: Record<string, unknown> = { ...entry.kwargs, ...kwargs, id };
+    const callbacks =
+      entry.type === 'COGLayer'
+        ? this.buildCogCallbacks(id, mergedKwargs.fitBounds !== false)
+        : undefined;
+    const updated = createDeckLayer(entry.type, mergedKwargs, callbacks);
     if (!updated) return;
 
     entry.kwargs = mergedKwargs;
     entry.layer = updated;
     if (kwargs.visible !== undefined) entry.visible = Boolean(kwargs.visible);
     if (typeof kwargs.opacity === 'number') entry.opacity = kwargs.opacity;
+
+    if (entry.type === 'TripsLayer') {
+      const existingCfg = this.tripsConfigs.get(id);
+      const data = (mergedKwargs.data as unknown[]) || existingCfg?.data || [];
+      const getTimestamps = makeAccessor(
+        mergedKwargs.getTimestamps,
+        'timestamps',
+        (d) => d.timestamps,
+      );
+      const getPath = makeAccessor(
+        mergedKwargs.getPath,
+        'waypoints',
+        (d) => d.waypoints || d.path || d.coordinates,
+      );
+      const getColor = makeAccessor(
+        mergedKwargs.getColor ?? mergedKwargs.color,
+        'color',
+        () => [253, 128, 93],
+      );
+      const trailLength = (mergedKwargs.trailLength as number) ?? existingCfg?.trailLength ?? 180;
+      const currentTime =
+        typeof kwargs.currentTime === 'number'
+          ? kwargs.currentTime
+          : (existingCfg?.currentTime ?? 0);
+
+      this.tripsConfigs.set(id, {
+        id,
+        data,
+        pickable: mergedKwargs.pickable !== false,
+        opacity: entry.opacity,
+        widthMinPixels: (mergedKwargs.widthMinPixels as number) ?? existingCfg?.widthMinPixels ?? 2,
+        trailLength,
+        currentTime,
+        fadeTrail: (mergedKwargs.fadeTrail as boolean) ?? existingCfg?.fadeTrail ?? true,
+        jointRounded: (mergedKwargs.jointRounded as boolean) ?? existingCfg?.jointRounded ?? true,
+        capRounded: (mergedKwargs.capRounded as boolean) ?? existingCfg?.capRounded ?? true,
+        getPath,
+        getTimestamps,
+        getColor,
+      });
+
+      const anim = this.tripsAnimations.get(id);
+      if (anim) {
+        const maxTs = this.getMaxTimestamp(data, getTimestamps);
+        anim.loopLength = Math.max(maxTs + trailLength, trailLength * 2, 1);
+        if (typeof kwargs.currentTime === 'number') {
+          anim.currentTime = kwargs.currentTime;
+        }
+        if (typeof kwargs.animationSpeed === 'number') {
+          anim.speed = kwargs.animationSpeed;
+        } else if (typeof kwargs.speed === 'number') {
+          anim.speed = kwargs.speed;
+        }
+      }
+    }
+
     this.renderLayers();
   }
 
@@ -1266,18 +1395,26 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       popup: kwargs.popup as string | undefined,
       tooltip: kwargs.tooltip as string | undefined,
     });
+    this.rebuildMarkersLayer();
     this.renderLayers();
   }
 
   private handleRemoveMarker(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = (args[0] as string) || (kwargs.id as string);
     if (id && this.markers.delete(id)) {
+      if (this.activePopupMarkerId === id) {
+        this.activePopupMarkerId = null;
+        this.ui?.hidePopup();
+      }
+      this.rebuildMarkersLayer();
       this.renderLayers();
     }
   }
 
   private handleClearMarkers(_args: unknown[], _kwargs: Record<string, unknown>): void {
     this.markers.clear();
+    this.markersLayer = null;
+    this.activePopupMarkerId = null;
     this.ui?.hidePopup();
     this.renderLayers();
   }
@@ -1317,6 +1454,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (Array.isArray(kwargs.target) && kwargs.target.length === 3) {
       patch.target = kwargs.target as [number, number, number];
     }
+    if (typeof kwargs.rotationX === 'number') patch.rotationX = kwargs.rotationX;
+    if (typeof kwargs.rotationOrbit === 'number') patch.rotationOrbit = kwargs.rotationOrbit;
     const duration = (kwargs.transitionDuration as number) ?? (kwargs.duration as number) ?? 0;
     this.applyViewState(
       patch,
@@ -1351,7 +1490,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   }
 
   private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
-    let rawBounds = args[0] as unknown;
+    const rawBounds = args[0] as unknown;
     let west: number;
     let south: number;
     let east: number;
@@ -1418,7 +1557,15 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
 
   private handleResetView(_args: unknown[], kwargs: Record<string, unknown>): void {
     const duration = (kwargs.duration as number) ?? 600;
-    this.applyViewState({ ...this.initialViewState }, { duration, interpolator: 'fly' });
+    this.applyViewState(
+      {
+        ...this.initialViewState,
+        target: this.initialViewState.target,
+        rotationX: this.initialViewState.rotationX,
+        rotationOrbit: this.initialViewState.rotationOrbit,
+      },
+      { duration, interpolator: 'fly' },
+    );
   }
 
   private handleSetView(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1584,6 +1731,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     this.layerEntries.clear();
     this.basemapEntries.clear();
     this.markers.clear();
+    this.markersLayer = null;
+    this.activePopupMarkerId = null;
 
     if (this.map) {
       this.map.finalize();

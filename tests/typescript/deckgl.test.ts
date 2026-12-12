@@ -431,4 +431,108 @@ describe('DeckGLRenderer standalone integration', () => {
 
     renderer.destroy();
   });
+
+  it('addresses review edge cases: distinct IDs, IconLayer auto-pack, TileLayer without data, basemap isolation, orbit rotation, and reset', async () => {
+    // 1. Distinct IDs for ID-less layers in the same tick
+    const l1 = createDeckLayer('ScatterplotLayer', { data: [] });
+    const l2 = createDeckLayer('ScatterplotLayer', { data: [] });
+    expect(l1?.id).not.toBe(l2?.id);
+
+    // 2. IconLayer preserves auto-packing when descriptor objects with url are supplied
+    const autoIcon = createDeckLayer('IconLayer', {
+      id: 'auto-icons',
+      data: [{ coordinates: [-122.4, 37.8], icon: { url: 'https://example.com/a.png', width: 32, height: 32 } }],
+    });
+    expect((autoIcon?.props as Record<string, unknown>).iconMapping).toEqual({});
+
+    // 3. TileLayer with custom getTileData and no data does not throw
+    const customTile = createDeckLayer('TileLayer', {
+      id: 'custom-tile',
+      getTileData: () => null,
+    });
+    expect(customTile?.id).toBe('custom-tile');
+
+    // 4. Sub-meter scale bar displays nonzero cm/mm instead of "0 m"
+    const subMeter = computeScaleBar(85, 24, 100, 'metric');
+    expect(subMeter.label).not.toBe('0 m');
+    expect(subMeter.label).toMatch(/(cm|mm|m)$/);
+
+    // 5. Removing a data layer named "OSM" does not remove basemap "basemap-OSM"
+    const model = createMockModel();
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    sendCall(model, 1, 'addBasemap', ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], {
+      name: 'OSM',
+    });
+    sendCall(model, 2, 'addScatterplotLayer', [], {
+      id: 'OSM',
+      data: [{ coordinates: [-122.4, 37.8] }],
+    });
+    sendCall(model, 3, 'removeDeckLayer', ['OSM']);
+    expect(renderer.getLayerIds()).toEqual([]);
+    expect(renderer.getBasemapIds()).toEqual(['basemap-OSM']);
+
+    // 6. OrbitView rotationX / rotationOrbit + resetView restoring initial target
+    sendCall(model, 4, 'setView', ['orbit']);
+    sendCall(model, 5, 'setViewState', [], {
+      target: [100, 50, 0],
+      rotationX: 30,
+      rotationOrbit: 45,
+    });
+    expect(renderer.getViewState().rotationX).toBe(30);
+    expect(renderer.getViewState().rotationOrbit).toBe(45);
+    expect(renderer.getViewState().target).toEqual([100, 50, 0]);
+
+    sendCall(model, 6, 'resetView', [], { duration: 0 });
+    expect(renderer.getViewState().target).toBeUndefined();
+    expect(renderer.getViewState().rotationX).toBeUndefined();
+
+    // 7. Removing the active popup's marker hides the popup; removing another leaves it open
+    sendCall(model, 7, 'addMarker', [-122.4, 37.8], { id: 'mk1', popup: 'Popup 1' });
+    sendCall(model, 8, 'addMarker', [-122.5, 37.7], { id: 'mk2' });
+    const onClick = deckInstances[0].props.onClick as (info: unknown) => void;
+    onClick({
+      picked: true,
+      x: 100,
+      y: 100,
+      coordinate: [-122.4, 37.8],
+      index: 0,
+      layer: { id: '__anymap_deckgl_markers__' },
+      object: { id: 'mk1', popup: 'Popup 1' },
+    });
+    const popupEl = container.querySelector('.anymap-deckgl-popup') as HTMLDivElement;
+    expect(popupEl.style.display).toBe('block');
+    sendCall(model, 9, 'removeMarker', ['mk2']);
+    expect(popupEl.style.display).toBe('block');
+    sendCall(model, 10, 'removeMarker', ['mk1']);
+    expect(popupEl.style.display).toBe('none');
+
+    // 8. Tooltip text mode renders literally without HTML parsing and clears prior style overrides
+    sendCall(model, 11, 'setTooltip', [{ text: '<b>Literal</b>', style: { color: 'red' } }]);
+    const onHover = deckInstances[0].props.onHover as (info: unknown) => void;
+    onHover({
+      picked: true,
+      x: 50,
+      y: 50,
+      layer: { id: 'test' },
+      object: { name: 'A' },
+    });
+    const tipEl = container.querySelector('.anymap-deckgl-tooltip') as HTMLDivElement;
+    expect(tipEl.textContent).toBe('<b>Literal</b>');
+    expect(tipEl.querySelector('b')).toBeNull();
+    expect(tipEl.style.color).toBe('red');
+
+    sendCall(model, 12, 'setTooltip', [true]);
+    onHover({
+      picked: true,
+      x: 50,
+      y: 50,
+      layer: { id: 'test' },
+      object: { name: 'A' },
+    });
+    expect(tipEl.style.color).toBe('');
+
+    renderer.destroy();
+  });
 });

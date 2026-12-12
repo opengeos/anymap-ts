@@ -289,6 +289,12 @@ export interface COGCreateCallbacks {
   onSourceLoad?: (source: COGSource) => void;
 }
 
+export interface DeckLayerCreateCallbacks extends COGCreateCallbacks {
+  onDataLoad?: (data: unknown) => void;
+}
+
+let autoLayerIdSeq = 0;
+
 /**
  * Build a native deck.gl TileLayer + BitmapLayer basemap.
  */
@@ -338,9 +344,10 @@ export function createBasemapTileLayer(
 export function createDeckLayer(
   layerType: string,
   kwargs: Record<string, unknown>,
-  callbacks?: COGCreateCallbacks,
+  callbacks?: DeckLayerCreateCallbacks,
 ): Layer | null {
-  const id = (kwargs.id as string) || `${layerType.toLowerCase()}-${Date.now()}`;
+  const id =
+    (kwargs.id as string) || `${layerType.toLowerCase()}-${Date.now()}-${++autoLayerIdSeq}`;
   const visible = kwargs.visible !== false;
 
   switch (layerType) {
@@ -616,7 +623,24 @@ export function createDeckLayer(
         'id', 'data', 'pickable', 'opacity', 'visible', 'iconAtlas', 'iconMapping',
         'getPosition', 'getIcon', 'getSize', 'size', 'getColor', 'color',
       ]);
-      const useDefaultAtlas = !kwargs.iconAtlas && !kwargs.iconMapping;
+      const dataArr = Array.isArray(kwargs.data) ? kwargs.data : [];
+      const iconAccessor = makeAccessor(kwargs.getIcon, 'icon', (d) => d.icon || 'marker');
+      const hasAutoPackDescriptors =
+        !kwargs.iconAtlas &&
+        !kwargs.iconMapping &&
+        (typeof kwargs.getIcon === 'function' ||
+          dataArr.some((row) => {
+            if (!row || typeof row !== 'object') return false;
+            const resolved =
+              typeof iconAccessor === 'function' ? iconAccessor(row) : iconAccessor;
+            return Boolean(
+              resolved &&
+                typeof resolved === 'object' &&
+                typeof (resolved as Record<string, unknown>).url === 'string',
+            );
+          }));
+      const useDefaultAtlas =
+        !kwargs.iconAtlas && !kwargs.iconMapping && !hasAutoPackDescriptors;
       return new IconLayer({
         ...pickExtraProps(kwargs, handled),
         id,
@@ -624,13 +648,15 @@ export function createDeckLayer(
         visible,
         pickable: kwargs.pickable !== false,
         opacity: (kwargs.opacity as number) ?? 1,
-        iconAtlas: (kwargs.iconAtlas as string) ?? (useDefaultAtlas ? DEFAULT_ICON_ATLAS : undefined),
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        iconMapping: (kwargs.iconMapping ?? (useDefaultAtlas ? DEFAULT_ICON_MAPPING : undefined)) as any,
+        ...(useDefaultAtlas
+          ? { iconAtlas: DEFAULT_ICON_ATLAS, iconMapping: DEFAULT_ICON_MAPPING }
+          : {
+              ...(kwargs.iconAtlas !== undefined ? { iconAtlas: kwargs.iconAtlas as string } : {}),
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              ...(kwargs.iconMapping !== undefined ? { iconMapping: kwargs.iconMapping as any } : {}),
+            }),
         getPosition: makeAccessor(kwargs.getPosition, 'coordinates', defaultGetPosition),
-        getIcon: useDefaultAtlas
-          ? () => 'marker'
-          : makeAccessor(kwargs.getIcon, 'icon', (d) => d.icon || 'marker'),
+        getIcon: useDefaultAtlas ? () => 'marker' : iconAccessor,
         getSize: makeAccessor(kwargs.getSize ?? kwargs.size, 'size', () => 24),
         getColor: makeAccessor(
           kwargs.getColor ?? kwargs.color,
@@ -712,6 +738,7 @@ export function createDeckLayer(
           () => 5,
         ),
         getElevation: makeAccessor(kwargs.getElevation ?? kwargs.elevation, 'elevation', () => 0),
+        ...(callbacks?.onDataLoad ? { onDataLoad: callbacks.onDataLoad } : {}),
       });
     }
 
@@ -919,11 +946,12 @@ export function createDeckLayer(
         'id', 'data', 'minZoom', 'maxZoom', 'tileSize', 'pickable', 'visible',
         'opacity', 'renderSubLayers',
       ]);
-      const data = expandTileUrls(kwargs.data as string | string[]);
+      const data =
+        kwargs.data == null ? undefined : expandTileUrls(kwargs.data as string | string[]);
       return new TileLayer({
         ...pickExtraProps(kwargs, handled),
         id,
-        data,
+        ...(data === undefined ? {} : { data }),
         minZoom: (kwargs.minZoom as number) ?? 0,
         maxZoom: (kwargs.maxZoom as number) ?? 19,
         tileSize: (kwargs.tileSize as number) ?? 256,
@@ -954,11 +982,12 @@ export function createDeckLayer(
         'getLineWidth', 'lineWidth', 'getPointRadius', 'pointRadius',
         'lineWidthMinPixels', 'pointRadiusMinPixels',
       ]);
-      const data = expandTileUrls(kwargs.data as string | string[]);
+      const data =
+        kwargs.data == null ? undefined : expandTileUrls(kwargs.data as string | string[]);
       return new MVTLayer({
         ...pickExtraProps(kwargs, handled),
         id,
-        data,
+        ...(data === undefined ? {} : { data }),
         minZoom: (kwargs.minZoom as number) ?? 0,
         maxZoom: (kwargs.maxZoom as number) ?? 14,
         pickable: kwargs.pickable !== false,
