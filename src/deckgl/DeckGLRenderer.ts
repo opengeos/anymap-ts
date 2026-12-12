@@ -699,6 +699,11 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     return { width: Math.max(width, 1), height: Math.max(height, 1) };
   }
 
+  /**
+   * Compute `[west, south, east, north]` viewport bounds using WebMercatorViewport.
+   * For non-map views (globe, orbit, orthographic, first-person) this provides a
+   * WebMercator approximation around the current longitude, latitude, and zoom.
+   */
   private computeCurrentBounds(): [number, number, number, number] {
     const { width, height } = this.getContainerSize();
     try {
@@ -1070,6 +1075,31 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     return maxTs;
   }
 
+  private buildTripsLayer(
+    cfg: TripsLayerConfig,
+    opacity: number,
+    visible: boolean,
+    currentTime: number,
+  ): Layer {
+    return new TripsLayer({
+      id: cfg.id,
+      data: cfg.data,
+      pickable: cfg.pickable,
+      opacity,
+      visible,
+      widthMinPixels: cfg.widthMinPixels,
+      trailLength: cfg.trailLength,
+      currentTime,
+      fadeTrail: cfg.fadeTrail,
+      jointRounded: cfg.jointRounded,
+      capRounded: cfg.capRounded,
+      getPath: cfg.getPath,
+      getTimestamps: cfg.getTimestamps,
+      getColor: cfg.getColor,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+  }
+
   private handleAddTripsLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = (kwargs.id as string) || `trips-${Date.now()}`;
     const data = (kwargs.data as unknown[]) || [];
@@ -1116,23 +1146,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     };
     this.tripsConfigs.set(id, config);
 
-    const layer = new TripsLayer({
-      id,
-      data,
-      pickable,
-      opacity,
-      visible: kwargs.visible !== false,
-      widthMinPixels,
-      trailLength,
-      currentTime: initialTime,
-      fadeTrail,
-      jointRounded,
-      capRounded,
-      getPath,
-      getTimestamps,
-      getColor,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any);
+    const layer = this.buildTripsLayer(config, opacity, kwargs.visible !== false, initialTime);
 
     this.addOrReplaceDataLayer('TripsLayer', { ...kwargs, id }, layer);
 
@@ -1172,38 +1186,16 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       const current = this.tripsAnimations.get(layerId);
       const cfg = this.tripsConfigs.get(layerId);
       const entry = this.layerEntries.get(layerId);
-      if (!current || !cfg || !entry) return;
+      if (!current || !cfg || !entry || current.paused) return;
 
-      if (!current.paused) {
-        if (!current.lastTime) current.lastTime = now;
-        const dt = (now - current.lastTime) / 1000;
-        current.lastTime = now;
-        current.currentTime = (current.currentTime + dt * current.speed) % current.loopLength;
-        cfg.currentTime = current.currentTime;
+      if (!current.lastTime) current.lastTime = now;
+      const dt = (now - current.lastTime) / 1000;
+      current.lastTime = now;
+      current.currentTime = (current.currentTime + dt * current.speed) % current.loopLength;
+      cfg.currentTime = current.currentTime;
 
-        const updatedLayer = new TripsLayer({
-          id: cfg.id,
-          data: cfg.data,
-          pickable: cfg.pickable,
-          opacity: entry.opacity,
-          visible: entry.visible,
-          widthMinPixels: cfg.widthMinPixels,
-          trailLength: cfg.trailLength,
-          currentTime: current.currentTime,
-          fadeTrail: cfg.fadeTrail,
-          jointRounded: cfg.jointRounded,
-          capRounded: cfg.capRounded,
-          getPath: cfg.getPath,
-          getTimestamps: cfg.getTimestamps,
-          getColor: cfg.getColor,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } as any);
-
-        entry.layer = updatedLayer;
-        this.renderLayers(false);
-      } else {
-        current.lastTime = now;
-      }
+      entry.layer = this.buildTripsLayer(cfg, entry.opacity, entry.visible, current.currentTime);
+      this.renderLayers(false);
 
       current.frameId = requestAnimationFrame(tick);
     };
@@ -1215,7 +1207,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   private stopTripsAnimation(layerId: string): void {
     const anim = this.tripsAnimations.get(layerId);
     if (!anim) return;
-    if (typeof cancelAnimationFrame !== 'undefined') {
+    if (anim.frameId && typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(anim.frameId);
     }
     this.tripsAnimations.delete(layerId);
@@ -1232,30 +1224,20 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     const anim = this.tripsAnimations.get(layerId);
     if (anim) anim.currentTime = currentTime;
 
-    entry.layer = new TripsLayer({
-      id: cfg.id,
-      data: cfg.data,
-      pickable: cfg.pickable,
-      opacity: entry.opacity,
-      visible: entry.visible,
-      widthMinPixels: cfg.widthMinPixels,
-      trailLength: cfg.trailLength,
-      currentTime,
-      fadeTrail: cfg.fadeTrail,
-      jointRounded: cfg.jointRounded,
-      capRounded: cfg.capRounded,
-      getPath: cfg.getPath,
-      getTimestamps: cfg.getTimestamps,
-      getColor: cfg.getColor,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any);
+    entry.layer = this.buildTripsLayer(cfg, entry.opacity, entry.visible, currentTime);
     this.renderLayers();
   }
 
   private handlePauseTrips(args: unknown[], kwargs: Record<string, unknown>): void {
     const layerId = (args[0] as string) || (kwargs.id as string);
     const anim = this.tripsAnimations.get(layerId);
-    if (anim) anim.paused = true;
+    if (!anim) return;
+    if (anim.frameId && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(anim.frameId);
+    }
+    anim.frameId = 0;
+    anim.paused = true;
+    anim.lastTime = 0;
   }
 
   private handlePlayTrips(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1265,18 +1247,17 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         ? kwargs.speed
         : undefined;
     const anim = this.tripsAnimations.get(layerId);
-    if (anim) {
-      if (explicitSpeed !== undefined) {
-        anim.speed = explicitSpeed;
+    const cfg = this.tripsConfigs.get(layerId);
+    if (anim && cfg) {
+      const nextSpeed = explicitSpeed ?? anim.speed;
+      if (anim.paused || !anim.frameId) {
+        this.startTripsAnimation(layerId, cfg.trailLength, anim.currentTime, nextSpeed);
+      } else {
+        anim.speed = nextSpeed;
       }
-      anim.paused = false;
-      anim.lastTime = 0;
-    } else {
-      const cfg = this.tripsConfigs.get(layerId);
-      if (cfg) {
-        const speed = explicitSpeed ?? 30;
-        this.startTripsAnimation(layerId, cfg.trailLength, cfg.currentTime, speed);
-      }
+    } else if (cfg) {
+      const speed = explicitSpeed ?? 30;
+      this.startTripsAnimation(layerId, cfg.trailLength, cfg.currentTime, speed);
     }
   }
 

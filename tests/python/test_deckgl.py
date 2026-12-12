@@ -244,11 +244,17 @@ class TestDeckGLLayerManagement:
 class TestDeckGLControlsAndCamera:
     """Tests for controls, vector convenience, markers, camera, views, and HTML export."""
 
-    def test_add_vector_and_marker(self, geojson_point):
+    def test_add_vector_and_marker(self, geojson_point, tmp_path):
         m = DeckGLMap(controls={})
         m.add_vector(geojson_point, name="vec")
         assert "vec" in m._layers
         assert "vec" in m._deck_layers
+
+        # Local .geojson files load directly without requiring geopandas
+        gj_path = tmp_path / "sample.geojson"
+        gj_path.write_text(json.dumps(geojson_point), encoding="utf-8")
+        m.add_vector(gj_path, name="vec-file")
+        assert "vec-file" in m._deck_layers
 
         mid = m.add_marker(-122.4, 37.8, popup="SF", name="deck-marker")
         assert mid == "deck-marker"
@@ -301,8 +307,8 @@ class TestDeckGLControlsAndCamera:
             DeckGLMap(style="flatten", controls={})
 
         m2 = DeckGLMap(controls={})
-        m2.add_basemap("flatten")
-        assert "basemap-flatten" in m2._layers
+        with pytest.raises(ValueError, match="Unknown basemap"):
+            m2.add_basemap("flatten")
 
     def test_remove_basemap_with_basemap_prefix(self, geojson_point):
         m = DeckGLMap(controls={})

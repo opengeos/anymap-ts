@@ -789,6 +789,46 @@ describe('DeckGLRenderer standalone integration', () => {
     const lineColorAccessor = hexScatter?.props.getLineColor as (d: unknown) => unknown;
     expect(lineColorAccessor({ myColor: '#00ff00' })).toEqual([0, 255, 0, 255]);
 
+    // 11. Nested GeoJSON property objects are skipped instead of rendering [object Object]
+    sendCall(model, 23, 'setTooltip', [true]);
+    onHover({
+      picked: true,
+      x: 50,
+      y: 50,
+      layer: { id: 'geo' },
+      object: {
+        type: 'Feature',
+        properties: { name: 'Park', nested: { a: 1 }, tags: ['green'] },
+      },
+    });
+    expect(tipEl.textContent).toContain('Park');
+    expect(tipEl.textContent).not.toContain('[object Object]');
+
+    // 12. Pausing a TripsLayer cancels rAF and playTrips restarts it
+    const origRaf2 = globalThis.requestAnimationFrame;
+    const origCaf2 = globalThis.cancelAnimationFrame;
+    let rafId = 0;
+    const rafSpy = vi.fn(() => ++rafId);
+    const cafSpy = vi.fn();
+    globalThis.requestAnimationFrame = rafSpy;
+    globalThis.cancelAnimationFrame = cafSpy;
+    try {
+      sendCall(model, 24, 'addTripsLayer', [], {
+        id: 'pause-trips',
+        data: [{ waypoints: [[-122.4, 37.8], [-122.5, 37.7]], timestamps: [0, 100] }],
+        animate: true,
+        speed: 10,
+      });
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      sendCall(model, 25, 'pauseTrips', ['pause-trips']);
+      expect(cafSpy).toHaveBeenCalledWith(1);
+      sendCall(model, 26, 'playTrips', ['pause-trips'], { speed: 25 });
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf2;
+      globalThis.cancelAnimationFrame = origCaf2;
+    }
+
     renderer.destroy();
   });
 });

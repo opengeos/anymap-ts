@@ -118,7 +118,11 @@ export function formatTooltipContent(
   // Extract flat display record (prefer GeoJSON properties or aggregation summary)
   const fields: Record<string, unknown> = {};
   if (obj.properties && typeof obj.properties === 'object') {
-    Object.assign(fields, obj.properties);
+    for (const [k, v] of Object.entries(obj.properties as Record<string, unknown>)) {
+      if (v === null || (v !== undefined && typeof v !== 'object' && typeof v !== 'function')) {
+        fields[k] = v;
+      }
+    }
   } else if (Array.isArray(obj.points)) {
     fields.count = obj.points.length;
     if (obj.elevationValue !== undefined) fields.elevation = obj.elevationValue;

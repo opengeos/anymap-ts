@@ -272,7 +272,9 @@ class DeckGLMap(MapWidget):
         """
         try:
             url, default_attribution = get_basemap_url(basemap)
-        except (ValueError, KeyError, AttributeError):
+        except (ValueError, KeyError, AttributeError) as exc:
+            if "{z}" not in basemap and "://" not in basemap:
+                raise ValueError(f"Unknown basemap {basemap!r}") from exc
             url = basemap
             default_attribution = ""
 
@@ -1035,11 +1037,16 @@ class DeckGLMap(MapWidget):
             **kwargs: Additional props passed to :meth:`add_geojson_layer`.
         """
         layer_id = name or self._next_id("vector")
-        geojson = (
-            data
-            if isinstance(data, str) and data.startswith(("http://", "https://"))
-            else to_geojson(data)
-        )
+        if isinstance(data, str) and data.startswith(("http://", "https://")):
+            geojson: Any = data
+        elif (
+            isinstance(data, (str, Path))
+            and Path(data).exists()
+            and Path(data).suffix.lower() in (".geojson", ".json")
+        ):
+            geojson = self._process_deck_data(data)
+        else:
+            geojson = to_geojson(data)
         if isinstance(geojson, dict) and geojson.get("type") == "url":
             geojson = geojson["url"]
 
