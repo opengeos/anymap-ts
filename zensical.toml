@@ -170,6 +170,9 @@ nav = [
     { "GlobeGL" = [
       { "globegl" = "globegl/globegl.md" },
     ] },
+    { "AzureMaps" = [
+      { "azuremaps" = "azuremaps/azuremaps.md" },
+    ] },
   ] },
   { "TypeScript" = [
     { "Overview" = "typescript/index.md" },
@@ -213,6 +216,7 @@ nav = [
       { "arcgis" = "arcgis.md" },
       { "d3geo" = "d3geo.md" },
       { "globegl" = "globegl.md" },
+      { "azuremaps" = "azuremaps.md" },
     ] },
     { "Data & Analytics" = [
       { "adapters" = "adapters.md" },

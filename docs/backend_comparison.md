@@ -18,6 +18,7 @@
 - **Esri ArcGIS FeatureServer/MapServer/WebMap, 2D MapView & 3D SceneView:** Use **`ArcGISMap`**.
 - **Publication-grade pure-SVG multi-projection thematic maps (Equal Earth, Robinson, Albers USA, Orthographic globe, zero WebGL, 100% offline):** Use **`D3GeoMap`**.
 - **Token-free Three.js 3D storytelling globes (animated great-circle arcs, pulsing rings, 3D hex-bins, extruded choropleths):** Use **`GlobeGLMap`**.
+- **Microsoft Azure enterprise workflows (Azure Maps road/night/satellite styles, live traffic flow & incidents, weather radar/infrared, requires `AZURE_MAPS_KEY`):** Use **`AzureMapsMap`**.
 
 ## Programmatic Discovery
 
@@ -34,17 +35,17 @@ print(get_backend_capabilities("cesium"))
 
 ## Feature Capability Matrix
 
-| Feature | MapLibre | Mapbox | DeckGL | Cesium | Leaflet | OpenLayers | KeplerGL | Potree | GeoLibre | Google Maps | RustGIS | ArcGIS | D3-Geo | Globe.gl |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Basemaps (`xyzservices`) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | No (SVG) | Globe Textures |
-| GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | Yes (+TopoJSON) | Yes (3D Extrude) |
-| GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No | No | No | No |
-| GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes | No | No | No | No | No |
-| COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | Vector Tiles | No | No |
-| 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes | Yes (SceneView) | Orthographic Globe | Yes (Three.js) |
-| 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No |
-| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI | No | No | No |
-| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | App UI | Yes (Native) | No | No |
-| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | No | Yes | No | No |
-| Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes (Key Redacted) | HTML Only (iframe) | Yes (Key Redacted) | Yes (+Native SVG) | Yes |
-| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) | No (Esri CDN) | Yes (Zero WebGL) | Yes (JS; presets use CDN) |
+| Feature | MapLibre | Mapbox | DeckGL | Cesium | Leaflet | OpenLayers | KeplerGL | Potree | GeoLibre | Google Maps | RustGIS | ArcGIS | D3-Geo | Globe.gl | Azure Maps |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Basemaps (`xyzservices`) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | No (SVG) | Globe Textures | Yes |
+| GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | Yes (+TopoJSON) | Yes (3D Extrude) | Yes |
+| GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No | No | No | No | No |
+| GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes | No | No | No | No | No | No |
+| COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | Vector Tiles | No | No | No |
+| 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes | Yes (SceneView) | Orthographic Globe | Yes (Three.js) | Tilt/Pitch |
+| 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No |
+| Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI | No | No | No | No |
+| OGC API / WFS / ArcGIS | Yes | Yes | Yes | Yes | Yes | Yes | No | No | Yes | No | App UI | Yes (Native) | No | No | Traffic/Weather |
+| Linked Multi-Map Sync | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | No | Yes | No | No | Yes |
+| Standalone HTML / PNG / PDF Export | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes (Key Redacted) | HTML Only (iframe) | Yes (Key Redacted) | Yes (+Native SVG) | Yes | Yes (Key Redacted) |
+| Offline Self-Contained Bundle | Yes | No (CDN) | Yes | No (Ion/CDN) | Yes | Yes | Optional | Yes | No (App URL) | No (Google CDN) | No (App URL) | No (Esri CDN) | Yes (Zero WebGL) | Yes (JS; presets use CDN) | No (Azure CDN) |

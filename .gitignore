@@ -260,3 +260,5 @@ docs/d3geo/*.md
 docs/d3geo/*_files/
 docs/globegl/*.md
 docs/globegl/*_files/
+docs/azuremaps/*.md
+docs/azuremaps/*_files/

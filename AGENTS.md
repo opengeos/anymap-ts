@@ -24,6 +24,7 @@ This document provides essential information for AI coding agents working on the
 | ArcGIS Maps SDK | `ArcGISMap` | Esri 2D MapView & 3D SceneView (CDN), FeatureLayer/MapServer/WebMap |
 | D3-Geo | `D3GeoMap` | Offline pure-SVG multi-projection thematic cartography (`d3-geo`) |
 | Globe.gl | `GlobeGLMap` | Token-free Three.js 3D storytelling globe (`globe.gl`) with arcs, rings, hex-bins, and extruded polygons |
+| Azure Maps | `AzureMapsMap` | Microsoft Azure Maps Web SDK v3 (CDN), traffic, weather radar, heatmaps, 3D pitch |
 
 ### Architecture
 
@@ -152,6 +153,7 @@ npm run build:rustgis
 npm run build:arcgis
 npm run build:d3geo
 npm run build:globegl
+npm run build:azuremaps
 
 # Build all including examples
 npm run build:all
@@ -311,6 +313,7 @@ Python handles events in `MapWidget._handle_js_events()`.
 | `GOOGLE_MAPS_API_KEY` | GoogleMapsMap, CesiumMap | Google Maps JS API key (and optional Google 3D Tiles key for Cesium) |
 | `RUSTGIS_WEB_URL` | RustGISMap | Optional self-hosted or local RustGIS web app URL (defaults to `https://web.rustgis.app/`) |
 | `ARCGIS_API_KEY` | ArcGISMap | Optional ArcGIS Platform API key for `arcgis/*` basemaps and private Portal items |
+| `AZURE_MAPS_KEY` | AzureMapsMap | Azure Maps subscription key for Azure Maps Web SDK v3 basemaps, traffic, and weather overlays |
 | `ANYMAP_USE_CDN` | All MapWidget subclasses | Enable external CDN bundle loading (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All MapWidget subclasses | Custom base URL for anymap-ts bundles (defaults to jsDelivr). Kepler.gl and its integrity-checked third-party dependencies load separately from jsDelivr. |
 

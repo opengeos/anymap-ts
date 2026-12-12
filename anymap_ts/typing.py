@@ -46,6 +46,7 @@ BackendName = Literal[
     "arcgis",
     "d3geo",
     "globegl",
+    "azuremaps",
 ]
 
 LayerType = Literal[
