@@ -24,7 +24,8 @@ class TestDeckGLInit:
         assert m.pitch == 0.0
         assert m.view_type == "map"
         assert m.background_color == "#0d1117"
-        assert m.tooltip is True
+        assert m.hover_tooltip is True
+        assert m.tooltip is None
 
     def test_custom_init(self):
         m = DeckGLMap(
@@ -43,7 +44,8 @@ class TestDeckGLInit:
         assert m.pitch == 30.0
         assert m.view_type == "globe"
         assert m.background_color == "#111111"
-        assert m.tooltip is False
+        assert m.hover_tooltip is False
+        assert m.tooltip is None
 
     def test_default_controls_and_initial_basemap(self):
         m = DeckGLMap(basemap="CartoDB.DarkMatter")
@@ -262,7 +264,7 @@ class TestDeckGLControlsAndCamera:
         assert m.bearing == 30.0
         assert m.view_type == "globe"
         assert m.background_color == "#000000"
-        assert m.tooltip == "Value: {value}"
+        assert m.hover_tooltip == "Value: {value}"
 
     def test_html_export_embeds_standalone_deckgl_state(self):
         m = DeckGLMap(

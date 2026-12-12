@@ -207,7 +207,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       this.viewType = this.normalizeViewType(rawViewType);
     }
 
-    const rawTooltip = model.get('tooltip') as boolean | string | DeckTooltipConfig | undefined;
+    const rawTooltip = model.get('hover_tooltip') as boolean | string | DeckTooltipConfig | undefined;
     if (rawTooltip !== undefined) {
       this.tooltipConfig = rawTooltip;
     }
@@ -526,7 +526,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       if (color) this.handleSetBackgroundColor([color], {});
     };
     const onTooltipChange = () => {
-      const tip = this.model.get('tooltip') as boolean | string | DeckTooltipConfig | undefined;
+      const tip = this.model.get('hover_tooltip') as boolean | string | DeckTooltipConfig | undefined;
       if (tip !== undefined) {
         this.tooltipConfig = tip;
         if (!tip) this.ui?.hideTooltip();
@@ -537,14 +537,14 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     this.model.on('change:pitch', onPitchChange);
     this.model.on('change:view_type', onViewTypeChange);
     this.model.on('change:background_color', onBgColorChange);
-    this.model.on('change:tooltip', onTooltipChange);
+    this.model.on('change:hover_tooltip', onTooltipChange);
 
     this.modelListeners.push(
       () => this.model.off('change:bearing', onBearingChange),
       () => this.model.off('change:pitch', onPitchChange),
       () => this.model.off('change:view_type', onViewTypeChange),
       () => this.model.off('change:background_color', onBgColorChange),
-      () => this.model.off('change:tooltip', onTooltipChange),
+      () => this.model.off('change:hover_tooltip', onTooltipChange),
     );
   }
 

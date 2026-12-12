@@ -67,7 +67,7 @@ function createMockModel(initialState: Record<string, unknown> = {}): MapWidgetM
     height: '600px',
     view_type: 'map',
     background_color: '#0d1117',
-    tooltip: true,
+    hover_tooltip: true,
     _js_calls: [],
     _js_events: [],
     _layers: {},

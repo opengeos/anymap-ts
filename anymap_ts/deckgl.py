@@ -89,7 +89,7 @@ class DeckGLMap(MapWidget):
     min_pitch = traitlets.Float(0.0).tag(sync=True)
     view_type = traitlets.Unicode("map").tag(sync=True)
     background_color = traitlets.Unicode("#0d1117").tag(sync=True)
-    tooltip = traitlets.Union(
+    hover_tooltip = traitlets.Union(
         [traitlets.Bool(), traitlets.Unicode(), traitlets.Dict()],
         default_value=True,
     ).tag(sync=True)
@@ -156,7 +156,7 @@ class DeckGLMap(MapWidget):
             max_pitch=max_pitch,
             view_type=view_type,
             background_color=background_color,
-            tooltip=tooltip,
+            hover_tooltip=tooltip,
             style=style if style is not None else "",
             **kwargs,
         )
@@ -2397,7 +2397,7 @@ class DeckGLMap(MapWidget):
                 disable, a ``"{field}"`` format string, or a dict with keys
                 ``enabled``, ``html``, ``text``, ``fields``, ``style``.
         """
-        self.tooltip = tooltip
+        self.hover_tooltip = tooltip
         self.call_js_method("setTooltip", tooltip)
 
     # -------------------------------------------------------------------------
@@ -2617,7 +2617,7 @@ class DeckGLMap(MapWidget):
             "max_pitch": self.max_pitch,
             "view_type": self.view_type,
             "background_color": self.background_color,
-            "tooltip": self.tooltip,
+            "hover_tooltip": self.hover_tooltip,
             "width": self.width,
             "height": self.height,
             "layers": self._layers,
