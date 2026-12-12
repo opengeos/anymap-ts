@@ -32,9 +32,16 @@ test('Kepler.gl renders live notebook updates and standalone HTML', async ({ pag
     const map = page.frameLocator('iframe[title="Kepler.gl"]');
     await expect(map.locator('canvas').first()).toBeVisible({ timeout: 30000 });
     await page.getByRole('button', { name: 'Load sites' }).click();
+    await page.removeLocatorHandler(buildDialog);
     await checkMap(page);
     await page.getByRole('button', { name: 'Remove station' }).click();
     await expect(map.getByText('station', { exact: true })).toHaveCount(0);
+    // The next layer edit returns Kepler's actual camera to Python. The
+    // notebook reports Synced only if both coordinates and zoom match.
+    await page.getByRole('button', { name: 'Move camera' }).click();
+    await expect(page.locator('iframe[title="Kepler.gl"]')).toHaveAccessibleDescription(
+      /Longitude 12\.0000, latitude 40\.0000, zoom 5/,
+    );
     const label = map.locator('input[value="Field sites"]');
     await label.click();
     await label.fill('Updated sites');

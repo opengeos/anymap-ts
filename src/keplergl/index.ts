@@ -337,6 +337,9 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     },
   };
   for (const [name, fn] of Object.entries(listeners)) model.on(name, fn);
+  // Exports supply _js_calls through the standalone model. In a live view
+  // the log is Python-only, so request explicit call_js_method commands
+  // queued before display. Trait-backed methods are excluded from replay.
   applyCalls(model.get('_js_calls') ?? []);
   model.send?.({ type: 'request_replay', after_id: lastId });
   frame.onload = mount;

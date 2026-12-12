@@ -4,7 +4,9 @@ import { resolve } from 'path';
 export default defineConfig({
   root: 'examples',
   publicDir: 'public',
-  // Let Vite resolve the worker ?url import in the MapLibre alias.
+  // The shared MapLibre alias imports a worker with ?url. Pre-bundling
+  // treats that suffix as a filename and stops the entire examples server.
+  // All examples pay the dev-only cost of loading MapLibre on demand.
   optimizeDeps: { exclude: ['maplibre-gl'] },
   resolve: {
     alias: [

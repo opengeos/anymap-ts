@@ -182,6 +182,7 @@ def test_export_uses_current_data_only():
     m.add_data([{"lat": 3, "lng": 4, "label": "current-row"}], name="old")
     html = m.to_html()
     assert "pk.test-only" not in html
+    assert "removed-row" not in json.dumps(m._js_calls)
     assert "removed-row" not in html
     assert html.count("current-row") == 1
 

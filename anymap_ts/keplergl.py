@@ -133,11 +133,8 @@ class KeplerGLMap(MapWidget):
             },
         }
 
-        self._record_snapshot_call(
-            "addData",
-            dataId=dataset_id,
-            data=processed_data,
-        )
+        # Keep history lightweight, especially after replacement or removal.
+        self._record_snapshot_call("addData", dataId=dataset_id)
 
     @staticmethod
     def _to_json_value(val: Any) -> Any:
@@ -263,14 +260,12 @@ class KeplerGLMap(MapWidget):
                 elif path.suffix.lower() == ".csv":
                     try:
                         import pandas as pd
-
-                        df = pd.read_csv(path)
-                        return self._process_data(df)
-                    except ImportError:
+                    except ImportError as exc:
                         raise ImportError(
                             "pandas is required to load CSV files. "
                             "Install with: pip install pandas"
-                        )
+                        ) from exc
+                    return self._process_data(pd.read_csv(path))
 
             raise ValueError(f"Expected an existing CSV, JSON or GeoJSON file: {path}")
 
@@ -484,7 +479,11 @@ class KeplerGLMap(MapWidget):
         )
 
     def _repr_html_(self) -> str:
-        """Render the same interactive map in HTML-only frontends."""
+        """Embed the map in HTML-only frontends.
+
+        Each display embeds all current rows and, by default, the renderer
+        bundle. For large maps, save one HTML file and link to it instead.
+        """
         doc = html_lib.escape(self.to_html(), quote=True)
         width = html_lib.escape(self.width, quote=True)
         height = html_lib.escape(self.height, quote=True)

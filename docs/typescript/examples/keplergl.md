@@ -37,6 +37,11 @@ export load Kepler.gl and its dependencies from jsDelivr and basemap tiles
 from CARTO. The default map needs no token. HTML exports omit the widget's
 Mapbox token.
 
+Each HTML display embeds all current rows and, by default, the widget
+bundle. For large datasets, export once and share a link to the saved file.
+For column-oriented dictionaries, pass `pd.DataFrame(columns)` to `add_data`.
+Raw dictionaries must contain GeoJSON or Kepler.gl `fields` and `rows`.
+
 ## TypeScript example
 
 Run `npm run dev` and open [the Kepler.gl example](http://localhost:5173/keplergl/).
