@@ -25,24 +25,39 @@ function refreshStatus(extra?: string): void {
 }
 
 document.getElementById('btn-turf')?.addEventListener('click', async () => {
-  const { lineString, length } = await loadTurfRouteHelpers();
-  const route = lineString([
-    [-122.48, 37.76],
-    [-122.42, 37.78],
-    [-122.39, 37.80],
-  ]);
-  const km = length(route, { units: 'kilometers' }).toFixed(2);
-  refreshStatus(`route length ${km} km`);
+  try {
+    const { lineString, length } = await loadTurfRouteHelpers();
+    const route = lineString([
+      [-122.48, 37.76],
+      [-122.42, 37.78],
+      [-122.39, 37.80],
+    ]);
+    const km = length(route, { units: 'kilometers' }).toFixed(2);
+    refreshStatus(`route length ${km} km`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    refreshStatus(`Turf load failed: ${msg}`);
+  }
 });
 
 document.getElementById('btn-pmtiles')?.addEventListener('click', async () => {
-  const { PMTiles } = await loadPMTiles();
-  refreshStatus(`PMTiles ready: ${typeof PMTiles}`);
+  try {
+    const { PMTiles } = await loadPMTiles();
+    refreshStatus(`PMTiles ready: ${typeof PMTiles}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    refreshStatus(`PMTiles load failed: ${msg}`);
+  }
 });
 
 document.getElementById('btn-deck')?.addEventListener('click', async () => {
-  const { ScatterplotLayer } = await loadDeckLayers();
-  refreshStatus(`ScatterplotLayer ready: ${typeof ScatterplotLayer}`);
+  try {
+    const { ScatterplotLayer } = await loadDeckLayers();
+    refreshStatus(`ScatterplotLayer ready: ${typeof ScatterplotLayer}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    refreshStatus(`Deck.gl load failed: ${msg}`);
+  }
 });
 
 refreshStatus();

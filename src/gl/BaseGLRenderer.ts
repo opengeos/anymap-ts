@@ -22,17 +22,20 @@ import { getLoadedPlugins } from './lazyPlugins';
 export abstract class BaseGLRenderer<TMap extends GLMapLike> extends BaseMapRenderer<TMap> {
   /**
    * Synchronize the current GL camera state (`current_center`, `current_zoom`,
-   * `current_bounds`, `bearing`, `pitch`) back to the Python widget model.
+   * `current_bounds`, `viewport_bounds`) back to the Python widget model and
+   * return the extracted snapshot.
    */
-  protected syncGLCameraToModel(): void {
-    if (!this.map) return;
+  protected syncGLCameraToModel(): ReturnType<typeof extractCameraState> | null {
+    if (!this.map) return null;
     const state = extractCameraState(this.map);
     this.model.set('current_center', state.center);
     this.model.set('current_zoom', state.zoom);
     if (state.bounds) {
       this.model.set('current_bounds', state.bounds);
+      this.model.set('viewport_bounds', state.bounds);
     }
     this.model.save_changes();
+    return state;
   }
 
   /**

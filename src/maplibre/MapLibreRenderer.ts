@@ -19,14 +19,15 @@ import type { COGSource } from '../core/cogLayer';
 import { installLegacyTransformShim } from './legacyTransformShim';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseGLRenderer } from '../gl/BaseGLRenderer';
-import { hoverFallback } from '../gl/layerHelpers';
+import { defaultOpacityPropertyForLayerType, hoverFallback } from '../gl/layerHelpers';
 import {
   loadGaussianSplatLayer,
   loadPMTiles,
   loadTurfRouteHelpers,
 } from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
-import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { binaryToGeoJSON, type GeoArrowPayload, unpackGeoArrow } from '../core/geoarrow';
+import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
 import { escapeHtml } from '../utils/html';
@@ -96,6 +97,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   protected deckOverlay: MapLibreOverlay | null = null;
   private deckOverlayInitPromise: Promise<void> | null = null;
   protected deckLayers: globalThis.Map<string, unknown> = new globalThis.Map();
+  private geoArrowLayers: globalThis.Map<
+    string,
+    { payload: GeoArrowPayload; kwargs: Record<string, unknown> }
+  > = new globalThis.Map();
 
   // Sentinel layer ID used as ordering anchor for deck.gl layers in interleaved mode.
   // Deck.gl layers render below this sentinel; native MapLibre layers render above it.
@@ -337,28 +342,12 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     // Move end event
     this.map.on('moveend', () => {
-      if (!this.map) return;
-      const center = this.map.getCenter();
-      const bounds = this.map.getBounds();
-      const zoom = this.map.getZoom();
-
-      if (bounds) {
-        const bbox = [
-          bounds.getWest(),
-          bounds.getSouth(),
-          bounds.getEast(),
-          bounds.getNorth(),
-        ];
-        this.model.set('current_center', [center.lng, center.lat]);
-        this.model.set('current_zoom', zoom);
-        this.model.set('current_bounds', bbox);
-        this.model.set('viewport_bounds', bbox);
-        this.model.save_changes();
-
+      const state = this.syncGLCameraToModel();
+      if (state?.bounds) {
         this.sendEvent('moveend', {
-          center: [center.lng, center.lat],
-          zoom,
-          bounds: bbox,
+          center: state.center,
+          zoom: state.zoom,
+          bounds: state.bounds,
         });
       }
     });
@@ -682,35 +671,17 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   }
 
   private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [lng, lat] = args as [number, number];
-    const options: FlyToOptions = {
-      center: [lng, lat],
+    this.applyGLFlyTo(args, {
+      ...kwargs,
       duration: (kwargs.duration as number | null | undefined) ?? 2000,
-    };
-    // A null zoom/bearing/pitch means "keep the current value"; passing null
-    // through would be coerced to 0 by the camera code.
-    if (kwargs.zoom != null) options.zoom = kwargs.zoom as number;
-    if (kwargs.bearing != null) options.bearing = kwargs.bearing as number;
-    if (kwargs.pitch != null) options.pitch = kwargs.pitch as number;
-    this.map.flyTo(options);
+    });
   }
 
   private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [bounds] = args as [[number, number, number, number]];
-    const options: FitBoundsOptions = {
-      padding: (kwargs.padding as number | null | undefined) ?? 50,
+    this.applyGLFitBounds(args, {
+      ...kwargs,
       duration: (kwargs.duration as number | null | undefined) ?? 1000,
-      maxZoom: (kwargs.maxZoom as number | null | undefined) ?? undefined,
-    };
-    this.map.fitBounds(
-      [
-        [bounds[0], bounds[1]],
-        [bounds[2], bounds[3]],
-      ],
-      options
-    );
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -827,6 +798,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
         this.deckLayerAdapter.notifyLayerRemoved(layerId);
       }
       this.deckLayers.delete(layerId);
+      this.geoArrowLayers.delete(layerId);
       this.updateDeckOverlay();
       this.stateManager.removeLayer(layerId);
       return;
@@ -873,12 +845,9 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       this.cogWasmManager.setLayerVisibility(layerId, visible);
     }
 
-    if (!this.map.getLayer(layerId)) {
-      return;
+    if (this.applyGLSetVisibility(layerId, visible)) {
+      this.stateManager.setLayerVisibility(layerId, visible);
     }
-
-    this.map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
-    this.stateManager.setLayerVisibility(layerId, visible);
   }
 
   private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -910,55 +879,25 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       this.cogWasmManager.setLayerOpacity(layerId, opacity);
     }
 
-    if (!this.map.getLayer(layerId)) {
-      return;
+    if (this.applyGLSetOpacity(layerId, opacity)) {
+      this.stateManager.setLayerOpacity(layerId, opacity);
+    } else if (this.map.getLayer(layerId)) {
+      this.stateManager.setLayerOpacity(layerId, opacity);
     }
-
-    const layer = this.map.getLayer(layerId);
-    if (!layer) return;
-
-    // Set opacity based on layer type
-    const type = layer.type;
-    const opacityProperty = this.getOpacityProperty(type);
-    if (opacityProperty) {
-      this.map.setPaintProperty(layerId, opacityProperty, opacity);
-    }
-    this.stateManager.setLayerOpacity(layerId, opacity);
   }
 
   private getOpacityProperty(layerType: string): PaintPropertyName | null {
-    const opacityMap: Record<string, PaintPropertyName> = {
-      fill: 'fill-opacity',
-      line: 'line-opacity',
-      circle: 'circle-opacity',
-      symbol: 'icon-opacity',
-      raster: 'raster-opacity',
-      'fill-extrusion': 'fill-extrusion-opacity',
-      heatmap: 'heatmap-opacity',
-    };
-    return opacityMap[layerType] || null;
+    return defaultOpacityPropertyForLayerType(layerType) as PaintPropertyName | null;
   }
 
   private handleSetPaintProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
-
-    if (!this.map.getLayer(layerId)) {
-      return;
-    }
-
-    this.map.setPaintProperty(layerId, property as PaintPropertyName, value as never);
+    this.applyGLPaintProperty(layerId, property, value);
   }
 
   private handleSetLayoutProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
-
-    if (!this.map.getLayer(layerId)) {
-      return;
-    }
-
-    this.map.setLayoutProperty(layerId, property as LayoutPropertyName, value as never);
+    this.applyGLLayoutProperty(layerId, property, value);
   }
 
   // -------------------------------------------------------------------------
@@ -1889,9 +1828,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       return;
     }
 
-    if (this.map.getLayer(layerId)) {
-      this.map.moveLayer(layerId, beforeId || undefined);
-    }
+    this.applyGLMoveLayer(layerId, beforeId || undefined);
   }
 
   // -------------------------------------------------------------------------
@@ -3532,7 +3469,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     const updateFilter = (value: number) => {
       labelEl.textContent = `${label}: ${value}`;
-      if (this.map && layerId && property) {
+      if (!this.map || !layerId || !property) return;
+      const gaEntry = this.geoArrowLayers.get(layerId);
+      if (gaEntry) {
+        this.applyGeoArrowTimeFilter(layerId, gaEntry.payload, gaEntry.kwargs, property, value);
+        return;
+      }
+      if (!this.deckLayers.has(layerId)) {
         this.map.setFilter(layerId, ['<=', property, value]);
       }
     };
@@ -3780,6 +3723,24 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     if (!this.map) return;
     const sourceId = kwargs.sourceId as string;
     if (!sourceId) return;
+
+    const gaKey = this.geoArrowLayers.has(sourceId)
+      ? sourceId
+      : sourceId.endsWith('-source') && this.geoArrowLayers.has(sourceId.slice(0, -7))
+        ? sourceId.slice(0, -7)
+        : null;
+    if (gaKey) {
+      const entry = this.geoArrowLayers.get(gaKey)!;
+      if (this.model) {
+        this.model.set('_queried_features', {
+          type: 'layer_data',
+          sourceId: gaKey,
+          data: binaryToGeoJSON(entry.payload),
+        });
+        this.model.save_changes();
+      }
+      return;
+    }
 
     let features: maplibregl.GeoJSONFeature[] = [];
     let resolvedSourceId = sourceId;
@@ -5633,7 +5594,15 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     if (!this.map) return;
 
     return (async () => {
-      const { along, length, lineString } = await loadTurfRouteHelpers();
+      let along: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['along'];
+      let length: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['length'];
+      let lineString: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['lineString'];
+      try {
+        ({ along, length, lineString } = await loadTurfRouteHelpers());
+      } catch (err) {
+        console.warn('[anymap-ts] Failed to load Turf route animation helpers:', err);
+        return;
+      }
       if (this.isDestroyed || !this.map) return;
 
       const id = kwargs.id as string;
@@ -5918,12 +5887,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       return;
     }
 
-    if (!this.map.getLayer(layerId)) {
+    if (!this.applyGLFilter(layerId, filter)) {
       console.warn(`Layer ${layerId} not found`);
       return;
     }
-
-    this.map.setFilter(layerId, filter as maplibregl.FilterSpecification | null);
     this.stateManager.setLayerFilter(layerId, filter);
   }
 
@@ -7109,33 +7076,129 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     return typeof obj === 'function' ? obj as (...a: unknown[]) => unknown : null;
   }
 
+  /**
+   * Render zero-copy binary GeoArrow buffers (Points, LineStrings, or Polygons)
+   * directly on the GPU via MapLibre's Deck.gl overlay without GeoJSON conversion.
+   */
   private handleAddGeoArrowLayer(
     _args: unknown[],
     kwargs: Record<string, unknown>,
     buffers?: DataView[],
-  ): void {
+  ): void | Promise<void> {
     if (!this.map) return;
     const id = (kwargs.id as string) || `geoarrow-${++this.fallbackIdCounter}`;
-    const payload = unpackGeoArrowPoints(kwargs, buffers);
-    const geojson = binaryPointsToGeoJSON(payload);
-    const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
-    const hexColor =
-      `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
-    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
-      'circle-color': hexColor,
-      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
-      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
-      'circle-stroke-width': 1,
-      'circle-stroke-color': '#ffffff',
-    };
-    this.handleAddGeoJSON([], {
-      name: id,
-      data: geojson,
-      layerType: 'circle',
-      paint,
-      fitBounds: Boolean(kwargs.fitBounds),
-      bounds: payload.bounds || undefined,
+    const payload = unpackGeoArrow(kwargs, buffers);
+
+    // Preserve backward compatibility when callers pass native MapLibre circle paint
+    // on Point GeoArrow layers.
+    if (
+      payload.geometryType === 'Point' &&
+      kwargs.paint &&
+      typeof kwargs.paint === 'object' &&
+      !Array.isArray(kwargs.paint)
+    ) {
+      this.handleAddGeoJSON([], {
+        name: id,
+        data: binaryToGeoJSON(payload),
+        layerType: 'circle',
+        paint: kwargs.paint,
+        fitBounds: Boolean(kwargs.fitBounds),
+      });
+      return;
+    }
+
+    const token = this.beginAsyncLayerOp(id);
+
+    return (async () => {
+      await this.initializeDeckOverlay();
+      if (this.isDestroyed || !this.map || !this.isAsyncLayerOpActive(id, token)) {
+        return;
+      }
+
+      const layer = createGeoArrowDeckLayer(id, payload, kwargs, {
+        onHover: (feature) => {
+          if (typeof this.setHoveredFeature === 'function' && this.model) {
+            this.setHoveredFeature(feature);
+          }
+        },
+        onClick: (feature) => {
+          if (typeof this.setSelectedFeatures === 'function' && this.model) {
+            this.setSelectedFeatures([feature]);
+          }
+          this.sendEvent('click', feature);
+        },
+      });
+
+      if (this.map.getLayer(id)) {
+        this.map.removeLayer(id);
+      }
+      if (this.map.getSource(id)) {
+        this.map.removeSource(id);
+      }
+
+      this.deckLayers.set(id, layer);
+      this.geoArrowLayers.set(id, { payload, kwargs });
+      if (!this.userOverlayLayerIds.includes(id)) {
+        this.userOverlayLayerIds.push(id);
+      }
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+
+      if (kwargs.fitBounds && payload.bounds) {
+        this.handleFitBounds([payload.bounds], { padding: 50 });
+      }
+    })();
+  }
+
+  private applyGeoArrowTimeFilter(
+    id: string,
+    payload: GeoArrowPayload,
+    kwargs: Record<string, unknown>,
+    property: string,
+    maxValue: number,
+  ): void {
+    const propCol = payload.properties?.[property];
+    if (!Array.isArray(propCol) || propCol.length === 0) return;
+    const maskedColors = new Uint8Array(payload.colors);
+    if (payload.geometryType === 'Point') {
+      for (let i = 0; i < payload.length; i++) {
+        const v = Number(propCol[i]);
+        if (!Number.isFinite(v) || v > maxValue) {
+          maskedColors[i * 4 + 3] = 0;
+        }
+      }
+    } else {
+      const starts = payload.startIndices;
+      for (let i = 0; i < payload.length; i++) {
+        const v = Number(propCol[i]);
+        if (!Number.isFinite(v) || v > maxValue) {
+          const s = starts[i];
+          const e = starts[i + 1];
+          for (let vi = s; vi < e; vi++) {
+            maskedColors[vi * 4 + 3] = 0;
+          }
+        }
+      }
+    }
+    const filteredPayload = { ...payload, colors: maskedColors } as GeoArrowPayload;
+    const layer = createGeoArrowDeckLayer(id, filteredPayload, kwargs, {
+      onHover: (feature) => {
+        if (typeof this.setHoveredFeature === 'function' && this.model) {
+          this.setHoveredFeature(feature);
+        }
+      },
+      onClick: (feature) => {
+        if (typeof this.setSelectedFeatures === 'function' && this.model) {
+          this.setSelectedFeatures([feature]);
+        }
+        this.sendEvent('click', feature);
+      },
     });
+    this.deckLayers.set(id, layer);
+    this.updateDeckOverlay();
   }
 
   private handleAddGeoParquetLayer(
@@ -7341,6 +7404,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       this.deckOverlay = null;
     }
     this.deckLayers.clear();
+    this.geoArrowLayers.clear();
     this.cogAdapter = null;
     this.deckLayerAdapter = null;
     this.deckAdaptersRegisteredWithLayerControl = false;

@@ -75,6 +75,7 @@ export default defineConfig({
         'maplibre-geoagent-gee': resolve(__dirname, 'examples/maplibre/geoagent_gee.html'),
         'maplibre-pmtiles': resolve(__dirname, 'examples/maplibre/pmtiles_layer.html'),
         'maplibre-lazy-plugins': resolve(__dirname, 'examples/maplibre/lazy_plugins.html'),
+        'maplibre-geoarrow': resolve(__dirname, 'examples/maplibre/geoarrow_layer.html'),
         // Other map libraries
         leaflet: resolve(__dirname, 'examples/leaflet/index.html'),
         mapbox: resolve(__dirname, 'examples/mapbox/index.html'),

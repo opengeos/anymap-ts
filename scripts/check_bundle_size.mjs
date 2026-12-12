@@ -97,6 +97,11 @@ if (fs.existsSync(CDN_DIR)) {
       console.log(`  ${chunk.name.padEnd(36)} ${(chunk.bytes / 1024).toFixed(1).padStart(8)} KB`);
     }
   }
+} else if (REQUIRE_ALL) {
+  console.error('\n  [MISS] cdn/ directory (required in CI/strict mode, run npm run build:cdn)');
+  failed = true;
+} else {
+  console.warn('\n  [SKIP] cdn/ directory (not built locally)');
 }
 
 if (failed) {

@@ -43,7 +43,6 @@ const OPACITY_PROPERTY_BY_LAYER_TYPE: Record<string, string> = {
   'fill-extrusion': 'fill-extrusion-opacity',
   heatmap: 'heatmap-opacity',
   background: 'background-opacity',
-  hillshade: 'hillshade-exaggeration',
 };
 
 /**

@@ -11,9 +11,10 @@ import type { MapboxOverlay } from '@deck.gl/mapbox';
 import type { COGSource } from '../core/cogLayer';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseGLRenderer } from '../gl/BaseGLRenderer';
+import { defaultOpacityPropertyForLayerType } from '../gl/layerHelpers';
 import { loadPMTiles, loadTurfRouteHelpers } from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
-import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { unpackGeoArrow, binaryToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -286,31 +287,12 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
 
     // Move end event
     this.map.on('moveend', () => {
-      if (!this.map) return;
-      const center = this.map.getCenter();
-      const bounds = this.map.getBounds();
-      const zoom = this.map.getZoom();
-
-      if (bounds) {
-        this.model.set('current_center', [center.lng, center.lat]);
-        this.model.set('current_zoom', zoom);
-        this.model.set('current_bounds', [
-          bounds.getWest(),
-          bounds.getSouth(),
-          bounds.getEast(),
-          bounds.getNorth(),
-        ]);
-        this.model.save_changes();
-
+      const state = this.syncGLCameraToModel();
+      if (state?.bounds) {
         this.sendEvent('moveend', {
-          center: [center.lng, center.lat],
-          zoom,
-          bounds: [
-            bounds.getWest(),
-            bounds.getSouth(),
-            bounds.getEast(),
-            bounds.getNorth(),
-          ],
+          center: state.center,
+          zoom: state.zoom,
+          bounds: state.bounds,
         });
       }
     });
@@ -536,35 +518,17 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   }
 
   private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [lng, lat] = args as [number, number];
-    const options: FlyToOptions = {
-      center: [lng, lat],
+    this.applyGLFlyTo(args, {
+      ...kwargs,
       duration: (kwargs.duration as number | null | undefined) ?? 2000,
-    };
-    // A null zoom/bearing/pitch means "keep the current value"; passing null
-    // through would be coerced to 0 by the camera code.
-    if (kwargs.zoom != null) options.zoom = kwargs.zoom as number;
-    if (kwargs.bearing != null) options.bearing = kwargs.bearing as number;
-    if (kwargs.pitch != null) options.pitch = kwargs.pitch as number;
-    this.map.flyTo(options);
+    });
   }
 
   private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [bounds] = args as [[number, number, number, number]];
-    const options: FitBoundsOptions = {
-      padding: (kwargs.padding as number | null | undefined) ?? 50,
+    this.applyGLFitBounds(args, {
+      ...kwargs,
       duration: (kwargs.duration as number | null | undefined) ?? 1000,
-      maxZoom: (kwargs.maxZoom as number | null | undefined) ?? undefined,
-    };
-    this.map.fitBounds(
-      [
-        [bounds[0], bounds[1]],
-        [bounds[2], bounds[3]],
-      ],
-      options
-    );
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -707,12 +671,9 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       return;
     }
 
-    if (!this.map.getLayer(layerId)) {
-      return;
+    if (this.applyGLSetVisibility(layerId, visible)) {
+      this.stateManager.setLayerVisibility(layerId, visible);
     }
-
-    this.map.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
-    this.stateManager.setLayerVisibility(layerId, visible);
   }
 
   private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -738,54 +699,25 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       return;
     }
 
-    if (!this.map.getLayer(layerId)) {
-      return;
+    if (this.applyGLSetOpacity(layerId, opacity)) {
+      this.stateManager.setLayerOpacity(layerId, opacity);
+    } else if (this.map.getLayer(layerId)) {
+      this.stateManager.setLayerOpacity(layerId, opacity);
     }
-
-    const layer = this.map.getLayer(layerId);
-    if (!layer) return;
-
-    const type = layer.type;
-    const opacityProperty = this.getOpacityProperty(type);
-    if (opacityProperty) {
-      this.map.setPaintProperty(layerId, opacityProperty as any, opacity);
-    }
-    this.stateManager.setLayerOpacity(layerId, opacity);
   }
 
   private getOpacityProperty(layerType: string): string | null {
-    const opacityMap: Record<string, string> = {
-      fill: 'fill-opacity',
-      line: 'line-opacity',
-      circle: 'circle-opacity',
-      symbol: 'icon-opacity',
-      raster: 'raster-opacity',
-      'fill-extrusion': 'fill-extrusion-opacity',
-      heatmap: 'heatmap-opacity',
-    };
-    return opacityMap[layerType] || null;
+    return defaultOpacityPropertyForLayerType(layerType);
   }
 
   private handleSetPaintProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
-
-    if (!this.map.getLayer(layerId)) {
-      return;
-    }
-
-    this.map.setPaintProperty(layerId, property as any, value);
+    this.applyGLPaintProperty(layerId, property, value);
   }
 
   private handleSetLayoutProperty(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, property, value] = args as [string, string, unknown];
-
-    if (!this.map.getLayer(layerId)) {
-      return;
-    }
-
-    this.map.setLayoutProperty(layerId, property as any, value);
+    this.applyGLLayoutProperty(layerId, property, value);
   }
 
   // -------------------------------------------------------------------------
@@ -1494,9 +1426,10 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   }
 
   private handleMoveLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const [layerId, beforeId] = args as [string, string | undefined];
-    if (layerId && this.map.getLayer(layerId)) this.map.moveLayer(layerId, beforeId);
+    if (layerId) {
+      this.applyGLMoveLayer(layerId, beforeId);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -3639,7 +3572,15 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private handleAnimateAlongRoute(args: unknown[], kwargs: Record<string, unknown>): void | Promise<void> {
     if (!this.map) return;
     return (async () => {
-      const { along, length, lineString } = await loadTurfRouteHelpers();
+      let along: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['along'];
+      let length: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['length'];
+      let lineString: Awaited<ReturnType<typeof loadTurfRouteHelpers>>['lineString'];
+      try {
+        ({ along, length, lineString } = await loadTurfRouteHelpers());
+      } catch (err) {
+        console.warn('[anymap-ts] Failed to load Turf route animation helpers:', err);
+        return;
+      }
       if (this.destroyed || !this.map) return;
 
       const id = kwargs.id as string;
@@ -3819,11 +3760,9 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   }
 
   private handleSetFilter(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const layerId = kwargs.layerId as string;
     const filter = kwargs.filter as unknown[] | null;
-    if (layerId && this.map.getLayer(layerId)) {
-      this.map.setFilter(layerId, filter as mapboxgl.FilterSpecification | null);
+    if (layerId && this.applyGLFilter(layerId, filter)) {
       this.stateManager.setLayerFilter(layerId, filter);
     }
   }
@@ -4338,22 +4277,55 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   ): void {
     if (!this.map) return;
     const id = (kwargs.id as string) || `geoarrow-${Date.now()}`;
-    const payload = unpackGeoArrowPoints(kwargs, buffers);
-    const geojson = binaryPointsToGeoJSON(payload);
+    const payload = unpackGeoArrow(kwargs, buffers);
+    const geojson = binaryToGeoJSON(payload);
     const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
     const hexColor =
       `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
-    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
-      'circle-color': hexColor,
-      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
-      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
-      'circle-stroke-width': 1,
-      'circle-stroke-color': '#ffffff',
-    };
+    const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85;
+
+    let layerType: string = 'circle';
+    let defaultPaint: Record<string, unknown>;
+    if (payload.geometryType === 'LineString') {
+      layerType = 'line';
+      defaultPaint = {
+        'line-color': ['coalesce', ['get', '_color'], hexColor],
+        'line-width': ['coalesce', ['get', '_width'], Number(kwargs.defaultWidth || 2)],
+        'line-opacity': opacity,
+      };
+    } else if (payload.geometryType === 'Polygon') {
+      if (payload.extruded) {
+        layerType = 'fill-extrusion';
+        defaultPaint = {
+          'fill-extrusion-color': ['coalesce', ['get', '_color'], hexColor],
+          'fill-extrusion-height': ['coalesce', ['get', '_elevation'], 0],
+          'fill-extrusion-opacity': opacity,
+        };
+      } else {
+        layerType = 'fill';
+        defaultPaint = {
+          'fill-color': ['coalesce', ['get', '_color'], hexColor],
+          'fill-opacity': opacity,
+        };
+      }
+    } else {
+      defaultPaint = {
+        'circle-color': ['coalesce', ['get', '_color'], hexColor],
+        'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
+        'circle-opacity': opacity,
+        'circle-stroke-width': 1,
+        'circle-stroke-color': '#ffffff',
+      };
+    }
+
+    const paint =
+      payload.geometryType === 'Point' && kwargs.paint
+        ? (kwargs.paint as Record<string, unknown>)
+        : defaultPaint;
     this.handleAddGeoJSON([], {
       name: id,
       data: geojson,
-      layerType: 'circle',
+      layerType,
       paint,
       fitBounds: Boolean(kwargs.fitBounds),
       bounds: payload.bounds || undefined,

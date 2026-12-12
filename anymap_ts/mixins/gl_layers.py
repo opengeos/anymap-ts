@@ -428,8 +428,9 @@ class GLLayersMixin:
         cell (the event loop processes the response between cells).
 
         Args:
-            layers: Optional list of layer IDs to query. If ``None``,
-                queries all visible layers.
+            layers: Optional list of layer IDs to query. Pass a list of layer
+                IDs to trigger a new JS query, or ``None`` to return previously
+                cached results without sending a new query.
 
         Returns:
             GeoJSON FeatureCollection dict if results are available from
