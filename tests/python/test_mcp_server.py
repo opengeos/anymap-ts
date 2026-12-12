@@ -406,6 +406,16 @@ def test_mcp_http_transport_and_origin_guard(tmp_path: Path):
         with pytest.raises(urllib.error.HTTPError) as host_exc:
             urllib.request.urlopen(rebind_req, timeout=5)
         assert host_exc.value.code == 403
+        # Empty POST body returns 400 (not 413)
+        empty_req = urllib.request.Request(
+            f"{base}/mcp",
+            data=b"",
+            headers={"Content-Type": "application/json", "Content-Length": "0"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as empty_exc:
+            urllib.request.urlopen(empty_req, timeout=5)
+        assert empty_exc.value.code == 400
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -622,3 +632,68 @@ def test_mcp_backend_adapters_redaction_geolibre_roundtrip_and_svg_guard(
     ]
     assert len(frames) == 2
     assert frames[1]["result"]["structuredContent"]["map_id"] == "mb"
+
+    # 9. SSRF guard rejects cloud metadata and loopback URLs
+    with pytest.raises(ValueError, match="non-public network"):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "ml",
+                "layer_kind": "geojson",
+                "params": {"data": "http://169.254.169.254/latest/meta-data/"},
+            },
+        )
+    with pytest.raises(ValueError, match="loopback or internal"):
+        server.call_tool(
+            "add_layer",
+            {
+                "map_id": "ml",
+                "layer_kind": "tile",
+                "params": {"url": "http://127.0.0.1:8080/{z}/{x}/{y}.png"},
+            },
+        )
+
+    # 10. load_project sanitizes file:// and SSRF URLs inside project files
+    bad_spec = {
+        "schema_version": "1.0",
+        "backend": "maplibre",
+        "js_calls": [
+            {
+                "id": 1,
+                "method": "addTileLayer",
+                "args": [],
+                "kwargs": {"url": "file:///etc/passwd"},
+            }
+        ],
+    }
+    bad_proj = tmp_path / "evil.anymap.json"
+    bad_proj.write_text(json.dumps(bad_spec), encoding="utf-8")
+    with pytest.raises(ValueError, match="file:// URLs are not allowed"):
+        server.call_tool(
+            "load_project", {"map_id": "evil", "input_path": "evil.anymap.json"}
+        )
+
+    # 11. basemap with explicit basemap + name keeps name; missing choropleth column raises
+    bm_res = server.call_tool(
+        "add_layer",
+        {
+            "map_id": "ml",
+            "layer_kind": "basemap",
+            "params": {"basemap": "OpenStreetMap", "name": "osm-custom"},
+        },
+    )
+    assert bm_res["ok"] is True
+    assert any(
+        c["method"] == "addBasemap" and c["kwargs"].get("name") == "osm-custom"
+        for c in server.maps["ml"]._js_calls
+    )
+
+    with pytest.raises(ValueError, match="requires a 'column'"):
+        server.call_tool(
+            "add_layer",
+            {"map_id": "ml", "layer_kind": "choropleth", "params": {"data": poly_fc}},
+        )
+
+    # 12. Unknown tool name without map_id reports Unknown MCP tool
+    with pytest.raises(ValueError, match="Unknown MCP tool"):
+        server.call_tool("does_not_exist", {})

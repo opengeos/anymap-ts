@@ -410,7 +410,7 @@ class MapLibreMap(
             name = kwargs.pop("name", None) or "custom-basemap"
         else:
             url, default_attribution = get_basemap_url(basemap)
-            name = basemap
+            name = kwargs.pop("name", None) or basemap
 
         js_kwargs: dict[str, Any] = dict(
             attribution=attribution or default_attribution,

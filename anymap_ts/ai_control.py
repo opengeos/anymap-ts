@@ -286,6 +286,34 @@ def validate_action(action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return action_type, params
 
 
+def dispatch_choropleth(
+    widget: Any,
+    data: Any,
+    column: str,
+    **extra: Any,
+) -> Any:
+    """Dispatch ``add_choropleth`` across backends with differing parameter names.
+
+    Adapts ``column`` vs ``value_column`` (ECharts, Leaflet) and translates
+    ``cmap`` into ``colors`` for backends such as Leaflet that accept an
+    explicit color list instead of a colormap name.
+    """
+    params = dict(extra)
+    ch_sig = inspect.signature(widget.add_choropleth)
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in ch_sig.parameters.values()
+    )
+    if "cmap" in params and "cmap" not in ch_sig.parameters and not has_var_kw:
+        cmap_val = str(params.pop("cmap"))
+        if "colors" in ch_sig.parameters and "colors" not in params:
+            params["colors"] = get_choropleth_colors(
+                cmap_val, int(params.get("n_classes", 7))
+            )
+    if "value_column" in ch_sig.parameters:
+        return widget.add_choropleth(data, value_column=column, **params)
+    return widget.add_choropleth(data, column=column, **params)
+
+
 def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
     """Validate and safely apply a typed action to a map widget, returning updated state."""
     action_type, params = validate_action(action)
@@ -345,22 +373,7 @@ def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
             widget.add_layer_control()
     elif action_type == "add_choropleth":
         extra = {k: v for k, v in params.items() if k not in ("data", "column")}
-        ch_sig = inspect.signature(widget.add_choropleth)
-        has_var_kw = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in ch_sig.parameters.values()
-        )
-        if "cmap" in extra and "cmap" not in ch_sig.parameters and not has_var_kw:
-            cmap_val = str(extra.pop("cmap"))
-            if "colors" in ch_sig.parameters and "colors" not in extra:
-                extra["colors"] = get_choropleth_colors(
-                    cmap_val, int(extra.get("n_classes", 7))
-                )
-        if "value_column" in ch_sig.parameters:
-            widget.add_choropleth(
-                params["data"], value_column=params["column"], **extra
-            )
-        else:
-            widget.add_choropleth(params["data"], column=params["column"], **extra)
+        dispatch_choropleth(widget, params["data"], params["column"], **extra)
     elif action_type == "add_heatmap":
         widget.add_heatmap(
             params["data"],
@@ -374,5 +387,6 @@ __all__ = [
     "ACTION_SCHEMAS",
     "apply_action",
     "describe_state",
+    "dispatch_choropleth",
     "validate_action",
 ]

@@ -20,6 +20,7 @@ import base64
 import contextlib
 import html as html_lib
 import inspect
+import ipaddress
 import json
 import os
 import socket
@@ -33,7 +34,12 @@ from pathlib import Path
 from typing import Any
 
 from ._version import __version__
-from .ai_control import ACTION_SCHEMAS, apply_action, describe_state
+from .ai_control import (
+    ACTION_SCHEMAS,
+    apply_action,
+    describe_state,
+    dispatch_choropleth,
+)
 from .base import (
     MapWidget,
     _redact_calls,
@@ -44,7 +50,6 @@ from .base import (
 from .basemaps import BASEMAP_SHORTCUTS, MAPLIBRE_STYLES, get_basemap_names
 from .explore import explore
 from .protocols import BACKEND_CAPABILITIES, recommend_backend
-from .utils import get_choropleth_colors
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -85,6 +90,62 @@ def _is_loopback_host_header(host_header: str) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return host in LOOPBACK_HOSTS
+
+
+def _validate_remote_url(url: str) -> str:
+    """Reject loopback, private, link-local, or cloud-metadata HTTP(S) targets (SSRF guard)."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"URL {url!r} must include a valid host")
+    if (
+        host in LOOPBACK_HOSTS
+        or host == "metadata.google.internal"
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        raise ValueError(
+            f"Remote URL host {host!r} targets a loopback or internal address and is not allowed over MCP"
+        )
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError(
+                f"Remote URL IP {host!r} targets a private or non-public network and is not allowed over MCP"
+            )
+    else:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError:
+            infos = []
+        for info in infos:
+            addr = str(info[4][0]).split("%")[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if (
+                resolved_ip.is_loopback
+                or resolved_ip.is_private
+                or resolved_ip.is_link_local
+                or resolved_ip.is_multicast
+                or resolved_ip.is_reserved
+                or resolved_ip.is_unspecified
+            ):
+                raise ValueError(
+                    f"Remote URL host {host!r} resolves to non-public IP {addr!r} and is not allowed over MCP"
+                )
+    return url
 
 
 def _safe_map_id(map_id: str) -> str:
@@ -143,7 +204,9 @@ class MapMcpServer:
             raise ValueError("file:// URLs are not allowed over MCP")
         if lower.startswith(("javascript:", "vbscript:")):
             raise ValueError("Script URLs are not allowed over MCP")
-        if lower.startswith(("http://", "https://", "data:", "blob:")):
+        if lower.startswith(("http://", "https://")):
+            return _validate_remote_url(cleaned)
+        if lower.startswith(("data:", "blob:")):
             return cleaned
         return str(self._resolve_workspace_path(cleaned))
 
@@ -154,9 +217,55 @@ class MapMcpServer:
             lower = cleaned.lower()
             if lower.startswith("file:"):
                 raise ValueError("file:// URLs are not allowed over MCP")
-            if not lower.startswith(("http://", "https://", "{", "[")):
+            if lower.startswith(("javascript:", "vbscript:")):
+                raise ValueError("Script URLs are not allowed over MCP")
+            if lower.startswith(("http://", "https://")):
+                return _validate_remote_url(cleaned)
+            if not lower.startswith(("{", "[")):
                 return str(self._resolve_workspace_path(cleaned))
         return raw_data
+
+    def _sanitize_project_spec(self, spec: Any) -> dict[str, Any]:
+        """Validate URL and path fields inside a loaded ``.anymap.json`` project spec."""
+        if not isinstance(spec, dict):
+            raise ValueError("Project spec must be a JSON object")
+
+        url_keys = {"url", "project_url", "app_url", "tile_url", "tiles", "pmtiles_url"}
+        path_keys = {"data", "project", "geojson", "file", "filepath", "path"}
+
+        def _walk(obj: Any) -> Any:
+            if isinstance(obj, list):
+                return [_walk(item) for item in obj]
+            if isinstance(obj, dict):
+                out: dict[str, Any] = {}
+                for k, v in obj.items():
+                    kl = str(k).lower()
+                    if kl in url_keys and isinstance(v, str) and v.strip():
+                        out[k] = self._sanitize_url_param(v)
+                    elif kl == "tiles" and isinstance(v, list):
+                        out[k] = [
+                            self._sanitize_url_param(t) if isinstance(t, str) else t
+                            for t in v
+                        ]
+                    elif kl in path_keys and isinstance(v, str) and v.strip():
+                        out[k] = self._sanitize_data_param(v)
+                    else:
+                        out[k] = _walk(v)
+                return out
+            if isinstance(obj, str):
+                low = obj.strip().lower()
+                if low.startswith("file:"):
+                    raise ValueError(
+                        "file:// URLs are not allowed in MCP project specs"
+                    )
+                if low.startswith(("javascript:", "vbscript:")):
+                    raise ValueError("Script URLs are not allowed in MCP project specs")
+            return obj
+
+        sanitized = _walk(spec)
+        if not isinstance(sanitized, dict):
+            raise ValueError("Project spec must be a JSON object")
+        return sanitized
 
     @staticmethod
     def _backend_registry() -> dict[str, type[Any]]:
@@ -582,7 +691,7 @@ class MapMcpServer:
             {
                 "name": "export_map_image",
                 "description": (
-                    "Export a named map to PNG/JPEG/WEBP (via headless Chromium), "
+                    "Export a named map to PNG/JPEG (via headless Chromium), "
                     "PDF, or native SVG (for D3GeoMap) inside the workspace."
                 ),
                 "inputSchema": {
@@ -1000,7 +1109,13 @@ class MapMcpServer:
             p["url"] = self._sanitize_url_param(p["url"])
 
         if layer_kind == "basemap":
-            basemap = str(p.pop("basemap", p.pop("name", "OpenStreetMap")))
+            basemap = str(
+                p.pop("basemap", None) or p.pop("name", None) or "OpenStreetMap"
+            )
+            if basemap.lower().startswith(
+                ("http://", "https://", "file:", "javascript:", "vbscript:")
+            ):
+                basemap = self._sanitize_url_param(basemap)
             res = widget.add_basemap(basemap, **p)
             return {"layer_id": res or basemap}
         if layer_kind == "tile":
@@ -1017,22 +1132,17 @@ class MapMcpServer:
             return {"layer_id": res}
         if layer_kind == "choropleth":
             data = p.pop("data", None)
-            col = p.pop("column", p.pop("value_column", "value"))
-            ch_sig = inspect.signature(widget.add_choropleth)
-            has_var_kw = any(
-                param.kind == inspect.Parameter.VAR_KEYWORD
-                for param in ch_sig.parameters.values()
-            )
-            if "cmap" in p and "cmap" not in ch_sig.parameters and not has_var_kw:
-                cmap_val = str(p.pop("cmap"))
-                if "colors" in ch_sig.parameters and "colors" not in p:
-                    p["colors"] = get_choropleth_colors(
-                        cmap_val, int(p.get("n_classes", 7))
+            col_raw = p.pop("column", None)
+            if col_raw is None:
+                col_raw = p.pop("value_column", None)
+            if col_raw is None:
+                if isinstance(data, list):
+                    col_raw = "value"
+                else:
+                    raise ValueError(
+                        "Choropleth layer requires a 'column' (or 'value_column') parameter."
                     )
-            if "value_column" in ch_sig.parameters:
-                res = widget.add_choropleth(data, value_column=col, **p)
-            else:
-                res = widget.add_choropleth(data, column=col, **p)
+            res = dispatch_choropleth(widget, data, str(col_raw), **p)
             return {"layer_id": res}
         if layer_kind == "heatmap":
             data = p.pop("data")
@@ -1162,7 +1272,8 @@ class MapMcpServer:
         if name == "load_project":
             map_id = _safe_map_id(str(args["map_id"]))
             in_path = self._resolve_workspace_path(str(args["input_path"]))
-            spec = json.loads(in_path.read_text(encoding="utf-8"))
+            raw_spec = json.loads(in_path.read_text(encoding="utf-8"))
+            spec = self._sanitize_project_spec(raw_spec)
             widget = MapWidget.from_dict(spec)
             self.maps[map_id] = widget
             return {
@@ -1181,6 +1292,19 @@ class MapMcpServer:
             return {"url": base_url, "maps": map_urls}
 
         # Map-scoped tools
+        map_scoped_tools = {
+            "delete_map",
+            "describe_map_state",
+            "apply_map_action",
+            "add_layer",
+            "get_map_spec",
+            "save_project",
+            "export_map_html",
+            "export_map_image",
+        }
+        if name not in map_scoped_tools:
+            raise ValueError(f"Unknown MCP tool: {name!r}")
+
         map_id = _safe_map_id(str(args.get("map_id", "")))
         if map_id not in self.maps:
             raise ValueError(
@@ -1469,7 +1593,8 @@ class MapMcpServer:
                 # missing token notices) to stderr so stdout stays strictly
                 # valid JSON-RPC 2.0 frames.
                 with contextlib.redirect_stdout(sys.stderr):
-                    resp = self.handle_request(msg)
+                    with self._lock:
+                        resp = self.handle_request(msg)
                 if resp is not None:
                     proto_out.write(json.dumps(resp) + "\n")
                     proto_out.flush()
@@ -1542,8 +1667,11 @@ class MapMcpServer:
                 except ValueError:
                     self._send_json(400, {"error": "Invalid Content-Length"})
                     return
-                if length <= 0 or length > MAX_HTTP_BODY_BYTES:
-                    self._send_json(413, {"error": "Request body size out of bounds"})
+                if length <= 0:
+                    self._send_json(400, {"error": "Request body must not be empty"})
+                    return
+                if length > MAX_HTTP_BODY_BYTES:
+                    self._send_json(413, {"error": "Request body size exceeds limit"})
                     return
                 raw = self.rfile.read(length)
                 try:
@@ -1605,7 +1733,18 @@ def run_mcp_server(
     workspace_dir: str | Path | None = None,
 ) -> int:
     """Start the anymap-ts MCP server with the chosen transport."""
+    explicit_ws = workspace_dir or os.environ.get("ANYMAP_MCP_WORKSPACE")
     server = MapMcpServer(workspace_dir=workspace_dir)
+    if not explicit_ws and server.workspace_dir in {
+        Path("/").resolve(),
+        Path.home().resolve(),
+    }:
+        sys.stderr.write(
+            f"[anymap-ts-mcp] Warning: --workspace / ANYMAP_MCP_WORKSPACE not set; "
+            f"defaulting to broad directory {server.workspace_dir}. "
+            "Pass --workspace <project-dir> to tighten file confinement.\n"
+        )
+        sys.stderr.flush()
     if transport == "http":
         server.serve_http(host=host, port=port)
     else:

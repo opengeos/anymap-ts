@@ -95,7 +95,7 @@ claude mcp add anymap-ts -- anymap-ts-mcp --workspace "$(pwd)"
 
 ## Security Model
 
-- **Workspace confinement**: All file reads and writes (`export_map_html`, `export_map_image`, `save_project`, `load_project`, `explore_data`, `add_layer`) are strictly resolved inside `--workspace` (or `ANYMAP_MCP_WORKSPACE`, defaulting to the current working directory). Path traversal (`..`), `file://` URLs, and symlink escapes are rejected.
+- **Workspace confinement**: All file reads and writes (`export_map_html`, `export_map_image`, `save_project`, `load_project`, `explore_data`, `add_layer`) are strictly resolved inside `--workspace` (or `ANYMAP_MCP_WORKSPACE`, defaulting to the current working directory). Always pass `--workspace <project-dir>` when launching from GUI desktop apps whose working directory may be `$HOME` or `/`. Path traversal (`..`), `file://` URLs, SSRF targets (loopback/private/link-local/metadata hosts), and symlink escapes are rejected.
 - **Secret protection**: Secret constructor parameters (`api_key`, `access_token`, `subscription_key`, `token`, etc.) are rejected over MCP (configure credentials via environment variables instead), and all HTML/spec exports redact keys by default.
 - **Loopback HTTP guard**: `--transport http` binds only to loopback hosts (`127.0.0.1`, `localhost`, `::1`) and rejects non-loopback `Host` or `Origin` headers with HTTP 403 to prevent DNS rebinding and CSRF.
 
