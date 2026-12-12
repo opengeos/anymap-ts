@@ -43,6 +43,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 | **RustGIS** | `RustGISMap` | Embedded RustGIS WebAssembly GIS | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
 | **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Living Atlas, native Legend/LayerList |
 | **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography (`d3-geo`) | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG export |
+| **Globe.gl** | `GlobeGLMap` | Three.js 3D storytelling globe (`globe.gl`) | Token-free 3D animated arcs, pulsing rings, hex-bins, extruded choropleths, paths, labels, atmosphere |
 
 ## Installation
 
@@ -246,4 +247,5 @@ MIT License. See [LICENSE](LICENSE) for details.
 - [RustGIS](https://rustgis.app/)
 - [ArcGIS Maps SDK for JavaScript](https://developers.arcgis.com/javascript/latest/)
 - [D3-Geo](https://d3js.org/d3-geo)
+- [Globe.gl](https://globe.gl/)
 - [anywidget](https://anywidget.dev/)

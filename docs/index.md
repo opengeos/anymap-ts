@@ -45,6 +45,7 @@
 | **RustGIS** | `RustGISMap` | Embedded WebAssembly GIS | 3D globe, custom EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
 | **ArcGIS Maps SDK** | `ArcGISMap` | Esri ArcGIS Maps SDK (CDN) | 2D MapView & 3D SceneView, FeatureServer/MapServer/WebMap, Legend/LayerList |
 | **D3-Geo** | `D3GeoMap` | Offline pure-SVG cartography | 20+ projections (Equal Earth, Robinson, Albers USA, Orthographic), choropleths, bubbles, native SVG |
+| **Globe.gl** | `GlobeGLMap` | Three.js 3D storytelling globe | Token-free 3D animated arcs, pulsing rings, hex-bins, extruded choropleths, paths, and labels |
 
 See [Choosing a Backend](backend_comparison.md) for the full capability matrix and programmatic discovery (`recommend_backend`).
 

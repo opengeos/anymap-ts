@@ -17,6 +17,7 @@
 | `RustGISMap` | RustGIS WebAssembly | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles, `.rgis` project sync |
 | `ArcGISMap` | ArcGIS Maps SDK 4.x | 2D MapView & 3D SceneView, FeatureLayer, MapImageLayer, WebMap/WebScene, Legend, LayerList |
 | `D3GeoMap` | D3-Geo (`d3-geo`) | Offline pure-SVG cartography, 20+ projections, TopoJSON, choropleths, bubbles, native SVG export |
+| `GlobeGLMap` | Globe.gl (Three.js) | Token-free 3D storytelling globe, animated arcs, pulsing rings, hex-bins, extruded polygons |
 
 ## MapLibre GL JS (Default)
 
@@ -177,6 +178,17 @@ from anymap_ts import D3GeoMap
 
 m = D3GeoMap(projection="equalEarth", graticule=True)
 m.add_choropleth(regions_geojson, column="value", cmap="viridis")
+m.add_layer_control()
+m
+```
+
+## Globe.gl (Three.js 3D Storytelling Globe)
+
+```python
+from anymap_ts import GlobeGLMap
+
+m = GlobeGLMap(center=[-40, 28], globe_texture="night", auto_rotate=True)
+m.add_arcs([{"startLat": 40.71, "startLng": -74.01, "endLat": 51.51, "endLng": -0.13}])
 m.add_layer_control()
 m
 ```
