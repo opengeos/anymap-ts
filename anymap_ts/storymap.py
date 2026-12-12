@@ -34,11 +34,13 @@ class StoryChapter:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> StoryChapter:
         """Reconstruct a StoryChapter from a dictionary."""
+        raw_center = data.get("center", [-122.4194, 37.7749])
+        center_pair = [float(raw_center[0]), float(raw_center[1])]
         return cls(
             id=str(data["id"]),
             title=str(data.get("title", "")),
             description=str(data.get("description", "")),
-            center=list(data.get("center", [-122.4194, 37.7749])),
+            center=center_pair,
             zoom=float(data.get("zoom", 11.0)),
             bearing=float(data.get("bearing", 0.0)),
             pitch=float(data.get("pitch", 0.0)),

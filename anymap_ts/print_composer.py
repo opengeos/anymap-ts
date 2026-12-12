@@ -188,7 +188,12 @@ class PrintLayout:
         center = getattr(primary, "current_center", None) or getattr(
             primary, "center", [-122.4, 37.8]
         )
-        raw_zoom = getattr(primary, "zoom", None)
+        has_live = bool(getattr(primary, "current_center", None))
+        raw_zoom = (
+            getattr(primary, "current_zoom", None)
+            if has_live and getattr(primary, "current_zoom", None) is not None
+            else getattr(primary, "zoom", None)
+        )
         zoom = 10.0 if raw_zoom is None else float(raw_zoom)
         span = 360.0 / (2.0 ** max(1.0, zoom))
         lng, lat = float(center[0]), float(center[1])
@@ -204,7 +209,12 @@ class PrintLayout:
         center = getattr(primary, "current_center", None) or getattr(
             primary, "center", [0.0, 0.0]
         )
-        raw_zoom = getattr(primary, "zoom", None)
+        has_live = bool(getattr(primary, "current_center", None))
+        raw_zoom = (
+            getattr(primary, "current_zoom", None)
+            if has_live and getattr(primary, "current_zoom", None) is not None
+            else getattr(primary, "zoom", None)
+        )
         zoom = 10.0 if raw_zoom is None else float(raw_zoom)
         return compute_scale_bar(
             lat=float(center[1]), zoom=zoom, units=self.scale_units

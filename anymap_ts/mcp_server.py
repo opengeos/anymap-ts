@@ -144,12 +144,15 @@ class MapMcpServer:
                 "id": None,
                 "error": {"code": -32600, "message": "Invalid Request"},
             }
+        has_id = "id" in message
         req_id = message.get("id")
         method = message.get("method")
         params = message.get("params") or {}
 
-        # Notifications (no id) produce no response
-        if req_id is None and method == "notifications/initialized":
+        # JSON-RPC 2.0 notifications (requests omitting "id") must not receive a response
+        if not has_id or (
+            req_id is None and str(method or "").startswith("notifications/")
+        ):
             return None
 
         try:
