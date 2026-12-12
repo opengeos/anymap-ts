@@ -16,8 +16,45 @@ from pathlib import Path
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+_ALLOWED_ASSET_EXTENSIONS: frozenset[str] = frozenset(
+    {".js", ".mjs", ".css", ".map", ".wasm", ".png", ".svg", ".woff2"}
+)
+_ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
 class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
-    """HTTP handler serving static JS/CSS bundles with permissive CORS headers."""
+    """HTTP handler serving static JS/CSS bundles with loopback protections."""
+
+    def _validate_request(self) -> bool:
+        host_header = (self.headers.get("Host") or "").strip().lower()
+        if host_header:
+            if host_header.startswith("["):
+                hostname = host_header.split("]", 1)[0] + "]"
+            else:
+                hostname = host_header.split(":", 1)[0]
+            if hostname not in _ALLOWED_HOSTS:
+                self.send_error(403, "Forbidden Host header")
+                return False
+        req_path = self.path.split("?", 1)[0].split("#", 1)[0]
+        ext = Path(req_path).suffix.lower()
+        if ext not in _ALLOWED_ASSET_EXTENSIONS:
+            self.send_error(403, "Forbidden file type")
+            return False
+        return True
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._validate_request():
+            return
+        super().do_GET()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        if not self._validate_request():
+            return
+        super().do_HEAD()
+
+    def list_directory(self, path: str | object) -> None:  # type: ignore[override]
+        self.send_error(403, "Directory listings are disabled")
+        return None
 
     def end_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")

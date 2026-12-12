@@ -492,24 +492,28 @@ class LeafletMap(OGCMixin, MapWidget):
         icon_url: str | None = None,
         icon_size: tuple[int, int] | None = None,
         icon_anchor: tuple[int, int] | None = None,
+        allow_html: bool = False,
     ) -> None:
         """Add a marker to the map.
 
         Args:
             lng: Longitude.
             lat: Latitude.
-            popup: HTML content for popup.
-            tooltip: Tooltip text.
+            popup: Popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
+            tooltip: Tooltip text (escaped by default).
             marker_id: Unique marker ID.
             draggable: Whether marker can be dragged.
             opacity: Marker opacity (0 to 1).
             icon_url: URL to custom icon image.
             icon_size: Icon size as (width, height) in pixels.
             icon_anchor: Icon anchor point as (x, y) in pixels.
+            allow_html: Allow sanitized rich HTML in popup/tooltip (default ``False``).
         """
         kw: dict[str, Any] = {"popup": popup, "id": marker_id}
         if tooltip:
             kw["tooltip"] = tooltip
+        if allow_html:
+            kw["allowHtml"] = True
         if draggable:
             kw["draggable"] = True
         if opacity != 1.0:

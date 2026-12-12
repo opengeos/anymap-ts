@@ -944,6 +944,7 @@ class OpenLayersMap(OGCMixin, MapWidget):
         name: str | None = None,
         radius: int = 8,
         draggable: bool = False,
+        allow_html: bool = False,
         **kwargs,
     ) -> None:
         """Add a marker to the map.
@@ -951,14 +952,17 @@ class OpenLayersMap(OGCMixin, MapWidget):
         Args:
             lng: Marker longitude.
             lat: Marker latitude.
-            popup: Popup content (HTML string).
+            popup: Popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
             color: Marker color.
             name: Marker identifier.
             radius: Marker radius in pixels.
             draggable: Whether the marker can be dragged.
+            allow_html: Allow sanitized rich HTML in popup (default ``False``).
             **kwargs: Additional options.
         """
         marker_id = name or self._next_id("marker")
+        if allow_html:
+            kwargs["allowHtml"] = True
         self.call_js_method(
             "addMarker",
             lng,

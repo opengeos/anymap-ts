@@ -165,6 +165,9 @@ print(handle.exists, handle.config)
 handle.remove()
 ```
 
+!!! note "Popup and tooltip HTML escaping"
+    Marker popups and tooltips on MapLibre, Leaflet, and OpenLayers escape HTML by default so untrusted text cannot execute script. If you intentionally pass rich HTML markup (such as `<b>San Francisco</b>`), pass `allow_html=True` to `add_marker(...)` to render sanitized HTML.
+
 ## Reactive Brushing & Async RPC Queries
 
 Subscribe to hover and selection traits or query rendered features asynchronously from Python:

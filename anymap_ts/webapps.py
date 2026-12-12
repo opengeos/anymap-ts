@@ -18,17 +18,15 @@ def to_iframe_html(
     title: str = "anymap-ts Map",
     use_cdn: bool | None = None,
     cdn_url: str | None = None,
-    sandbox: str | None = "allow-scripts allow-same-origin",
+    sandbox: str | None = "allow-scripts",
 ) -> str:
-    """Wrap a widget's standalone HTML inside a responsive ``<iframe>``.
+    """Wrap a widget's standalone HTML inside a sandboxed responsive ``<iframe>``.
 
-    Sets ``sandbox="allow-scripts allow-same-origin"`` by default because ES
-    module ``blob:`` imports inside ``srcdoc`` require both tokens in modern
-    browsers. Note that combining ``allow-scripts`` with ``allow-same-origin``
-    allows the embedded map document to access its host origin and should be
-    treated as a same-origin trust boundary (only embed trusted map data).
-    Pass ``sandbox=None`` to omit the attribute, or a custom policy string to
-    override it.
+    Defaults to ``sandbox="allow-scripts"`` so the embedded map runs in an
+    isolated opaque origin and cannot access the parent page's DOM, storage,
+    or cookies. Pass ``sandbox="allow-scripts allow-same-origin"`` only if
+    same-origin access is explicitly required, or ``sandbox=None`` to omit the
+    attribute.
     """
     doc = widget.to_html(title=title, use_cdn=use_cdn, cdn_url=cdn_url) or ""
     srcdoc = html_lib.escape(doc, quote=True)

@@ -207,12 +207,18 @@ class TestProjectSpecSerialization:
             "addGoogle3DTiles",
             url="https://tile.googleapis.com/v1/3dtiles/root.json?key=SECRET_GMAPS_KEY",
             apiKeys={"mapbox": "pk.secret_token"},
+            apiKey="raw_api_key_secret",
+            cesium_token="cesium_secret_tok",
+            nested_list=[{"googleApiKey": "nested_google_secret"}],
             earthEngine={"accessToken": "ya29.secret_ee_token", "tokenType": "Bearer"},
         )
         spec = m.to_dict()
         dumped = json.dumps(spec)
         assert "SECRET_GMAPS_KEY" not in dumped
         assert "pk.secret_token" not in dumped
+        assert "raw_api_key_secret" not in dumped
+        assert "cesium_secret_tok" not in dumped
+        assert "nested_google_secret" not in dumped
         assert "ya29.secret_ee_token" not in dumped
         assert "REDACTED" in dumped
 

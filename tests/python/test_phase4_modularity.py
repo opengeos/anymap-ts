@@ -54,8 +54,11 @@ class TestLocalStaticServer:
     """Verify lightweight localhost static asset server serves static bundles."""
 
     def test_start_serve_and_stop(self, tmp_path) -> None:
+        from urllib.error import HTTPError
+
         stop_static_server()
         (tmp_path / "hello.js").write_text("export default 42;", encoding="utf-8")
+        (tmp_path / "secret.txt").write_text("nope", encoding="utf-8")
         try:
             with pytest.raises(ValueError, match="allow_custom_dir"):
                 start_static_server(static_dir=tmp_path)
@@ -66,6 +69,12 @@ class TestLocalStaticServer:
                 assert resp.status == 200
                 assert resp.read().decode("utf-8") == "export default 42;"
                 assert resp.headers.get("Access-Control-Allow-Origin") == "*"
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(f"{url}/secret.txt", timeout=5)
+            assert exc_info.value.code == 403
+            with pytest.raises(HTTPError) as dir_exc:
+                urlopen(f"{url}/", timeout=5)
+            assert dir_exc.value.code == 403
         finally:
             stop_static_server()
             assert get_static_server_url() is None
@@ -78,6 +87,10 @@ class TestLocalStaticServer:
             cfg = get_cdn_config()
             assert cfg["enabled"] is True
             assert cfg["base_url"] == url
+            # Standalone HTML export should inline bundles rather than referencing localhost
+            m = MapLibreMap(controls={})
+            html = m.to_html() or ""
+            assert url not in html
         finally:
             stop_static_server()
             set_cdn(prev["enabled"], base_url="")

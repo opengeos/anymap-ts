@@ -26,6 +26,7 @@ import { StateManager } from '../core/StateManager';
 import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { createGaussianSplatLayer } from './gaussianSplatLayer';
+import { wrapWithContrastStyle } from '../gl/popupHelpers';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
@@ -1488,11 +1489,6 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
   // Marker handlers
   // -------------------------------------------------------------------------
 
-  // Helper to wrap popup/tooltip content with contrast-safe styling
-  private wrapWithContrastStyle(content: string): string {
-    return `<div style="color: #333; background: #fff; margin: -10px -10px -15px; padding: 6px 10px 10px;">${content}</div>`;
-  }
-
   private handleAddMarker(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [lng, lat] = args as [number, number];
@@ -1503,6 +1499,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const color = (kwargs.color as string) || '#3388ff';
     const popup = kwargs.popup as string | undefined;
     const tooltip = kwargs.tooltip as string | undefined;
+    const allowHtml = Boolean(kwargs.allowHtml);
     const scale = (kwargs.scale as number) ?? 1.0;
     const popupMaxWidth = (kwargs.popupMaxWidth as string) || '240px';
     const tooltipMaxWidth = (kwargs.tooltipMaxWidth as string) || '240px';
@@ -1511,7 +1508,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     const marker = new Marker({ color, scale, draggable }).setLngLat([lng, lat]);
 
     if (popup) {
-      marker.setPopup(new Popup({ maxWidth: popupMaxWidth }).setHTML(this.wrapWithContrastStyle(popup)));
+      marker.setPopup(new Popup({ maxWidth: popupMaxWidth }).setHTML(wrapWithContrastStyle(popup, allowHtml)));
     }
 
     // Add tooltip (shown on hover)
@@ -1523,7 +1520,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
         offset: [0, -30 * scale], // Offset above the marker based on scale
         anchor: 'bottom',
       });
-      tooltipPopup.setHTML(this.wrapWithContrastStyle(tooltip));
+      tooltipPopup.setHTML(wrapWithContrastStyle(tooltip, allowHtml));
 
       const markerElement = marker.getElement();
 
@@ -1620,8 +1617,15 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
       const marker = new Marker({ color, scale, draggable }).setLngLat(markerData.lngLat);
 
+      const markerAllowHtml = Boolean(
+        (markerData as { allowHtml?: unknown }).allowHtml ?? kwargs.allowHtml,
+      );
       if (markerData.popup) {
-        marker.setPopup(new Popup({ maxWidth: popupMaxWidth }).setHTML(this.wrapWithContrastStyle(markerData.popup)));
+        marker.setPopup(
+          new Popup({ maxWidth: popupMaxWidth }).setHTML(
+            wrapWithContrastStyle(markerData.popup, markerAllowHtml),
+          ),
+        );
       }
 
       // Add tooltip (shown on hover)
@@ -1633,7 +1637,7 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
           offset: [0, -30 * scale], // Offset above the marker based on scale
           anchor: 'bottom',
         });
-        tooltipPopup.setHTML(this.wrapWithContrastStyle(markerData.tooltip));
+        tooltipPopup.setHTML(wrapWithContrastStyle(markerData.tooltip, markerAllowHtml));
 
         const markerElement = marker.getElement();
         const [lng, lat] = markerData.lngLat;

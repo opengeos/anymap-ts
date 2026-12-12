@@ -204,7 +204,10 @@ def _render_via_playwright_cli(
         html_path.resolve().as_uri(),
         str(out_path.resolve()),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        return False, "playwright CLI timed out after 90s"
     if res.returncode == 0 and out_path.exists():
         return True, ""
     detail = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()

@@ -20,8 +20,8 @@ enable_local_static_server()
 !!! note "Localhost static server scope"
     `enable_local_static_server()` binds to `127.0.0.1` on the kernel machine, so it works only when your browser runs on the same machine as Python (for example local JupyterLab or VS Code Desktop). For remote JupyterHub, Binder, Colab, or hosted dashboards, use `anymap_ts.set_cdn(True)` instead.
 
-!!! warning "Iframe trust boundary"
-    `to_iframe_html()` (used by `to_gradio()` and `to_shiny()`) sets `sandbox="allow-scripts allow-same-origin"` by default because ES module `blob:` imports inside `srcdoc` require both tokens. Treat embedded map HTML as same-origin trusted content and avoid embedding untrusted HTML templates or feature payloads.
+!!! note "Iframe sandbox isolation"
+    `to_iframe_html()` (used by `to_gradio()` and `to_shiny()`) sets `sandbox="allow-scripts"` by default so the embedded map runs in an isolated opaque origin without access to the parent page's DOM, storage, or cookies. Pass `sandbox="allow-scripts allow-same-origin"` only if same-origin access is explicitly required.
 
 ## Marimo
 

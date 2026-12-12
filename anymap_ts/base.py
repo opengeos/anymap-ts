@@ -75,22 +75,43 @@ def _redact_url_secrets(value: Any) -> Any:
     return value
 
 
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?:^|[_-])(?:api[_-]?keys?|access[_-]?token|mapbox[_-]?token|cesium[_-]?token|"
+    r"google[_-]?(?:maps[_-]?)?api[_-]?key|token|secret|password)(?:$|[_-])|"
+    r"(?:ApiKey|ApiKeys|AccessToken|Secret|Password)$",
+    re.IGNORECASE,
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    """Return True if a dict key name holds an API key, token, or secret."""
+    return bool(_SENSITIVE_KEY_RE.search(key))
+
+
+def _redact_sensitive_value(value: Any) -> Any:
+    """Recursively redact sensitive dict keys and URL secrets across dicts and lists."""
+    if isinstance(value, dict):
+        return _redact_sensitive_mapping(value)
+    if isinstance(value, list):
+        return [_redact_sensitive_value(item) for item in value]
+    return _redact_url_secrets(value)
+
+
 def _redact_sensitive_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of a kwargs/control dict without credentials or URL keys."""
     redacted: dict[str, Any] = {}
     for k, v in mapping.items():
-        if k in ("apiKeys", "access_token", "accessToken", "mapbox_token"):
+        if _is_sensitive_key(str(k)):
             continue
         if k == "earthEngine" and isinstance(v, dict):
             redacted[k] = {
-                ek: ev
+                ek: _redact_sensitive_value(ev)
                 for ek, ev in v.items()
                 if ek not in ("accessToken", "tokenType", "tokenExpiresIn")
+                and not _is_sensitive_key(str(ek))
             }
-        elif isinstance(v, dict):
-            redacted[k] = _redact_sensitive_mapping(v)
         else:
-            redacted[k] = _redact_url_secrets(v)
+            redacted[k] = _redact_sensitive_value(v)
     return redacted
 
 
@@ -100,7 +121,7 @@ def _redact_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for call in calls:
         item = dict(call)
         if isinstance(item.get("args"), list):
-            item["args"] = _redact_url_secrets(item["args"])
+            item["args"] = _redact_sensitive_value(item["args"])
         if isinstance(item.get("kwargs"), dict):
             item["kwargs"] = _redact_sensitive_mapping(item["kwargs"])
         out.append(item)
@@ -1049,6 +1070,15 @@ class MapWidget(anywidget.AnyWidget):
                 cleaned_cdn_url = "/" if stripped == "/" else stripped.rstrip("/")
         if use_cdn is None and cleaned_cdn_url is not None:
             use_cdn = True
+        elif use_cdn is None and cleaned_cdn_url is None:
+            # Avoid baking an ephemeral localhost static server URL into saved HTML
+            inherited_url = self._cdn_url or ""
+            if re.match(
+                r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)",
+                inherited_url,
+                re.IGNORECASE,
+            ):
+                use_cdn = False
         prev_cdn = self._html_export_cdn
         prev_url = self._html_export_cdn_url
         self._html_export_cdn = use_cdn

@@ -620,6 +620,7 @@ class MapLibreMap(
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add a single marker to the map.
@@ -627,14 +628,15 @@ class MapLibreMap(
         Args:
             lng: Longitude of the marker.
             lat: Latitude of the marker.
-            popup: Optional popup HTML content (shown on click).
-            tooltip: Optional tooltip HTML content (shown on hover).
+            popup: Optional popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
+            tooltip: Optional tooltip text (escaped by default).
             color: Marker color as hex string.
             draggable: Whether the marker can be dragged.
             scale: Marker size multiplier (default 1.0, range 0.1 to 3.0).
             popup_max_width: Maximum width of popup (CSS value, default "240px").
             tooltip_max_width: Maximum width of tooltip (CSS value, default "240px").
             name: Marker identifier. If None, auto-generated.
+            allow_html: Allow sanitized rich HTML in popup/tooltip (default ``False``).
             **kwargs: Additional marker options.
 
         Returns:
@@ -647,6 +649,8 @@ class MapLibreMap(
             >>> m.add_marker(-122.5, 37.7, scale=1.5, color="#ff0000")
         """
         marker_id = name or self._next_id("marker")
+        if allow_html:
+            kwargs["allowHtml"] = True
 
         self.call_js_method(
             "addMarker",

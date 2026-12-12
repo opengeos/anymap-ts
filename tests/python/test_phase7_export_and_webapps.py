@@ -75,7 +75,7 @@ class TestWebAppHelpers:
         iframe = to_iframe_html(m, height="500px", use_cdn=True)
         assert "<iframe" in iframe
         assert "500px" in iframe
-        assert 'sandbox="allow-scripts allow-same-origin"' in iframe
+        assert 'sandbox="allow-scripts"' in iframe
 
         unsandboxed = to_iframe_html(m, height="500px", use_cdn=True, sandbox=None)
         assert "sandbox=" not in unsandboxed
