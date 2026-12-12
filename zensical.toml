@@ -49,6 +49,8 @@ nav = [
   ] },
   { "D3Geo" = [
     { "d3geo" = "d3geo/d3geo.md" },
+  ] },
+  { "ECharts" = [
     { "echarts" = "echarts/echarts.md" },
   ] },
   { "DeckGL" = [

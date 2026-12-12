@@ -1,11 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
 const REPO_ROOT = resolve(__dirname, '../..');
-const PYTHON_BIN = process.env.ANYMAP_TEST_PYTHON || 'python3';
+const VENV_PYTHON = join(REPO_ROOT, '.venv', 'bin', 'python');
+const PYTHON_BIN =
+  process.env.ANYMAP_TEST_PYTHON || (existsSync(VENV_PYTHON) ? VENV_PYTHON : 'python3');
 
 test.describe('EChartsMap standalone HTML', () => {
   let tmpDir: string;
