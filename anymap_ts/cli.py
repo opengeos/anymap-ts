@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import shutil
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 STATIC_DIR = Path(__file__).parent / "static"
-DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB per remote file
+DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB per remote file
 
 OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
     "static": {
@@ -20,22 +21,78 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
         "source": "local",
     },
     "duckdb": {
-        "description": "DuckDB-Wasm package.json metadata only; the Wasm runtime is not bundled.",
+        "description": "DuckDB-Wasm browser runtime (.wasm + Web Workers) for offline GeoParquet & SQL queries.",
         "source": "remote",
         "files": {
             "duckdb/package.json": {
                 "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
                 "sha256": "e5815bbbf2c99425e06b4ed7085a33ebf28f23ec65ade403eed5cdb835dbcd76",
             },
+            "duckdb/duckdb-mvp.wasm": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-mvp.wasm",
+            },
+            "duckdb/duckdb-browser-mvp.worker.js": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-mvp.worker.js",
+            },
+            "duckdb/duckdb-eh.wasm": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-eh.wasm",
+            },
+            "duckdb/duckdb-browser-eh.worker.js": {
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-eh.worker.js",
+            },
         },
     },
     "cesium": {
-        "description": "CesiumJS package.json metadata only; the full CesiumJS runtime is not bundled.",
+        "description": "CesiumJS 1.148.1 browser runtime JS/CSS and package manifest for offline 3D globe deployments.",
         "source": "remote",
         "files": {
             "cesium/package.json": {
                 "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/package.json",
                 "sha256": "938b270aab8a10327a0d8600655ce74efeb948ba2e825433611e8ba2fcbfc842",
+            },
+            "cesium/Cesium.js": {
+                "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Cesium.js",
+            },
+            "cesium/Widgets/widgets.css": {
+                "url": "https://cdn.jsdelivr.net/npm/cesium@1.148.1/Build/Cesium/Widgets/widgets.css",
+            },
+        },
+    },
+    "keplergl": {
+        "description": "Pinned Kepler.gl 3.2.6 + React/Redux runtime with SHA-384 integrity verification.",
+        "source": "remote",
+        "files": {
+            "keplergl/keplergl.min.css": {
+                "url": "https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.css",
+                "integrity": "sha384-u8qEnz9ltEEh5MmHMTKZ2g+/pjPg1fI4Jgnmpu/UocZD3zCuGfldxCPCNdA6N9LS",
+            },
+            "keplergl/react.production.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js",
+                "integrity": "sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z",
+            },
+            "keplergl/react-dom.production.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js",
+                "integrity": "sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1",
+            },
+            "keplergl/redux.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/redux@4.2.1/dist/redux.min.js",
+                "integrity": "sha384-rG4GKxh/ojcHqPD0zvAWGoTbdtGOR9jTH1oeTQ5pnRNDgts3oclAi9EI63TxXfMb",
+            },
+            "keplergl/react-redux.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react-redux@8.1.3/dist/react-redux.min.js",
+                "integrity": "sha384-SolceUhVnIawRDbgCOJYlDOxNY288CfgrFwenvmpC4S9ucmE/Sd+rBLIKeoI/3u1",
+            },
+            "keplergl/react-is.production.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/react-is@18.3.1/umd/react-is.production.min.js",
+                "integrity": "sha384-XYVQ7LtYqgha4ByzNRLR6NHo9p0yVDvmTNuQkiIweU0U8WqLWBkH1L771VlP6fYx",
+            },
+            "keplergl/styled-components.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/styled-components@6.1.8/dist/styled-components.min.js",
+                "integrity": "sha384-kVzFUnoDFb5otuQ40F8HfY1/VWy+z4vDBuws9bxMLWv60gu1KlsJb49KJqwnqJvI",
+            },
+            "keplergl/keplergl.min.js": {
+                "url": "https://cdn.jsdelivr.net/npm/kepler.gl@3.2.6/umd/keplergl.min.js",
+                "integrity": "sha384-suBnOQlWyunpE4xAsqdwCES/aBXIO+ufS/S7pOauvSrbpHGqntRQkKFMRXQlfP1B",
             },
         },
     },
@@ -180,17 +237,35 @@ def verify_assets(asset_dir: str | Path) -> tuple[bool, dict[str, Any]]:
     }
 
 
+def _verify_sri_integrity(payload: bytes, integrity: str, label: str) -> None:
+    """Verify an SRI integrity digest (e.g. ``sha384-...`` or ``sha256-...``)."""
+    algo, _, expected_b64 = integrity.partition("-")
+    algo_lower = algo.strip().lower()
+    if algo_lower not in ("sha256", "sha384", "sha512") or not expected_b64:
+        raise ValueError(
+            f"Unsupported SRI integrity string {integrity!r} for {label!r}"
+        )
+    digest = getattr(hashlib, algo_lower)(payload).digest()
+    actual_b64 = base64.b64encode(digest).decode("ascii")
+    if actual_b64 != expected_b64:
+        raise ValueError(
+            f"SRI integrity mismatch for {label!r}: expected {integrity}, "
+            f"got {algo_lower}-{actual_b64}."
+        )
+
+
 def download_assets(
     asset_dir: str | Path,
     packs: list[str] | tuple[str, ...] = ("static",),
     dry_run: bool = False,
     timeout: float = 30.0,
     max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
+    pmtiles_url: str | None = None,
 ) -> dict[str, Any]:
-    """Populate an offline asset directory with local static bundles and/or remote packs.
+    """Populate an offline asset directory with local static bundles, remote runtimes, and optional PMTiles.
 
-    Remote catalog entries with a pinned ``sha256`` digest are verified in
-    memory before being written to disk.
+    Remote catalog entries with pinned ``sha256`` or SRI ``integrity`` digests
+    are verified in memory before being written to disk.
     """
     root = Path(asset_dir).resolve()
     copied: list[str] = []
@@ -219,8 +294,14 @@ def download_assets(
             for rel, spec in (entry.get("files") or {}).items():
                 url = spec["url"] if isinstance(spec, dict) else str(spec)
                 expected_sha = spec.get("sha256") if isinstance(spec, dict) else None
+                expected_sri = spec.get("integrity") if isinstance(spec, dict) else None
                 copied.append(rel)
                 if not dry_run:
+                    safe, remote_dest = _is_safe_relative_path(root, rel)
+                    if not safe or remote_dest is None:
+                        raise ValueError(
+                            f"Unsafe target path {rel!r} in asset catalog."
+                        )
                     payload = _read_url_bounded(
                         url, timeout=timeout, max_bytes=max_bytes
                     )
@@ -231,13 +312,21 @@ def download_assets(
                                 f"SHA-256 mismatch for {rel!r} from {url!r}: "
                                 f"expected {expected_sha}, got {actual_sha}."
                             )
-                    safe, remote_dest = _is_safe_relative_path(root, rel)
-                    if not safe or remote_dest is None:
-                        raise ValueError(
-                            f"Unsafe target path {rel!r} in asset catalog."
-                        )
+                    if expected_sri:
+                        _verify_sri_integrity(payload, expected_sri, rel)
                     remote_dest.parent.mkdir(parents=True, exist_ok=True)
                     remote_dest.write_bytes(payload)
+
+    if pmtiles_url:
+        rel_pmtiles = "pmtiles/basemap.pmtiles"
+        copied.append(rel_pmtiles)
+        if not dry_run:
+            payload = _read_url_bounded(
+                pmtiles_url, timeout=timeout, max_bytes=max_bytes
+            )
+            pmtiles_dest = root / rel_pmtiles
+            pmtiles_dest.parent.mkdir(parents=True, exist_ok=True)
+            pmtiles_dest.write_bytes(payload)
 
     manifest = (
         generate_manifest(root)
@@ -274,6 +363,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Asset packs to include (default: static).",
     )
     dl.add_argument(
+        "--pmtiles-url",
+        default=None,
+        help="Optional Protomaps .pmtiles URL to mirror locally into pmtiles/basemap.pmtiles.",
+    )
+    dl.add_argument(
         "--dry-run", action="store_true", help="List files without writing to disk."
     )
 
@@ -306,7 +400,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "download-assets":
-        res = download_assets(args.target_dir, packs=args.packs, dry_run=args.dry_run)
+        res = download_assets(
+            args.target_dir,
+            packs=args.packs,
+            dry_run=args.dry_run,
+            pmtiles_url=args.pmtiles_url,
+        )
         print(f"Prepared {len(res['files'])} file(s) in {res['asset_dir']}")
         return 0
 

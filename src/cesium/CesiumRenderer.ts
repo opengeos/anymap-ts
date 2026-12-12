@@ -202,6 +202,19 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         const z = Math.max(0, Math.min(22, Math.log2(40000000 / h)));
         this.model.set('current_center', [lng, lat]);
         this.model.set('current_zoom', z);
+        if (typeof this.viewer.camera.computeViewRectangle === 'function') {
+          const rect = this.viewer.camera.computeViewRectangle();
+          if (rect) {
+            const bounds: [number, number, number, number] = [
+              Cesium.Math.toDegrees(rect.west),
+              Cesium.Math.toDegrees(rect.south),
+              Cesium.Math.toDegrees(rect.east),
+              Cesium.Math.toDegrees(rect.north),
+            ];
+            this.model.set('current_bounds', bounds);
+            this.model.set('viewport_bounds', bounds);
+          }
+        }
         this.model.save_changes();
       } catch {
         // Ignore camera sync errors during teardown

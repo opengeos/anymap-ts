@@ -443,8 +443,50 @@ def register_local_vector_layer(
     }
 
 
+AUTO_VECTOR_TILE_THRESHOLD_BYTES: int = 50 * 1024 * 1024
+
+
+def should_auto_vector_tile(data: Any, threshold_mb: float = 50.0) -> bool:
+    """Return True if ``data`` exceeds ``threshold_mb`` and should use local vector tiling."""
+    import os
+    from pathlib import Path
+
+    threshold_bytes = max(1, int(float(threshold_mb) * 1024 * 1024))
+
+    if isinstance(data, (str, Path)):
+        raw = str(data)
+        if not raw.startswith(("http://", "https://")) and os.path.isfile(raw):
+            try:
+                return os.path.getsize(raw) >= threshold_bytes
+            except OSError:
+                return False
+        return False
+
+    if isinstance(data, dict) and data.get("type") == "FeatureCollection":
+        feats = data.get("features") or []
+        n = len(feats)
+        if n == 0:
+            return False
+        sample_n = min(n, 200)
+        sample_bytes = len(json.dumps(feats[:sample_n]).encode("utf-8"))
+        estimated = int((sample_bytes / sample_n) * n)
+        return estimated >= threshold_bytes
+
+    if hasattr(data, "memory_usage") and callable(data.memory_usage):
+        try:
+            mem = data.memory_usage(deep=True)
+            total = int(mem.sum()) if hasattr(mem, "sum") else int(mem)
+            return total >= threshold_bytes
+        except Exception:
+            return False
+
+    return False
+
+
 __all__ = [
+    "AUTO_VECTOR_TILE_THRESHOLD_BYTES",
     "register_local_vector_layer",
+    "should_auto_vector_tile",
     "start_vector_tile_server",
     "stop_vector_tile_server",
     "unregister_local_vector_layer",

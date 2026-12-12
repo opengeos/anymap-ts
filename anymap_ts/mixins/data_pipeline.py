@@ -636,6 +636,109 @@ class DataPipelineMixin:
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
         return layer_id
 
+    def add_gpu_band_math(
+        self,
+        bands: dict[str, Any],
+        bounds: list[float] | tuple[float, float, float, float],
+        *,
+        preset: str | None = None,
+        expression: str | None = None,
+        name: str | None = None,
+        colormap: str = "rdylgn",
+        vmin: float | None = None,
+        vmax: float | None = None,
+        nodata: float | None = None,
+        opacity: float = 0.85,
+        azimuth: float = 315.0,
+        altitude: float = 45.0,
+        cell_size: float = 1.0,
+        fit_bounds: bool = True,
+    ) -> str:
+        """Send float32 raster band buffers to the browser for WebGL GPU band-math evaluation.
+
+        Args:
+            bands: Mapping of band names (e.g. ``{"nir": arr1, "red": arr2}`` or
+                ``{"b0": ..., "b1": ...}``) to 2D numeric arrays of identical shape.
+            bounds: Geographic ``[west, south, east, north]`` bounding box.
+            preset: Optional GPU preset (``ndvi``, ``ndwi``, ``evi``, ``savi``,
+                ``nbr``, ``hillshade``, ``slope``).
+            expression: Optional arithmetic expression referencing ``b0``/``b1``/``b2``
+                or aliases (``nir``, ``red``, ``green``, ``blue``, ``swir``, ``dem``).
+            name: Optional layer identifier.
+            colormap: Color ramp name (``rdylgn``, ``viridis``, ``plasma``,
+                ``coolwarm``, ``grayscale``).
+            vmin: Optional lower value clamp.
+            vmax: Optional upper value clamp.
+            nodata: Optional nodata sentinel value.
+            opacity: Layer opacity (0-1).
+            azimuth: Sun azimuth for ``hillshade`` preset.
+            altitude: Sun altitude for ``hillshade`` preset.
+            cell_size: Cell size in ground units for ``hillshade``/``slope``.
+            fit_bounds: Fit the map viewport to ``bounds``.
+
+        Returns:
+            Layer identifier string.
+        """
+        import numpy as np
+
+        if not bands:
+            raise ValueError("bands must contain at least one 2D array")
+        if len(bounds) != 4:
+            raise ValueError("bounds must be [west, south, east, north]")
+
+        # Order bands deterministically: primary (b0/nir/dem/elevation), secondary (b1/red/green/swir), tertiary (b2/blue)
+        lower_map = {
+            k.lower(): np.asarray(v, dtype=np.float32) for k, v in bands.items()
+        }
+        ordered_keys: list[str] = []
+        for group in (
+            ("b0", "nir", "dem", "elevation"),
+            ("b1", "red", "green", "swir"),
+            ("b2", "blue"),
+        ):
+            match = next((g for g in group if g in lower_map), None)
+            if match is not None and match not in ordered_keys:
+                ordered_keys.append(match)
+        for k in lower_map:
+            if k not in ordered_keys and len(ordered_keys) < 3:
+                ordered_keys.append(k)
+
+        arrays = [np.ascontiguousarray(lower_map[k], dtype="<f4") for k in ordered_keys]
+        if arrays[0].ndim != 2:
+            raise ValueError(f"Expected 2D band arrays, got shape {arrays[0].shape}")
+        height, width = arrays[0].shape
+        for arr in arrays[1:]:
+            if arr.shape != (height, width):
+                raise ValueError(
+                    f"All band arrays must share shape {(height, width)}, got {arr.shape}"
+                )
+
+        buffers = [arr.tobytes() for arr in arrays]
+        layer_id: str = name or self._next_id("gpu-band-math")  # type: ignore[attr-defined]
+        norm_bounds = [float(b) for b in bounds]
+        self.call_js_method_binary(  # type: ignore[attr-defined]
+            "addGpuBandMathLayer",
+            buffers,
+            id=layer_id,
+            name=layer_id,
+            width=int(width),
+            height=int(height),
+            bounds=norm_bounds,
+            preset=preset,
+            expression=expression,
+            colormap=colormap,
+            vmin=vmin,
+            vmax=vmax,
+            nodata=nodata,
+            opacity=float(opacity),
+            azimuth=float(azimuth),
+            altitude=float(altitude),
+            cellSize=float(cell_size),
+        )
+        if fit_bounds and hasattr(self, "fit_bounds"):
+            self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
+        return layer_id
+
     def add_zarr_scrubber(
         self,
         layer_id: str,

@@ -31,6 +31,7 @@ import type { COGSource } from '../core/cogLayer';
 import { unpackGeoArrow } from '../core/geoarrow';
 import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   ControlPosition,
@@ -750,6 +751,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       this.model.set('current_center', center);
       this.model.set('current_zoom', this.viewState.zoom);
       this.model.set('current_bounds', bounds);
+      this.model.set('viewport_bounds', bounds);
       if (emitMoveEnd) {
         this.model.set('center', center);
         this.model.set('zoom', this.viewState.zoom);
@@ -1854,6 +1856,41 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
         this.handleAddGeoJsonLayer([], { ...kwargs, id, data: geojson });
       }),
     );
+  }
+
+  protected override onSpatialSelection(
+    geom: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map || typeof this.map.pickObjects !== 'function') return;
+    const [minX, minY, maxX, maxY] = geom.bbox;
+    const width = Math.max(1, Math.round(maxX - minX));
+    const height = Math.max(1, Math.round(maxY - minY));
+    const picks = this.map.pickObjects({
+      x: Math.round(minX),
+      y: Math.round(minY),
+      width,
+      height,
+      layerIds: targetLayers && targetLayers.length > 0 ? targetLayers : undefined,
+    });
+    const matched: Array<Record<string, unknown>> = [];
+    for (const info of picks) {
+      if (geom.mode === 'lasso' && geom.polygon.length >= 3) {
+        if (!pointInPolygon(info.x, info.y, geom.polygon)) continue;
+      }
+      if (info.object) {
+        matched.push({
+          layer: info.layer?.id,
+          index: info.index,
+          coordinate: info.coordinate,
+          properties:
+            typeof info.object === 'object' && info.object !== null
+              ? { ...(info.object as Record<string, unknown>) }
+              : { value: info.object },
+        });
+      }
+    }
+    this.setSelectedFeatures(matched);
   }
 
   destroy(): void {

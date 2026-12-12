@@ -441,11 +441,16 @@ class MapLibreMap(
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
+        auto_vector_tile: bool = True,
+        vector_tile_threshold_mb: float = 50.0,
         **kwargs,
     ) -> None:
         """Add vector data to the map.
 
         Supports GeoJSON, GeoDataFrame, or file paths to vector formats.
+        When ``auto_vector_tile=True`` and a local dataset exceeds
+        ``vector_tile_threshold_mb`` (default 50 MB), the layer is automatically
+        indexed and served via :meth:`add_local_vector_tiles`.
 
         Args:
             data: GeoJSON dict, GeoDataFrame, or path to vector file
@@ -453,8 +458,27 @@ class MapLibreMap(
             paint: MapLibre paint properties
             name: Layer name
             fit_bounds: Whether to fit map to data bounds
+            auto_vector_tile: Automatically switch oversized local datasets to
+                local vector tiling (default True).
+            vector_tile_threshold_mb: File/memory threshold in MiB triggering
+                automatic local vector tiling (default 50.0).
             **kwargs: Additional layer options
         """
+        from .vector_tiles import should_auto_vector_tile
+
+        if auto_vector_tile and should_auto_vector_tile(
+            data, threshold_mb=vector_tile_threshold_mb
+        ):
+            self.add_local_vector_tiles(
+                data,
+                name=name,
+                layer_type=layer_type,
+                paint=paint,
+                fit_bounds=fit_bounds,
+                **kwargs,
+            )
+            return
+
         geojson = to_geojson(data)
 
         layer_id = name or self._next_id("vector")
@@ -3734,6 +3758,46 @@ class MapLibreMap(
             layers = dict(self._layers)
             del layers[name]
             self._layers = layers
+
+    def add_viewshed(
+        self,
+        elevations: Any,
+        bounds: list[float] | tuple[float, float, float, float],
+        observer_lng: float,
+        observer_lat: float,
+        *,
+        observer_height: float = 2.0,
+        target_height: float = 0.0,
+        max_distance_m: float | None = None,
+        earth_curvature: bool = True,
+        name: str | None = None,
+        color: str = "#22c55e",
+        opacity: float = 0.45,
+        fit_bounds: bool = True,
+    ) -> dict[str, Any]:
+        """Compute and render a 3D line-of-sight viewshed over a DEM elevation grid."""
+        from .solar import compute_viewshed
+
+        result = compute_viewshed(
+            elevations,
+            bounds=bounds,
+            observer_lng=observer_lng,
+            observer_lat=observer_lat,
+            observer_height=observer_height,
+            target_height=target_height,
+            max_distance_m=max_distance_m,
+            earth_curvature=earth_curvature,
+        )
+        layer_id = name or self._next_id("viewshed")
+        self.add_geojson(
+            result["geojson"],
+            layer_type="fill",
+            paint={"fill-color": color, "fill-opacity": float(opacity)},
+            name=layer_id,
+            fit_bounds=fit_bounds,
+            auto_vector_tile=False,
+        )
+        return result
 
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built MapLibre bundle."""

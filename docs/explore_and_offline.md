@@ -41,18 +41,21 @@ m = spec.build()
 
 ## Air-Gapped Offline Asset CLI (`anymap-ts`)
 
-Prepare, verify (SHA-256 `manifest.json`), and serve offline map runtime bundles in restricted or air-gapped environments:
+Prepare, verify (SHA-256 `manifest.json` with path-traversal and unexpected-file checks), and serve offline map runtime bundles (`static`, `duckdb`, `cesium`, `keplergl` with pinned SRI integrity checks, plus optional Protomaps `.pmtiles`) in restricted or air-gapped environments:
 
 ```bash
 # List available packs
 anymap-ts list-assets
 
-# Bundle local static assets and write SHA-256 manifest.json
-anymap-ts download-assets ./offline-assets --packs static
+# Bundle local static assets + remote runtimes + optional Protomaps PMTiles
+anymap-ts download-assets ./offline-assets --packs static duckdb cesium keplergl
+
+# Optionally mirror a local Protomaps basemap
+anymap-ts download-assets ./offline-assets --packs static --pmtiles-url https://example.com/world.pmtiles
 
 # Verify SHA-256 integrity
 anymap-ts verify-assets ./offline-assets
 
-# Serve over loopback HTTP for ANYMAP_CDN_URL
+# Serve over loopback HTTP for ANYMAP_USE_CDN=1 / ANYMAP_CDN_URL
 anymap-ts serve ./offline-assets --port 8765
 ```

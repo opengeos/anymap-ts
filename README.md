@@ -1,6 +1,6 @@
 # anymap-ts
 
-A Python package for creating interactive maps with [anywidget](https://anywidget.dev/) using TypeScript. Supports multiple mapping libraries including MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, and GeoLibre.
+A comprehensive Python and TypeScript interactive mapping library built on [anywidget](https://anywidget.dev/). Create GPU-accelerated 2D/3D maps, live analytical workbenches, scrollytelling stories, and publication-ready print layouts across **nine mapping engines** (MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, and GeoLibre) with one unified API.
 
 [![image](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/opengeos/anymap-ts/blob/main)
 [![notebook-link](https://img.shields.io/badge/notebook-link-e2d610?logo=jupyter&logoColor=white)](https://notebook.link/github/opengeos/anymap-ts/)
@@ -12,378 +12,228 @@ A Python package for creating interactive maps with [anywidget](https://anywidge
 [![npm version](https://img.shields.io/npm/v/anymap-ts.svg)](https://www.npmjs.com/package/anymap-ts)
 [![image](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+- **Documentation:** <https://ts.anymap.dev>
+- **Source Code:** <https://github.com/opengeos/anymap-ts>
+- **PyPI:** <https://pypi.org/project/anymap-ts>
+
+## Key Capabilities
+
+- **One-line `explore()` and declarative `MapSpec`**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in a single call, or compose JSON-serializable `MapSpec` / `Layer` / `Encoding` definitions.
+- **Nine unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, and GeoLibre behind a shared `MapWidget` protocol (`recommend_backend()`).
+- **Zero-copy GeoArrow binary transport & automatic local vector tiling**: Stream Points, LineStrings, and extruded Polygons/MultiPolygons directly over binary anywidget comm buffers (`add_geoarrow()`) with zero JSON round-tripping, and automatically tile oversized local datasets (> 50 MB) via the loopback spatial server (`add_local_vector_tiles()`).
+- **Real-time streaming & interactive data workbench**: Render WebSocket, SSE, `AsyncIterator`, and Python-pushed feeds with bounded GPU ring buffers and trails (`add_stream_layer()`), inspect data with dockable Attribute Tables (`add_attribute_table()`), run DuckDB-Wasm spatial SQL (`add_sql_console()`, `add_geoparquet()`), search STAC catalogs (`add_stac_search()`), scrub 4D Zarr dimensions (`add_zarr_scrubber()`), and compute safe Python or WebGL GPU raster band math (`add_band_math_layer()`, `add_gpu_band_math()`).
+- **Next-gen 3D GIS & universal reactive brushing**: Render anisotropic 3D Gaussian Splats (`.splat`, `.ply`, `.spz`), run solar shadow lighting (`solar_position()`, `add_sun_control()`), 3D viewsheds (`compute_viewshed()`, `add_viewshed()`), 3D distance/slope/cut-fill volume measurements, indoor floor switching (`add_indoor_control()`), and cross-backend Box/Lasso selection + brushing (`add_selection_control()`, `link_brushing()`).
+- **Storytelling, print composer & AI/MCP control**: Build scrollytelling web maps (`StoryMap`), export multi-map figures with vector GeoJSON SVG, graticules, inset locators, scale bars, and PDF (`PrintLayout`), and connect LLM agents safely via typed `describe_state()` / `apply_action()` and `MapMcpServer`.
+- **Modular CDN bundles & air-gapped offline CLI**: Use code-split CDN bundles (`ANYMAP_USE_CDN=1`, 260 KB MapLibre entry chunk) or prepare, SHA-256/SRI verify, and serve 100% air-gapped offline runtime packs (`static`, `duckdb`, `cesium`, `keplergl`, and Protomaps `.pmtiles`) with the `anymap-ts` CLI.
+
 ## Supported Libraries
 
-| Library | Description | Use Case |
-|---------|-------------|----------|
-| **MapLibre GL JS** | Open-source vector maps | Default, general-purpose mapping |
-| **Mapbox GL JS** | Commercial vector maps | Advanced styling, 3D terrain |
-| **Leaflet** | Lightweight, mobile-friendly | Simple maps, broad compatibility |
-| **OpenLayers** | Feature-rich, enterprise | WMS/WMTS, projections |
-| **DeckGL** | GPU-accelerated | Large-scale data visualization |
-| **Cesium** | 3D globe | 3D Tiles, terrain, global views |
-| **KeplerGL** | Data exploration | Interactive data analysis |
-| **Potree** | Point clouds | LiDAR visualization |
-| **GeoLibre** | Full GIS web app | Embedded GIS workbench via iframe bridge |
-
-## Features
-
-- Interactive maps in Jupyter notebooks
-- Bidirectional Python-JavaScript communication via anywidget
-- Drawing and geometry editing with [maplibre-gl-geo-editor](https://www.npmjs.com/package/maplibre-gl-geo-editor)
-- Layer control with [maplibre-gl-layer-control](https://www.npmjs.com/package/maplibre-gl-layer-control)
-- Multiple basemap providers via [xyzservices](https://xyzservices.readthedocs.io/)
-- Export to standalone HTML
-- TypeScript-based frontend for type safety and maintainability
+| Library | Class | Description | Best Use Case |
+|---------|-------|-------------|---------------|
+| **MapLibre GL JS** | `Map` / `MapLibreMap` | Open-source WebGL vector maps | Default general-purpose mapping, COG/Zarr/PMTiles/LiDAR, GeoArrow, 3D terrain & Gaussian splatting |
+| **Mapbox GL JS** | `MapboxMap` | Commercial WebGL vector maps | Mapbox Studio styles, 3D terrain, DeckGL overlays |
+| **Leaflet** | `LeafletMap` | Lightweight 2D DOM/Canvas maps | Smallest bundle, clustering, draw/measure/fullscreen/locate/minimap controls |
+| **OpenLayers** | `OpenLayersMap` | Enterprise GIS mapping | WMS/WMTS, custom projections, vector tiles, graticules |
+| **DeckGL** | `DeckGLMap` | Standalone GPU layers (`@deck.gl/core`) | High-volume point/line/polygon GeoArrow, H3/hexagons, 3D views (no MapLibre dependency) |
+| **Cesium** | `CesiumMap` | 3D geospatial globe | 3D Tiles, Google Photorealistic 3D Tiles, terrain, viewsheds, CZML/KML, glTF |
+| **KeplerGL** | `KeplerGLMap` | Visual data exploration UI | Interactive filtering, visual analytics, bidirectional state sync |
+| **Potree** | `PotreeViewer` | Point cloud renderer | High-density LiDAR visualization (Potree 1.x / 2.0) |
+| **GeoLibre** | `GeoLibreMap` | Embedded web GIS workbench | Full desktop-style web GIS via `postMessage` bridge & `.geolibre.json` export |
 
 ## Installation
 
-### From PyPI (when published)
-
 ```bash
+# PyPI
 pip install anymap-ts
-```
 
-### From conda-forge
-
-```bash
+# conda-forge
 conda install -c conda-forge anymap-ts
-```
 
-### From source (development)
-
-```bash
-git clone https://github.com/opengeos/anymap-ts.git
-cd anymap-ts
-pip install -e ".[dev]"
-```
-
-### Optional dependencies
-
-```bash
-# For vector data support (GeoDataFrame)
-pip install anymap-ts[vector]
-
-# For local raster support (localtileserver)
-pip install anymap-ts[raster]
-
-# All optional dependencies
-pip install anymap-ts[all]
+# Optional extras
+pip install "anymap-ts[vector]"   # GeoPandas / Shapely / PyArrow
+pip install "anymap-ts[raster]"   # localtileserver / rasterio
+pip install "anymap-ts[all]"      # All optional dependencies
 ```
 
 ## Quick Start
+
+### One-Line `explore()` & Declarative `MapSpec`
+
+```python
+import anymap_ts
+
+cities = [
+    {"name": "San Francisco", "lng": -122.4194, "lat": 37.7749, "pop": 870_000},
+    {"name": "Austin", "lng": -97.7431, "lat": 30.2672, "pop": 960_000},
+    {"name": "New York", "lng": -74.0060, "lat": 40.7128, "pop": 8_300_000},
+]
+
+# Auto-selects backend, basemap, tooltips, popups, and viewport bounds
+m = anymap_ts.explore(cities, column="pop", cmap="viridis", tooltip=["name", "pop"])
+m
+```
 
 ### MapLibre GL JS (Default)
 
 ```python
 from anymap_ts import Map
 
-# Create a map centered on a location
 m = Map(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("OpenStreetMap")
+m.add_basemap("CartoDB.Positron")
 m.add_draw_control()
+m.add_layer_control()
 m
 ```
 
-### Mapbox GL JS
-
-```python
-import os
-from anymap_ts import MapboxMap
-
-# Set your Mapbox token (or use MAPBOX_TOKEN env var)
-m = MapboxMap(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("OpenStreetMap")
-m
-```
-
-### Leaflet
-
-```python
-from anymap_ts import LeafletMap
-
-m = LeafletMap(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("OpenStreetMap")
-m.add_marker(-122.4194, 37.7749, popup="San Francisco")
-m
-```
-
-### OpenLayers
-
-```python
-from anymap_ts import OpenLayersMap
-
-m = OpenLayersMap(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("OpenStreetMap")
-
-# Add WMS layer
-m.add_wms_layer(
-    url="https://example.com/wms",
-    layers="layer_name",
-    name="WMS Layer"
-)
-m
-```
-
-### DeckGL
+### Zero-Copy GeoArrow Binary Layers
 
 ```python
 from anymap_ts import DeckGLMap
 
-m = DeckGLMap(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("CartoDB.DarkMatter")
-
-# Add scatterplot layer
-points = [{"coordinates": [-122.4, 37.8], "value": 100}]
-m.add_scatterplot_layer(data=points, get_radius=100)
-
-# Add hexagon aggregation
-m.add_hexagon_layer(data=points, radius=500, extruded=True)
-m
-```
-
-### Cesium (3D Globe)
-
-```python
-from anymap_ts import CesiumMap
-
-# Set CESIUM_TOKEN env var for terrain/3D Tiles
-m = CesiumMap(center=[-122.4, 37.8], zoom=10)
-m.add_basemap("OpenStreetMap")
-m.set_terrain()  # Enable Cesium World Terrain
-m.fly_to(-122.4194, 37.7749, height=50000, heading=45, pitch=-45)
-m
-```
-
-### KeplerGL
-
-```python
-from anymap_ts import KeplerGLMap
-import pandas as pd
-
-m = KeplerGLMap(center=[-122.4, 37.8], zoom=10)
-
-# Add DataFrame data
-df = pd.DataFrame({
-    'latitude': [37.7749, 37.8044],
-    'longitude': [-122.4194, -122.2712],
-    'value': [100, 200]
-})
-m.add_data(df, name='points')
-m
-```
-
-### Potree (Point Clouds)
-
-```python
-from anymap_ts import PotreeViewer
-
-viewer = PotreeViewer(
-    point_budget=1000000,
-    edl_enabled=True
+m = DeckGLMap(center=[-98.5, 39.8], zoom=4)
+m.add_geoarrow(
+    cities,
+    name="us-cities",
+    color_column="pop",
+    colormap="plasma",
+    radius=8.0,
+    tooltip_properties=["name", "pop"],
 )
-viewer.load_point_cloud("path/to/pointcloud/cloud.js", name="lidar")
-viewer
+m
 ```
 
-## Common Features
-
-### Add Vector Data
+### Streaming, Attribute Table, SQL Console & GPU Band Math
 
 ```python
-geojson = {
-    "type": "FeatureCollection",
-    "features": [
-        {
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
-            "properties": {"name": "San Francisco"}
-        }
-    ]
-}
+import numpy as np
+from anymap_ts import MapLibreMap
 
-# Works with MapLibre, Mapbox, Leaflet, OpenLayers
-m.add_vector(geojson, name="points")
+m = MapLibreMap(center=[-122.41, 37.785], zoom=12)
 
-# Or with GeoDataFrame (requires geopandas)
-import geopandas as gpd
-gdf = gpd.read_file("path/to/data.geojson")
-m.add_vector(gdf, name="polygons")
+# Real-time streaming layer with animated trails
+stream = m.add_stream_layer(name="fleet", id_field="vid", trail_length=25)
+stream.push({"vid": "V1", "lng": -122.42, "lat": 37.78, "speed": 34})
+
+# Dockable workbench drawers
+m.add_attribute_table(cities, title="Cities")
+m.add_sql_console(collapsed=False)
+
+# GPU WebGL band-math overlay (NDVI)
+nir = np.full((64, 64), 0.75, dtype=np.float32)
+red = np.full((64, 64), 0.20, dtype=np.float32)
+m.add_gpu_band_math({"nir": nir, "red": red}, bounds=[-122.5, 37.7, -122.3, 37.9], preset="ndvi")
+m
 ```
 
-### Map Navigation
+### 3D Viewshed, Solar Lighting & Reactive Brushing
 
 ```python
-# Fly to location with animation
-m.fly_to(-122.4, 37.8, zoom=14)
+from anymap_ts import MapLibreMap, link_brushing
 
-# Fit to bounds [west, south, east, north]
-m.fit_bounds([-123, 37, -122, 38])
+m1 = MapLibreMap(center=[-122.45, 37.75], zoom=12, pitch=50)
+m2 = MapLibreMap(center=[-122.45, 37.75], zoom=12)
+
+m1.add_sun_control(initial_hour=15.0)
+m1.add_indoor_control(floors=[3, 2, 1], target_layers=["rooms"], active_floor=1)
+m1.add_selection_control()
+
+# Sync hover, box/lasso selection, and viewport across maps and charts
+brush = link_brushing([m1, m2], sync_viewport=True)
 ```
 
-### Export to HTML
+### StoryMap, Publication PrintLayout & AI / MCP Control
 
 ```python
-# All map types support HTML export
-m.to_html("map.html", title="My Map")
+from anymap_ts import MapMcpServer, PrintLayout, StoryMap, apply_action, describe_state
+
+story = (
+    StoryMap(m1, title="San Francisco Tour", theme="dark")
+    .add_chapter(id="ggb", title="Golden Gate", center=[-122.4783, 37.8199], zoom=13.5, pitch=55)
+    .add_chapter(id="dt", title="Downtown", center=[-122.399, 37.792], zoom=14.0, alignment="right")
+)
+story.to_html("storymap.html")
+
+layout = PrintLayout(
+    m1,
+    title="Figure 1: Bay Area Analysis",
+    graticule=True,
+    inset_map=True,
+    legend_items=[{"label": "Visible Viewshed", "color": "#22c55e"}],
+)
+layout.to_svg("figure1.svg")   # Clipped native vector SVG
+layout.to_html("figure1.html") # Print-ready live HTML
+# layout.to_pdf("figure1.pdf") # PDF via Playwright or WeasyPrint
+
+# Typed AI agent control & MCP server
+state = describe_state(m1)
+apply_action(m1, {"type": "fly_to", "lng": -122.4, "lat": 37.8, "zoom": 13})
+server = MapMcpServer({"primary": m1})
+```
+
+### Air-Gapped Offline Asset CLI (`anymap-ts`)
+
+```bash
+# List available offline runtime packs (static, duckdb, cesium, keplergl)
+anymap-ts list-assets
+
+# Mirror local bundles + DuckDB-Wasm / Cesium / KeplerGL runtimes + optional Protomaps PMTiles
+anymap-ts download-assets ./offline-assets --packs static duckdb cesium keplergl
+
+# Verify SHA-256 integrity (detects missing, corrupted, unexpected, or traversal entries)
+anymap-ts verify-assets ./offline-assets
+
+# Serve over loopback HTTP for ANYMAP_USE_CDN=1 and ANYMAP_CDN_URL
+anymap-ts serve ./offline-assets --port 8765
 ```
 
 ## Environment Variables
 
-| Variable | Library | Description |
+| Variable | Used By | Description |
 |----------|---------|-------------|
-| `MAPBOX_TOKEN` | Mapbox, KeplerGL | Mapbox access token |
-| `CESIUM_TOKEN` | Cesium | Cesium Ion access token |
-
-## API Reference
-
-### Map Classes
-
-| Class | Base Library | Key Features |
-|-------|--------------|--------------|
-| `Map` / `MapLibreMap` | MapLibre GL JS | Vector tiles, drawing, layer control |
-| `MapboxMap` | Mapbox GL JS | 3D terrain, Mapbox styles |
-| `LeafletMap` | Leaflet | Lightweight, plugins |
-| `OpenLayersMap` | OpenLayers | WMS/WMTS, projections |
-| `DeckGLMap` | DeckGL (`@deck.gl/core`) | Standalone GPU layers, aggregations, 3D views (no MapLibre dependency) |
-| `CesiumMap` | Cesium | 3D globe, terrain, 3D Tiles |
-| `KeplerGLMap` | KeplerGL | Data exploration UI |
-| `PotreeViewer` | Potree | Point cloud visualization |
-| `GeoLibreMap` | GeoLibre | Full GIS web app embedded via postMessage bridge |
-
-### Common Methods
-
-| Method | Description |
-|--------|-------------|
-| `add_basemap(name)` | Add a basemap layer |
-| `add_vector(data, name)` | Add vector data (GeoJSON/GeoDataFrame) |
-| `add_geojson(data, name)` | Add GeoJSON data |
-| `add_tile_layer(url, name)` | Add XYZ tile layer |
-| `fly_to(lng, lat, zoom)` | Fly to location |
-| `fit_bounds(bounds)` | Fit map to bounds |
-| `set_visibility(layer, visible)` | Set layer visibility |
-| `set_opacity(layer, opacity)` | Set layer opacity |
-| `to_html(filepath)` | Export to HTML |
-
-### DeckGL-Specific Layers
-
-| Method | Description |
-|--------|-------------|
-| `add_scatterplot_layer()` | Point visualization |
-| `add_arc_layer()` | Origin-destination arcs |
-| `add_path_layer()` | Polylines |
-| `add_polygon_layer()` | Polygons |
-| `add_hexagon_layer()` | Hexbin aggregation |
-| `add_heatmap_layer()` | Density heatmap |
-| `add_grid_layer()` | Grid aggregation |
-| `add_geojson_layer()` | GeoJSON rendering |
-
-### Cesium-Specific Methods
-
-| Method | Description |
-|--------|-------------|
-| `set_terrain()` | Enable terrain |
-| `add_3d_tileset(url)` | Add 3D Tiles |
-| `add_imagery_layer(url)` | Add imagery |
-| `set_camera(lng, lat, height)` | Set camera position |
-
-### Potree-Specific Methods
-
-| Method | Description |
-|--------|-------------|
-| `load_point_cloud(url)` | Load Potree 1.x (`cloud.js`) or 2.0 (`metadata.json`) point cloud |
-| `set_point_budget(budget)` | Set max points to render |
-| `set_point_color_type(color_type)` | Color by RGB, elevation, intensity, classification, normal, LOD, or solid color |
-| `set_edl(enabled, radius, strength)` | Configure Eye Dome Lighting |
-| `add_annotation(position, title)` | Add 3D annotation marker |
-| `add_clip_box(center, size)` | Add 3D clipping box volume |
-
-## Examples
-
-See the `examples/` folder for Jupyter notebooks demonstrating each library:
-
-- `maplibre.ipynb` - MapLibre GL JS basics
-- `mapbox.ipynb` - Mapbox GL JS with terrain
-- `leaflet.ipynb` - Leaflet markers and GeoJSON
-- `openlayers.ipynb` - OpenLayers and WMS
-- `deckgl.ipynb` - DeckGL visualization layers
-- `cesium.ipynb` - Cesium 3D globe
-- `keplergl.ipynb` - KeplerGL data exploration
-- `potree.ipynb` - Potree point clouds
+| `MAPBOX_TOKEN` | `MapboxMap`, `KeplerGLMap` | Mapbox access token |
+| `CESIUM_TOKEN` | `CesiumMap` | Cesium Ion access token |
+| `GOOGLE_MAPS_API_KEY` | `CesiumMap` | Optional Google Photorealistic 3D Tiles key |
+| `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
+| `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
 
 ## Development
-
-### Prerequisites
-
-- Python 3.10+
-- Node.js 18+
-- npm
-
-### Setup
 
 ```bash
 git clone https://github.com/opengeos/anymap-ts.git
 cd anymap-ts
 pip install -e ".[dev]"
 npm install --legacy-peer-deps
-```
 
-### Build
+# Build all JS/CSS bundles + code-split CDN chunks
+npm run build:lib
 
-```bash
-# Build all libraries
-npm run build:all
+# Verify TypeScript, lint, bundle budgets, zero-copy benchmark, and tests
+npm run typecheck
+npx eslint src/ --quiet
+npm run test
+node scripts/check_bundle_size.mjs
+node scripts/benchmark_perf.mjs --points 100000 --assert-budget
+pytest
 
-# Build specific library
-npm run build:maplibre
-npm run build:mapbox
-npm run build:leaflet
-npm run build:deckgl
-npm run build:openlayers
-npm run build:cesium
-
-# Watch mode
-npm run watch
-```
-
-### Project Structure
-
-```
-anymap-ts/
-├── src/                    # TypeScript source
-│   ├── core/               # Base classes
-│   ├── maplibre/           # MapLibre implementation
-│   ├── mapbox/             # Mapbox implementation
-│   ├── leaflet/            # Leaflet implementation
-│   ├── openlayers/         # OpenLayers implementation
-│   ├── deckgl/             # DeckGL implementation
-│   ├── cesium/             # Cesium implementation
-│   └── types/              # Type definitions
-├── anymap_ts/              # Python package
-│   ├── maplibre.py         # MapLibreMap class
-│   ├── mapbox.py           # MapboxMap class
-│   ├── leaflet.py          # LeafletMap class
-│   ├── openlayers.py       # OpenLayersMap class
-│   ├── deckgl.py           # DeckGLMap class
-│   ├── cesium.py           # CesiumMap class
-│   ├── keplergl.py         # KeplerGLMap class
-│   ├── potree.py           # PotreeViewer class
-│   └── static/             # Built JS/CSS
-└── examples/               # Example notebooks
+# Build Zensical documentation
+pip install -e ".[docs]"
+python scripts/convert_notebooks.py
+zensical build
 ```
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](LICENSE) for details.
 
 ## Credits
 
-- [MapLibre GL JS](https://maplibre.org/) - Open-source maps
-- [Mapbox GL JS](https://www.mapbox.com/mapbox-gljs) - Vector maps
-- [Leaflet](https://leafletjs.com/) - Lightweight maps
-- [OpenLayers](https://openlayers.org/) - Feature-rich maps
-- [DeckGL](https://deck.gl/) - WebGL visualization
-- [Cesium](https://cesium.com/) - 3D geospatial
-- [KeplerGL](https://kepler.gl/) - Data exploration
-- [Potree](https://potree.github.io/) - Point cloud viewer
-- [anywidget](https://anywidget.dev/) - Widget framework
+- [MapLibre GL JS](https://maplibre.org/)
+- [Mapbox GL JS](https://www.mapbox.com/mapbox-gljs)
+- [Leaflet](https://leafletjs.com/)
+- [OpenLayers](https://openlayers.org/)
+- [DeckGL](https://deck.gl/)
+- [Cesium](https://cesium.com/)
+- [KeplerGL](https://kepler.gl/)
+- [Potree](https://potree.github.io/)
+- [GeoLibre](https://geolibre.app/)
+- [anywidget](https://anywidget.dev/)

@@ -139,6 +139,172 @@ def build_inset_locator_svg(
 </g>"""
 
 
+def _extract_map_geojson_layers(
+    map_obj: Any,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Extract inline GeoJSON FeatureCollections and paint dicts from a MapWidget."""
+    results: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    calls = (
+        map_obj._get_compacted_js_calls()
+        if hasattr(map_obj, "_get_compacted_js_calls")
+        else getattr(map_obj, "_js_calls", [])
+    )
+    for call in calls or []:
+        if not isinstance(call, dict):
+            continue
+        method = call.get("method", "")
+        kw = call.get("kwargs") or {}
+        if method in ("addGeoJSON", "addVector", "addSource"):
+            data = kw.get("data")
+            if isinstance(data, dict) and data.get("type") in (
+                "FeatureCollection",
+                "Feature",
+            ):
+                fc: dict[str, Any] = (
+                    data
+                    if data.get("type") == "FeatureCollection"
+                    else {"type": "FeatureCollection", "features": [data]}
+                )
+                raw_paint = kw.get("paint")
+                paint: dict[str, Any] = raw_paint if isinstance(raw_paint, dict) else {}
+                results.append((fc, paint))
+    return results
+
+
+def _project_point_to_svg(
+    lng: float,
+    lat: float,
+    bounds: list[float],
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+) -> tuple[float, float]:
+    west, south, east, north = bounds
+    span_x = max(1e-9, east - west)
+    span_y = max(1e-9, north - south)
+    px = x + ((lng - west) / span_x) * width
+    py = y + ((north - lat) / span_y) * height
+    return px, py
+
+
+def _render_geojson_to_svg(
+    layers: list[tuple[dict[str, Any], dict[str, Any]]],
+    bounds: list[float],
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    clip_id: str,
+) -> str:
+    """Project GeoJSON vector features into clipped SVG elements inside a cell."""
+    if not layers:
+        return ""
+    elems: list[str] = [
+        f'  <defs><clipPath id="{clip_id}"><rect x="{x:.1f}" y="{y:.1f}" width="{width:.1f}" height="{height:.1f}" /></clipPath></defs>',
+        f'  <g class="anymap-svg-vectors" clip-path="url(#{clip_id})">',
+    ]
+    for fc, paint in layers:
+        fill_color = html_lib.escape(
+            str(paint.get("fill-color") or paint.get("circle-color") or "#2563eb")
+        )
+        stroke_color = html_lib.escape(
+            str(paint.get("line-color") or paint.get("fill-outline-color") or "#1e293b")
+        )
+        opacity = float(
+            paint.get("fill-opacity")
+            or paint.get("circle-opacity")
+            or paint.get("line-opacity")
+            or 0.75
+        )
+        for feat in fc.get("features") or []:
+            geom = feat.get("geometry") or {}
+            gtype = geom.get("type")
+            coords = geom.get("coordinates")
+            if not coords:
+                continue
+            if gtype == "Point":
+                px, py = _project_point_to_svg(
+                    float(coords[0]), float(coords[1]), bounds, x, y, width, height
+                )
+                elems.append(
+                    f'    <circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="{fill_color}" fill-opacity="{opacity:.2f}" stroke="#ffffff" stroke-width="1" />'
+                )
+            elif gtype == "MultiPoint":
+                for pt in coords:
+                    px, py = _project_point_to_svg(
+                        float(pt[0]), float(pt[1]), bounds, x, y, width, height
+                    )
+                    elems.append(
+                        f'    <circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="{fill_color}" fill-opacity="{opacity:.2f}" stroke="#ffffff" stroke-width="1" />'
+                    )
+            elif gtype in ("LineString", "MultiLineString"):
+                lines = [coords] if gtype == "LineString" else coords
+                for line in lines:
+                    pts = " ".join(
+                        f"{px:.1f},{py:.1f}"
+                        for pt in line
+                        for px, py in [
+                            _project_point_to_svg(
+                                float(pt[0]), float(pt[1]), bounds, x, y, width, height
+                            )
+                        ]
+                    )
+                    if pts:
+                        elems.append(
+                            f'    <polyline points="{pts}" fill="none" stroke="{stroke_color}" stroke-width="1.8" stroke-opacity="{opacity:.2f}" />'
+                        )
+            elif gtype in ("Polygon", "MultiPolygon"):
+                polys = [coords] if gtype == "Polygon" else coords
+                for poly in polys:
+                    if not poly:
+                        continue
+                    ring = poly[0]
+                    pts = " ".join(
+                        f"{px:.1f},{py:.1f}"
+                        for pt in ring
+                        for px, py in [
+                            _project_point_to_svg(
+                                float(pt[0]), float(pt[1]), bounds, x, y, width, height
+                            )
+                        ]
+                    )
+                    if pts:
+                        elems.append(
+                            f'    <polygon points="{pts}" fill="{fill_color}" fill-opacity="{opacity:.2f}" stroke="{stroke_color}" stroke-width="1" />'
+                        )
+    elems.append("  </g>")
+    return "\n".join(elems)
+
+
+def _resolved_bounds_for_map(
+    map_obj: Any, explicit_bounds: list[float] | None = None
+) -> list[float]:
+    if explicit_bounds and len(explicit_bounds) == 4:
+        return [float(x) for x in explicit_bounds]
+    live = getattr(map_obj, "current_bounds", None)
+    if live and len(live) == 4:
+        return [float(x) for x in live]
+    center = getattr(map_obj, "current_center", None) or getattr(
+        map_obj, "center", [0.0, 0.0]
+    )
+    has_live = bool(getattr(map_obj, "current_center", None))
+    raw_zoom = (
+        getattr(map_obj, "current_zoom", None)
+        if has_live and getattr(map_obj, "current_zoom", None) is not None
+        else getattr(map_obj, "zoom", None)
+    )
+    zoom = 4.0 if raw_zoom is None else float(raw_zoom)
+    lng, lat = float(center[0]), float(center[1])
+    span = max(0.02, 360.0 / (2.0**zoom))
+    return [
+        max(-180.0, lng - span),
+        max(-85.0, lat - span * 0.6),
+        min(180.0, lng + span),
+        min(85.0, lat + span * 0.6),
+    ]
+
+
 class PrintLayout:
     """Publication-ready cartographic layout composer supporting HTML and vector SVG export."""
 
@@ -248,7 +414,7 @@ class PrintLayout:
         cell_w = (map_w - gap * (cols - 1)) / cols
         cell_h = (map_h - gap * (rows - 1)) / rows
 
-        for idx in range(n_maps):
+        for idx, m in enumerate(self.maps):
             r = idx // cols
             c = idx % cols
             cx = pad_left + c * (cell_w + gap)
@@ -256,6 +422,22 @@ class PrintLayout:
             parts.append(
                 f'  <rect class="anymap-svg-frame" x="{cx:.1f}" y="{cy:.1f}" width="{cell_w:.1f}" height="{cell_h:.1f}" fill="#f1f5f9" stroke="#334155" stroke-width="1" />'
             )
+            cell_bounds = _resolved_bounds_for_map(
+                m, self._explicit_bounds if idx == 0 else None
+            )
+            vec_layers = _extract_map_geojson_layers(m)
+            if vec_layers:
+                parts.append(
+                    _render_geojson_to_svg(
+                        vec_layers,
+                        cell_bounds,
+                        cx,
+                        cy,
+                        cell_w,
+                        cell_h,
+                        clip_id=f"anymap-cell-clip-{idx}",
+                    )
+                )
 
         if self.graticule:
             parts.append(
@@ -429,6 +611,77 @@ class PrintLayout:
         if filepath is not None:
             Path(filepath).write_text(html_doc, encoding="utf-8")
         return html_doc
+
+    def to_pdf(
+        self,
+        filepath: str | Path,
+        *,
+        wait_ms: int = 1500,
+        vector_only: bool = False,
+    ) -> Path:
+        """Export the cartographic layout to PDF using Playwright or WeasyPrint.
+
+        Args:
+            filepath: Output ``.pdf`` file path.
+            wait_ms: Wait time in ms for live map tiles when using Playwright.
+            vector_only: Render the vector SVG composition via WeasyPrint without
+                launching a browser.
+
+        Returns:
+            Resolved output ``Path``.
+        """
+        import tempfile
+
+        out = Path(filepath).resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        if not vector_only:
+            try:
+                from playwright.sync_api import sync_playwright
+
+                html_doc = self.to_html()
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".html", encoding="utf-8", delete=False
+                ) as tmp:
+                    tmp.write(html_doc)
+                    tmp_path = Path(tmp.name)
+                try:
+                    with sync_playwright() as p:
+                        browser = p.chromium.launch()
+                        page = browser.new_page(
+                            viewport={"width": self.width, "height": self.height}
+                        )
+                        page.goto(tmp_path.as_uri(), wait_until="load")
+                        if wait_ms > 0:
+                            page.wait_for_timeout(wait_ms)
+                        page.pdf(
+                            path=str(out),
+                            width=f"{self.width}px",
+                            height=f"{self.height}px",
+                            print_background=True,
+                        )
+                        browser.close()
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+                return out
+            except ImportError:
+                pass
+
+        try:
+            import weasyprint  # type: ignore[import-untyped]
+
+            svg_doc = self.to_svg()
+            html_wrap = (
+                "<!DOCTYPE html><html><body style='margin:0;padding:0'>"
+                f"{svg_doc}</body></html>"
+            )
+            weasyprint.HTML(string=html_wrap).write_pdf(str(out))
+            return out
+        except ImportError as exc:
+            raise ImportError(
+                "PDF export requires either 'playwright' (pip install playwright && "
+                "playwright install chromium) or 'weasyprint' (pip install weasyprint)."
+            ) from exc
 
 
 __all__ = [

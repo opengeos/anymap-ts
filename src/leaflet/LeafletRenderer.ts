@@ -13,6 +13,7 @@ type Popup = L.Popup;
 type GeoJSON = L.GeoJSON;
 type Control = L.Control;
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StateManager } from '../core/StateManager';
 import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -106,25 +107,22 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       const bounds = this.map.getBounds();
       const zoom = this.map.getZoom();
 
-      this.model.set('current_center', [center.lng, center.lat]);
-      this.model.set('current_zoom', zoom);
-      this.model.set('current_bounds', [
+      const boundsArr: [number, number, number, number] = [
         bounds.getWest(),
         bounds.getSouth(),
         bounds.getEast(),
         bounds.getNorth(),
-      ]);
+      ];
+      this.model.set('current_center', [center.lng, center.lat]);
+      this.model.set('current_zoom', zoom);
+      this.model.set('current_bounds', boundsArr);
+      this.model.set('viewport_bounds', boundsArr);
       this.model.save_changes();
 
       this.sendEvent('moveend', {
         center: [center.lng, center.lat],
         zoom,
-        bounds: [
-          bounds.getWest(),
-          bounds.getSouth(),
-          bounds.getEast(),
-          bounds.getNorth(),
-        ],
+        bounds: boundsArr,
       });
     });
 
@@ -1597,6 +1595,53 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const fc: FeatureCollection = { type: 'FeatureCollection', features: visible };
     this.model.set('_queried_features', { data: fc });
     this.model.save_changes();
+  }
+
+  protected override onSpatialSelection(
+    geom: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map) return;
+    const [minX, minY, maxX, maxY] = geom.bbox;
+    const allowed = targetLayers && targetLayers.length > 0 ? new Set(targetLayers) : null;
+    const matched: Array<Record<string, unknown>> = [];
+
+    this.layersMap.forEach((layer, layerId) => {
+      if (allowed && !allowed.has(layerId)) return;
+      const geoLayer = layer as unknown as {
+        eachLayer?: (cb: (child: unknown) => void) => void;
+      };
+      if (typeof geoLayer.eachLayer !== 'function') return;
+      geoLayer.eachLayer((child: unknown) => {
+        const sub = child as {
+          feature?: Feature;
+          getLatLng?: () => L.LatLng;
+          getBounds?: () => L.LatLngBounds;
+        };
+        if (!sub.feature || !this.map) return;
+        const latlng =
+          typeof sub.getLatLng === 'function'
+            ? sub.getLatLng()
+            : typeof sub.getBounds === 'function'
+              ? sub.getBounds().getCenter()
+              : null;
+        if (!latlng) return;
+        const pt = this.map.latLngToContainerPoint(latlng);
+        const insideBox = pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY;
+        if (!insideBox) return;
+        if (geom.mode === 'lasso' && geom.polygon.length >= 3) {
+          if (!pointInPolygon(pt.x, pt.y, geom.polygon)) return;
+        }
+        matched.push({
+          type: 'Feature',
+          layer: layerId,
+          geometry: sub.feature.geometry,
+          properties: { ...(sub.feature.properties || {}) },
+        });
+      });
+    });
+
+    this.setSelectedFeatures(matched);
   }
 
   // -------------------------------------------------------------------------

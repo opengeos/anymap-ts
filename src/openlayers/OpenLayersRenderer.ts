@@ -43,6 +43,7 @@ import { unByKey } from 'ol/Observable';
 import type { EventsKey } from 'ol/events';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StateManager } from '../core/StateManager';
 import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -256,11 +257,18 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       const view = this.map.getView();
       const extent = view.calculateExtent(this.map.getSize());
       const bounds = transformExtent(extent, 'EPSG:3857', 'EPSG:4326');
-      this.model.set('current_bounds', [bounds[0], bounds[1], bounds[2], bounds[3]]);
+      const boundsArr: [number, number, number, number] = [
+        bounds[0],
+        bounds[1],
+        bounds[2],
+        bounds[3],
+      ];
+      this.model.set('current_bounds', boundsArr);
+      this.model.set('viewport_bounds', boundsArr);
       this.sendEvent('moveend', {
         center: toLonLat(view.getCenter() || [0, 0]),
         zoom: view.getZoom(),
-        bounds: bounds,
+        bounds: boundsArr,
       });
       this.model.save_changes();
     });
@@ -1747,6 +1755,49 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       this.map.removeLayer(graticule);
       this.layersMap.delete('graticule');
     }
+  }
+
+  protected override onSpatialSelection(
+    geom: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map) return;
+    const [minX, minY, maxX, maxY] = geom.bbox;
+    const allowed = targetLayers && targetLayers.length > 0 ? new Set(targetLayers) : null;
+    const geoJsonFmt = new GeoJSON();
+    const matched: Array<Record<string, unknown>> = [];
+
+    this.layersMap.forEach((layer, layerId) => {
+      if (allowed && !allowed.has(layerId)) return;
+      if (!(layer instanceof VectorLayer)) return;
+      const source = layer.getSource();
+      if (!source || typeof source.getFeatures !== 'function') return;
+      for (const feat of source.getFeatures()) {
+        const g = feat.getGeometry();
+        if (!g || !this.map) continue;
+        const ext = g.getExtent();
+        const centerCoord = [(ext[0] + ext[2]) / 2, (ext[1] + ext[3]) / 2];
+        const px = this.map.getPixelFromCoordinate(centerCoord);
+        if (!px) continue;
+        const insideBox = px[0] >= minX && px[0] <= maxX && px[1] >= minY && px[1] <= maxY;
+        if (!insideBox) continue;
+        if (geom.mode === 'lasso' && geom.polygon.length >= 3) {
+          if (!pointInPolygon(px[0], px[1], geom.polygon)) continue;
+        }
+        const raw = geoJsonFmt.writeFeatureObject(feat, {
+          featureProjection: 'EPSG:3857',
+          dataProjection: 'EPSG:4326',
+        });
+        matched.push({
+          type: 'Feature',
+          layer: layerId,
+          geometry: raw.geometry,
+          properties: { ...(raw.properties || {}) },
+        });
+      }
+    });
+
+    this.setSelectedFeatures(matched);
   }
 
   // =========================================================================

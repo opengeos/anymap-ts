@@ -20,12 +20,45 @@ interface DuckDBInstance {
 }
 
 let cachedDuckDB: Promise<DuckDBInstance> | null = null;
+let configuredDuckDBBaseUrl: string | null = null;
+
+/**
+ * Configure an optional local/offline base URL serving DuckDB-Wasm bundles
+ * (for example, from `anymap-ts serve ./offline-assets`), avoiding jsDelivr.
+ */
+export function configureDuckDBBaseUrl(baseUrl: string | null): void {
+  const normalized = baseUrl ? baseUrl.replace(/\/+$/, '') : null;
+  if (normalized !== configuredDuckDBBaseUrl) {
+    configuredDuckDBBaseUrl = normalized;
+    cachedDuckDB = null;
+  }
+}
+
+function getEffectiveDuckDBBaseUrl(): string | null {
+  if (configuredDuckDBBaseUrl) return configuredDuckDBBaseUrl;
+  const globalUrl = (globalThis as { __anymapDuckDBBaseUrl?: unknown }).__anymapDuckDBBaseUrl;
+  return typeof globalUrl === 'string' && globalUrl.trim()
+    ? globalUrl.trim().replace(/\/+$/, '')
+    : null;
+}
 
 async function getDuckDB(): Promise<DuckDBInstance> {
   if (!cachedDuckDB) {
     cachedDuckDB = (async () => {
       const duckdb = await import('@duckdb/duckdb-wasm');
-      const bundles = duckdb.getJsDelivrBundles();
+      const localBase = getEffectiveDuckDBBaseUrl();
+      const bundles = localBase
+        ? {
+            mvp: {
+              mainModule: `${localBase}/duckdb/duckdb-mvp.wasm`,
+              mainWorker: `${localBase}/duckdb/duckdb-browser-mvp.worker.js`,
+            },
+            eh: {
+              mainModule: `${localBase}/duckdb/duckdb-eh.wasm`,
+              mainWorker: `${localBase}/duckdb/duckdb-browser-eh.worker.js`,
+            },
+          }
+        : duckdb.getJsDelivrBundles();
       const bundle = await duckdb.selectBundle(bundles);
       const workerUrl = URL.createObjectURL(
         new Blob([`importScripts(${JSON.stringify(bundle.mainWorker)});`], {

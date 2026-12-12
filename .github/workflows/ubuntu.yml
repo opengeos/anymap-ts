@@ -52,6 +52,9 @@ jobs:
             - name: Check bundle size budgets
               run: node scripts/check_bundle_size.mjs
 
+            - name: Run GeoArrow zero-copy performance benchmark
+              run: node scripts/benchmark_perf.mjs --points 100000 --assert-budget
+
             - name: Install test dependencies
               run: |
                   uv pip install pytest pytest-cov nbmake ruff mypy

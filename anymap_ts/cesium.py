@@ -703,6 +703,46 @@ class CesiumMap(MapWidget):
             del ctrls[key]
             self._controls = ctrls
 
+    def add_viewshed(
+        self,
+        elevations: Any,
+        bounds: list[float] | tuple[float, float, float, float],
+        observer_lng: float,
+        observer_lat: float,
+        *,
+        observer_height: float = 2.0,
+        target_height: float = 0.0,
+        max_distance_m: float | None = None,
+        earth_curvature: bool = True,
+        name: str | None = None,
+        fill: str = "rgba(34, 197, 94, 0.45)",
+        stroke: str = "#16a34a",
+        fly_to: bool = True,
+    ) -> dict[str, Any]:
+        """Compute and drape a 3D line-of-sight viewshed over Cesium terrain."""
+        from .solar import compute_viewshed
+
+        result = compute_viewshed(
+            elevations,
+            bounds=bounds,
+            observer_lng=observer_lng,
+            observer_lat=observer_lat,
+            observer_height=observer_height,
+            target_height=target_height,
+            max_distance_m=max_distance_m,
+            earth_curvature=earth_curvature,
+        )
+        layer_id = name or self._next_id("viewshed")
+        self.add_geojson(
+            result["geojson"],
+            name=layer_id,
+            fill=fill,
+            stroke=stroke,
+            clamp_to_ground=True,
+            fly_to=fly_to,
+        )
+        return result
+
     # -------------------------------------------------------------------------
     # HTML Export
     # -------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import { loadPMTiles, loadTurfRouteHelpers } from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
 import { unpackGeoArrow, binaryToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
@@ -4379,6 +4380,40 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         });
       }),
     );
+  }
+
+  protected override onSpatialSelection(
+    geom: ScreenSelectionGeometry,
+    targetLayers?: string[],
+  ): void {
+    if (!this.map) return;
+    const [minX, minY, maxX, maxY] = geom.bbox;
+    const activeLayers = (targetLayers || []).filter((id) => Boolean(this.map?.getLayer(id)));
+    const features = this.map.queryRenderedFeatures(
+      [
+        [minX, minY],
+        [maxX, maxY],
+      ],
+      activeLayers.length > 0 ? { layers: activeLayers } : undefined,
+    );
+
+    const matched: Array<Record<string, unknown>> = [];
+    for (const feat of features) {
+      if (geom.mode === 'lasso' && geom.polygon.length >= 3 && feat.geometry) {
+        if (feat.geometry.type === 'Point') {
+          const pt = this.map.project(feat.geometry.coordinates as [number, number]);
+          if (!pointInPolygon(pt.x, pt.y, geom.polygon)) continue;
+        }
+      }
+      matched.push({
+        type: 'Feature',
+        id: feat.id,
+        layer: feat.layer?.id,
+        geometry: feat.geometry,
+        properties: { ...(feat.properties || {}) },
+      });
+    }
+    this.setSelectedFeatures(matched);
   }
 
   destroy(): void {
