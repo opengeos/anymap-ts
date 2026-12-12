@@ -366,3 +366,11 @@ def test_equal_partial_reset_preserves_only_unspecified_camera_fields():
     m.call_js_method("addFilter", filter={"name": ["new"]})
     assert [c["method"] for c in m._js_calls] == ["flyTo", "addFilter"]
     assert m._js_calls[0]["kwargs"] == {"lng": 2, "lat": 3, "zoom": 5}
+
+
+def test_camera_write_invalidates_older_raw_config():
+    m = KeplerGLMap(config={"mapState": {"zoom": 5}})
+    m.call_js_method("setConfig", config={"mapState": {"zoom": 8}})
+    m.zoom = 6
+    assert m.config["mapState"]["zoom"] == 6
+    assert not m._js_calls

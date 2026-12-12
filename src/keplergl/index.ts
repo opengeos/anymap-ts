@@ -384,6 +384,8 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
     'change:config': () => {
       if (syncing) return;
       supersedeBuffered('setConfig');
+      supersedeBuffered('addLayer');
+      supersedeBuffered('addFilter');
       const next = getConfig();
       const cameraOnly = nonCameraConfig(next) === nonCameraConfig(config);
       config = next;

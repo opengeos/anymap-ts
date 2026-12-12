@@ -144,12 +144,14 @@ class KeplerGLMap(MapWidget):
         """Keep existing saved views consistent with direct trait assignments."""
         # A newer camera assignment supersedes explicit flyTo commands that
         # otherwise would run after the snapshot on display or export.
+        if change["name"] == "config":
+            # A camera write can itself replace the saved config. Invalidate
+            # older replay commands even on that nested notification.
+            self._discard_config_commands()
         if self._syncing_camera:
             return
         if change["name"] in ("center", "zoom"):
             self._discard_commands("flyTo")
-        elif change["name"] == "config":
-            self._discard_config_commands()
         self._syncing_camera = True
         try:
             if change["name"] == "config":

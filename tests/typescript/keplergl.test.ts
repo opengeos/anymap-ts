@@ -182,11 +182,17 @@ it('keeps newer config traits when the initial replay releases buffered calls', 
   try {
     const call = { id: 1, method: 'setConfig', kwargs: { config: { visState: {} } } };
     model.trigger('msg:custom', { type: 'js_call', call });
+    const old = { id: 2, method: 'addFilter', kwargs: { filter: { name: ['old'] } } };
+    const layer = { id: 3, method: 'addLayer', kwargs: { layer: { type: 'arc' } } };
+    model.trigger('msg:custom', { type: 'js_call', call: old });
+    model.trigger('msg:custom', { type: 'js_call', call: layer });
     model.set('config', { visState: { layers: [{ type: 'point' }] } });
     model.trigger('change:config');
+    const fresh = { id: 4, method: 'addFilter', kwargs: { filter: { name: ['score'] } } };
+    model.trigger('msg:custom', { type: 'js_call', call: fresh });
     model.trigger('msg:custom', {
       type: 'js_calls_replay',
-      calls: [call, { id: 2, method: 'addFilter', kwargs: { filter: { name: ['score'] } } }],
+      calls: [call, old, layer, fresh],
     });
     expect(el.textContent).toContain('Layers: point.');
     expect(el.textContent).toContain('Filters: score.');
