@@ -17,6 +17,7 @@
 | `RustGISMap` | RustGIS WebAssembly | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles, `.rgis` project sync |
 | `ArcGISMap` | ArcGIS Maps SDK 4.x | 2D MapView & 3D SceneView, FeatureLayer, MapImageLayer, WebMap/WebScene, Legend, LayerList |
 | `D3GeoMap` | D3-Geo (`d3-geo`) | Offline pure-SVG cartography, 20+ projections, TopoJSON, choropleths, bubbles, native SVG export |
+| `EChartsMap` | Apache ECharts | Offline thematic choropleths with `visualMap`, animated flow lines, `effectScatter` hubs, custom SVG floorplans |
 
 ## MapLibre GL JS (Default)
 
@@ -178,6 +179,18 @@ from anymap_ts import D3GeoMap
 m = D3GeoMap(projection="equalEarth", graticule=True)
 m.add_choropleth(regions_geojson, column="value", cmap="viridis")
 m.add_layer_control()
+m
+```
+
+## Apache ECharts
+
+```python
+from anymap_ts import EChartsMap
+
+m = EChartsMap(theme="dark", title="Global Network Flows")
+m.add_choropleth(world_geojson, value_column="gdp", cmap="teal")
+m.add_flow_lines(routes, color="#38bdf8", effect=True)
+m.add_effect_scatter(hubs, color="#f472b6")
 m
 ```
 

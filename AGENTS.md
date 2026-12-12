@@ -23,6 +23,7 @@ This document provides essential information for AI coding agents working on the
 | RustGIS | `RustGISMap` | Embedded RustGIS WebAssembly GIS workbench via iframe postMessage bridge |
 | ArcGIS Maps SDK | `ArcGISMap` | Esri 2D MapView & 3D SceneView (CDN), FeatureLayer/MapServer/WebMap |
 | D3-Geo | `D3GeoMap` | Offline pure-SVG multi-projection thematic cartography (`d3-geo`) |
+| Apache ECharts | `EChartsMap` | Offline thematic choropleths, animated flow lines, pulsing hubs, and custom SVG maps (`echarts/core`) |
 
 ### Architecture
 
@@ -150,6 +151,7 @@ npm run build:googlemaps
 npm run build:rustgis
 npm run build:arcgis
 npm run build:d3geo
+npm run build:echarts
 
 # Build all including examples
 npm run build:all

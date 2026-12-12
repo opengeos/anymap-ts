@@ -1386,6 +1386,7 @@ class MapWidget(anywidget.AnyWidget):
                 ArcGISMap,
                 CesiumMap,
                 D3GeoMap,
+                EChartsMap,
                 DeckGLMap,
                 GeoLibreMap,
                 GoogleMapsMap,
@@ -1412,6 +1413,7 @@ class MapWidget(anywidget.AnyWidget):
                 "rustgis": RustGISMap,
                 "arcgis": ArcGISMap,
                 "d3geo": D3GeoMap,
+                "echarts": EChartsMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")

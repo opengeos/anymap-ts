@@ -49,6 +49,7 @@ nav = [
   ] },
   { "D3Geo" = [
     { "d3geo" = "d3geo/d3geo.md" },
+    { "echarts" = "echarts/echarts.md" },
   ] },
   { "DeckGL" = [
     { "deckgl" = "deckgl/deckgl.md" },
@@ -199,6 +200,7 @@ nav = [
     { "rustgis module" = "rustgis.md" },
     { "arcgis module" = "arcgis.md" },
     { "d3geo module" = "d3geo.md" },
+    { "echarts module" = "echarts.md" },
     { "adapters module" = "adapters.md" },
     { "ai_control module" = "ai_control.md" },
     { "analysis module" = "analysis.md" },

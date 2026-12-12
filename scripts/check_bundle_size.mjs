@@ -24,6 +24,7 @@ const BUDGETS_MB = {
   'openlayers.js': 1.0,
   'leaflet.js': 0.35,
   'd3geo.js': 0.25,
+  'echarts.js': 1.0,
   'geolibre.js': 0.1,
   'googlemaps.js': 0.1,
   'rustgis.js': 0.1,

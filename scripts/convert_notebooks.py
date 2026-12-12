@@ -28,6 +28,7 @@ NOTEBOOK_DIRS = [
     "arcgis",
     "cesium",
     "d3geo",
+    "echarts",
     "deckgl",
     "googlemaps",
     "keplergl",

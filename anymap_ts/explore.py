@@ -156,6 +156,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         ArcGISMap,
         CesiumMap,
         D3GeoMap,
+        EChartsMap,
         DeckGLMap,
         GoogleMapsMap,
         LeafletMap,
@@ -179,6 +180,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "rustgis": RustGISMap,
         "arcgis": ArcGISMap,
         "d3geo": D3GeoMap,
+        "echarts": EChartsMap,
     }
     if name not in mapping:
         raise ValueError(
