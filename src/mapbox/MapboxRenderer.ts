@@ -15,7 +15,7 @@ import type { COGSource } from '../core/cogLayer';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { unpackGeoArrow, binaryToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -4334,22 +4334,52 @@ export class MapboxRenderer extends BaseMapRenderer<MapboxMap> {
   ): void {
     if (!this.map) return;
     const id = (kwargs.id as string) || `geoarrow-${Date.now()}`;
-    const payload = unpackGeoArrowPoints(kwargs, buffers);
-    const geojson = binaryPointsToGeoJSON(payload);
+    const payload = unpackGeoArrow(kwargs, buffers);
+    const geojson = binaryToGeoJSON(payload);
     const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
     const hexColor =
       `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
-    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
-      'circle-color': hexColor,
-      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
-      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
-      'circle-stroke-width': 1,
-      'circle-stroke-color': '#ffffff',
-    };
+    const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85;
+
+    let layerType: string = 'circle';
+    let defaultPaint: Record<string, unknown>;
+    if (payload.geometryType === 'LineString') {
+      layerType = 'line';
+      defaultPaint = {
+        'line-color': ['coalesce', ['get', '_color'], hexColor],
+        'line-width': ['coalesce', ['get', '_width'], Number(kwargs.defaultWidth || 2)],
+        'line-opacity': opacity,
+      };
+    } else if (payload.geometryType === 'Polygon') {
+      if (payload.extruded) {
+        layerType = 'fill-extrusion';
+        defaultPaint = {
+          'fill-extrusion-color': ['coalesce', ['get', '_color'], hexColor],
+          'fill-extrusion-height': ['coalesce', ['get', '_elevation'], 0],
+          'fill-extrusion-opacity': opacity,
+        };
+      } else {
+        layerType = 'fill';
+        defaultPaint = {
+          'fill-color': ['coalesce', ['get', '_color'], hexColor],
+          'fill-opacity': opacity,
+        };
+      }
+    } else {
+      defaultPaint = {
+        'circle-color': ['coalesce', ['get', '_color'], hexColor],
+        'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
+        'circle-opacity': opacity,
+        'circle-stroke-width': 1,
+        'circle-stroke-color': '#ffffff',
+      };
+    }
+
+    const paint = (kwargs.paint as Record<string, unknown> | undefined) || defaultPaint;
     this.handleAddGeoJSON([], {
       name: id,
       data: geojson,
-      layerType: 'circle',
+      layerType,
       paint,
       fitBounds: Boolean(kwargs.fitBounds),
       bounds: payload.bounds || undefined,

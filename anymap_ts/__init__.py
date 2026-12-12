@@ -11,6 +11,12 @@ from anymap_ts.cdn import (
 )
 from anymap_ts.cesium import CesiumMap
 from anymap_ts.deckgl import DeckGLMap
+from anymap_ts.geoarrow import (
+    pack_geoarrow,
+    pack_geoarrow_lines,
+    pack_geoarrow_points,
+    pack_geoarrow_polygons,
+)
 from anymap_ts.geolibre import GeoLibreMap
 from anymap_ts.handles import LayerHandle
 from anymap_ts.keplergl import KeplerGLMap
@@ -25,6 +31,11 @@ from anymap_ts.protocols import (
     MapProtocol,
     get_backend_capabilities,
     recommend_backend,
+)
+from anymap_ts.vector_tiles import (
+    register_local_vector_layer,
+    start_vector_tile_server,
+    stop_vector_tile_server,
 )
 
 # Default Map class is MapLibreMap
@@ -46,6 +57,13 @@ __all__ = [
     "get_cdn_config",
     "get_backend_capabilities",
     "recommend_backend",
+    "pack_geoarrow",
+    "pack_geoarrow_points",
+    "pack_geoarrow_lines",
+    "pack_geoarrow_polygons",
+    "register_local_vector_layer",
+    "start_vector_tile_server",
+    "stop_vector_tile_server",
     "Map",
     "MapLibreMap",
     "MapboxMap",

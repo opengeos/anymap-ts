@@ -23,7 +23,8 @@ import { installLegacyTransformShim } from './legacyTransformShim';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { unpackGeoArrowPoints, binaryPointsToGeoJSON } from '../core/geoarrow';
+import { binaryToGeoJSON, unpackGeoArrow } from '../core/geoarrow';
+import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { createGaussianSplatLayer } from './gaussianSplatLayer';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
@@ -7118,33 +7119,80 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     return typeof obj === 'function' ? obj as (...a: unknown[]) => unknown : null;
   }
 
+  /**
+   * Render zero-copy binary GeoArrow buffers (Points, LineStrings, or Polygons)
+   * directly on the GPU via MapLibre's Deck.gl overlay without GeoJSON conversion.
+   */
   private handleAddGeoArrowLayer(
     _args: unknown[],
     kwargs: Record<string, unknown>,
     buffers?: DataView[],
-  ): void {
+  ): void | Promise<void> {
     if (!this.map) return;
     const id = (kwargs.id as string) || `geoarrow-${++this.fallbackIdCounter}`;
-    const payload = unpackGeoArrowPoints(kwargs, buffers);
-    const geojson = binaryPointsToGeoJSON(payload);
-    const defaultColor = (kwargs.defaultColor as number[] | undefined) || [51, 136, 255, 220];
-    const hexColor =
-      `#${defaultColor.slice(0, 3).map((c) => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`;
-    const paint = (kwargs.paint as Record<string, unknown> | undefined) || {
-      'circle-color': hexColor,
-      'circle-radius': ['coalesce', ['get', '_radius'], Number(kwargs.defaultRadius || 5)],
-      'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.85,
-      'circle-stroke-width': 1,
-      'circle-stroke-color': '#ffffff',
-    };
-    this.handleAddGeoJSON([], {
-      name: id,
-      data: geojson,
-      layerType: 'circle',
-      paint,
-      fitBounds: Boolean(kwargs.fitBounds),
-      bounds: payload.bounds || undefined,
-    });
+    const payload = unpackGeoArrow(kwargs, buffers);
+
+    // Preserve backward compatibility when callers pass native MapLibre circle paint
+    // on Point GeoArrow layers.
+    if (
+      payload.geometryType === 'Point' &&
+      kwargs.paint &&
+      typeof kwargs.paint === 'object' &&
+      !Array.isArray(kwargs.paint)
+    ) {
+      this.handleAddGeoJSON([], {
+        name: id,
+        data: binaryToGeoJSON(payload),
+        layerType: 'circle',
+        paint: kwargs.paint,
+        fitBounds: Boolean(kwargs.fitBounds),
+      });
+      return;
+    }
+
+    const token = this.beginAsyncLayerOp(id);
+
+    return (async () => {
+      await this.initializeDeckOverlay();
+      if (this.isDestroyed || !this.map || !this.isAsyncLayerOpActive(id, token)) {
+        return;
+      }
+
+      const layer = createGeoArrowDeckLayer(id, payload, kwargs, {
+        onHover: (feature) => {
+          if (typeof this.setHoveredFeature === 'function' && this.model) {
+            this.setHoveredFeature(feature);
+          }
+        },
+        onClick: (feature) => {
+          if (typeof this.setSelectedFeatures === 'function' && this.model) {
+            this.setSelectedFeatures([feature]);
+          }
+          this.sendEvent('click', feature);
+        },
+      });
+
+      if (this.map.getLayer(id)) {
+        this.map.removeLayer(id);
+      }
+      if (this.map.getSource(id)) {
+        this.map.removeSource(id);
+      }
+
+      this.deckLayers.set(id, layer);
+      if (!this.userOverlayLayerIds.includes(id)) {
+        this.userOverlayLayerIds.push(id);
+      }
+      this.updateDeckOverlay();
+
+      if (this.deckLayerAdapter) {
+        this.deckLayerAdapter.notifyLayerAdded(id);
+      }
+
+      if (kwargs.fitBounds && payload.bounds) {
+        this.handleFitBounds([payload.bounds], { padding: 50 });
+      }
+    })();
   }
 
   private handleAddGeoParquetLayer(

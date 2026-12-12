@@ -51,16 +51,98 @@ cities_fc = {
     ],
 }
 
-# MapLibre: GeoArrow binary points + unified timeline + project spec round-trip
+# MapLibre: GeoArrow binary points + lines + extruded polygons + unified timeline
 ml = MapLibreMap(center=[-98.5, 39.8], zoom=3.5, controls={})
-ml.add_geoarrow(cities_list, name="us-cities-arrow", color="#ef4444", radius=8.0, fit_bounds=False)
+ml.add_geoarrow(
+    cities_list,
+    name="us-cities-arrow",
+    color_column="pop",
+    colormap="viridis",
+    radius=8.0,
+    tooltip_properties=["name", "pop"],
+    fit_bounds=False,
+)
+ml.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": [[-122.4, 37.8], [-87.6, 41.9], [-74.0, 40.7]]},
+                "properties": {"route": "Transcontinental", "lanes": 4},
+            }
+        ],
+    },
+    name="us-corridor-arrow",
+    color="#38bdf8",
+    width_column="lanes",
+    tooltip_properties=["route"],
+    fit_bounds=False,
+)
+ml.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[-105.5, 39.2], [-104.5, 39.2], [-104.5, 40.2], [-105.5, 40.2], [-105.5, 39.2]]],
+                },
+                "properties": {"region": "Front Range", "elevation": 1600},
+            }
+        ],
+    },
+    name="us-region-arrow",
+    color_column="elevation",
+    colormap="plasma",
+    elevation_column="elevation",
+    extruded=True,
+    tooltip_properties=["region"],
+    fit_bounds=False,
+)
 ml.add_time_control(steps=[2020, 2022, 2024, 2026], target_layer="us-cities-arrow", time_property="year")
 ml.to_html(out / "maplibre.html", title="MapLibre E2E")
 ml.save(out / "maplibre_project.json")
 
-# DeckGL: binary GeoArrow ScatterplotLayer + legend + unified timeline
+# DeckGL: binary GeoArrow points + lines + extruded polygons + legend + unified timeline
 dg = DeckGLMap(center=[-98.5, 39.8], zoom=3.5, controls={})
-dg.add_geoarrow(cities_list, name="deck-arrow", color=[255, 100, 30, 230], radius=10.0, fit_bounds=False)
+dg.add_geoarrow(cities_list, name="deck-arrow", color=[255, 100, 30, 230], radius=10.0, tooltip_properties=["name"], fit_bounds=False)
+dg.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": [[-122.4, 37.8], [-74.0, 40.7]]},
+                "properties": {"corridor": "Coast-to-Coast"},
+            }
+        ],
+    },
+    name="deck-lines-arrow",
+    color="#22d3ee",
+    width=4.0,
+    fit_bounds=False,
+)
+dg.add_geoarrow(
+    {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[-98.2, 30.0], [-97.2, 30.0], [-97.2, 30.8], [-98.2, 30.8], [-98.2, 30.0]]],
+                },
+                "properties": {"zone": "Austin Metro", "height": 500},
+            }
+        ],
+    },
+    name="deck-polys-arrow",
+    elevation_column="height",
+    extruded=True,
+    fit_bounds=False,
+)
 dg.add_legend(title="Cities", labels=["Major City"], colors=["#ff641e"])
 dg.add_time_control(steps=[0, 100, 200], target_layer="trips-1", mode="trips")
 dg.to_html(out / "deckgl.html", title="DeckGL E2E")
