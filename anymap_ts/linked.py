@@ -261,9 +261,14 @@ class GridMap:
                 header = (
                     f'<div class="grid-title">{html_lib.escape(self.titles[idx])}</div>'
                 )
+            sandbox_tokens = (
+                "allow-scripts allow-same-origin"
+                if m._backend_name() == "keplergl"
+                else "allow-scripts"
+            )
             cells.append(
                 f'<div class="grid-cell">{header}'
-                f'<iframe srcdoc="{srcdoc}" sandbox="allow-scripts" title="Map {idx + 1}"></iframe></div>'
+                f'<iframe srcdoc="{srcdoc}" sandbox="{sandbox_tokens}" title="Map {idx + 1}"></iframe></div>'
             )
 
         doc = f"""<!DOCTYPE html>

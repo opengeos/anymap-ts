@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import http.server
+import socket
 import socketserver
 import threading
 from pathlib import Path
@@ -92,6 +93,10 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+class _ThreadingTCPServerV6(_ThreadingTCPServer):
+    address_family = socket.AF_INET6
+
+
 _server_lock = threading.Lock()
 _server_instance: _ThreadingTCPServer | None = None
 _server_url: str | None = None
@@ -164,7 +169,8 @@ def start_static_server(
             _server_config = None
 
         handler = functools.partial(_CORSStaticHandler, directory=directory)
-        server = _ThreadingTCPServer((host, port), handler)
+        server_cls = _ThreadingTCPServerV6 if ":" in host else _ThreadingTCPServer
+        server = server_cls((host, port), handler)
         bound_port = server.server_address[1]
         thread = threading.Thread(
             target=server.serve_forever,
@@ -173,7 +179,8 @@ def start_static_server(
         )
         thread.start()
         _server_instance = server
-        _server_url = f"http://{host}:{bound_port}"
+        host_url = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        _server_url = f"http://{host_url}:{bound_port}"
         _server_config = (directory, host, bound_port)
         return _server_url
 

@@ -1059,6 +1059,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const sourceId = `${name}-source`;
     const layerId = name;
+    if (name) {
+      this.cancelAsyncLayerOp(name);
+    }
 
     // Determine layer type from geometry if not specified
     let type = layerType;
@@ -1173,6 +1176,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const sourceId = `${name}-source`;
     const layerId = name;
+    if (name) {
+      this.cancelAsyncLayerOp(name);
+    }
 
     // Add source
     if (!this.map.getSource(sourceId)) {
@@ -6835,6 +6841,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
 
     const sourceId = `${name}-source`;
     const layerId = name;
+    if (name) {
+      this.cancelAsyncLayerOp(name);
+    }
     const opToken = this.beginAsyncLayerOp(layerId);
 
     try {

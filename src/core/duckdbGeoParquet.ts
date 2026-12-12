@@ -200,7 +200,8 @@ export async function queryRemoteGeoParquet(
     }
   }
 
-  let query = `SELECT ${selectCols.join(', ')} FROM read_parquet('${safeUrl}')`;
+  const projection = selectCols.length > 0 ? selectCols.join(', ') : '*';
+  let query = `SELECT ${projection} FROM read_parquet('${safeUrl}')`;
   if (options.where) {
     query += ` WHERE ${options.where}`;
   }

@@ -564,6 +564,7 @@ class KeplerGLMap(MapWidget):
                 "read_only": self.read_only,
                 "show_data_table": self.show_data_table,
                 "asset_base_url": self.asset_base_url,
+                "allow_custom_assets": self.allow_custom_assets,
                 # The dataset snapshot already contains all current rows.
                 # Never export old copies or data the user removed.
                 "js_calls": [

@@ -44,7 +44,7 @@ export abstract class BaseMapRenderer<TMap> {
   protected modelListeners: Array<() => void> = [];
   private timelineEl: HTMLDivElement | null = null;
   private timelineTimer: ReturnType<typeof setInterval> | null = null;
-  protected pendingRpcQueue: Array<() => void> = [];
+  protected pendingRpcsByPosition: Map<number, Array<() => void>> = new Map();
   protected replayRequested: boolean = false;
   /** Tail of the serialized async handler chain, or null when idle. */
   private callChain: Promise<void> | null = null;
@@ -72,10 +72,12 @@ export abstract class BaseMapRenderer<TMap> {
     this.registerMethod('removeUnifiedTimeControl', this.handleRemoveUnifiedTimeControl.bind(this));
     this.registerMethod('setTimeControlStep', this.handleSetTimeControlStep.bind(this));
     this.registerMethod('setSelectedFeatures', (_args, kwargs) => {
+      // Selection state is synchronized via the selected_features trait;
+      // emit a local event without writing back into the model on replay.
       const features = Array.isArray(kwargs.features)
         ? (kwargs.features as Array<Record<string, unknown>>)
         : [];
-      this.setSelectedFeatures(features);
+      this.onSelectedFeaturesChanged(features);
     });
   }
 
@@ -251,18 +253,35 @@ export abstract class BaseMapRenderer<TMap> {
     }
 
     const runHandler = () => {
-      Promise.resolve(this.callChain)
+      const prev = this.callChain;
+      const rpcPromise: Promise<void> = Promise.resolve(prev)
         .catch(() => undefined)
         .then(() => handler(args, kwargs))
         .then((res) => respond(res))
-        .catch((err) => respond(null, err instanceof Error ? err.message : String(err)));
+        .catch((err) => respond(null, err instanceof Error ? err.message : String(err)))
+        .finally(() => {
+          if (this.callChain === rpcPromise) {
+            this.callChain = null;
+          }
+        });
+      this.callChain = rpcPromise;
     };
 
     if (!this.isMapReady) {
-      this.pendingRpcQueue.push(runHandler);
+      const pos = this.pendingCalls.length;
+      const bucket = this.pendingRpcsByPosition.get(pos) || [];
+      bucket.push(runHandler);
+      this.pendingRpcsByPosition.set(pos, bucket);
     } else {
       runHandler();
     }
+  }
+
+  /**
+   * Optional hook for subclasses to react when Python updates selected features.
+   */
+  protected onSelectedFeaturesChanged(_features: Array<Record<string, unknown>>): void {
+    // Subclasses may highlight selected features on the map.
   }
 
   /**
@@ -574,21 +593,32 @@ export abstract class BaseMapRenderer<TMap> {
    * Process pending calls after map is ready.
    */
   protected processPendingCalls(): void {
-    for (const call of this.pendingCalls) {
+    const calls = this.pendingCalls;
+    const rpcMap = this.pendingRpcsByPosition;
+    this.pendingCalls = [];
+    this.pendingRpcsByPosition = new Map();
+
+    for (let i = 0; i < calls.length; i++) {
+      const rpcsBefore = rpcMap.get(i);
+      if (rpcsBefore) {
+        for (const run of rpcsBefore) {
+          run();
+        }
+      }
+      const call = calls[i];
       const buffers = this.pendingCallBuffers.get(call.id);
       if (buffers) {
         this.pendingCallBuffers.delete(call.id);
       }
       this.executeMethod(call.method, call.args, call.kwargs, buffers);
     }
-    this.pendingCalls = [];
-    this.pendingCallBuffers.clear();
-    if (this.pendingRpcQueue.length > 0) {
-      const rpcs = this.pendingRpcQueue.splice(0, this.pendingRpcQueue.length);
-      for (const run of rpcs) {
+    const trailingRpcs = rpcMap.get(calls.length);
+    if (trailingRpcs) {
+      for (const run of trailingRpcs) {
         run();
       }
     }
+    this.pendingCallBuffers.clear();
   }
 
   /**

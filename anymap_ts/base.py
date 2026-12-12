@@ -498,6 +498,7 @@ class MapWidget(anywidget.AnyWidget):
     def _get_compacted_js_calls(self) -> list[dict[str, Any]]:
         """Return a compacted copy of ``_js_calls`` in O(n) without mutating it."""
         removed_targets: set[tuple[str, str]] = set()
+        referenced_sources: set[str] = set()
         seen_single: set[tuple[str, str]] = set()
         seen_prop: set[tuple[str, str, str]] = set()
         kept_rev: list[dict[str, Any]] = []
@@ -512,7 +513,16 @@ class MapWidget(anywidget.AnyWidget):
                     kept_rev.append(call)
                     continue
                 if (ns, target) in removed_targets:
-                    continue
+                    # Keep source-producing calls (addGeoJSON/addVector) when a
+                    # surviving layer still references their generated source.
+                    if not (
+                        method in ("addGeoJSON", "addVector")
+                        and (
+                            target in referenced_sources
+                            or f"{target}-source" in referenced_sources
+                        )
+                    ):
+                        continue
                 if method in self._COALESCE_SINGLE_KEY_METHODS:
                     key = (method, target)
                     if key in seen_single:
@@ -528,6 +538,11 @@ class MapWidget(anywidget.AnyWidget):
                         if pkey in seen_prop:
                             continue
                         seen_prop.add(pkey)
+            # Record any source referenced by a surviving call
+            kw = call.get("kwargs") or {}
+            src_ref = kw.get("source") or kw.get("sourceId")
+            if isinstance(src_ref, str) and src_ref:
+                referenced_sources.add(src_ref)
             kept_rev.append(call)
 
         kept_rev.reverse()
@@ -763,9 +778,14 @@ class MapWidget(anywidget.AnyWidget):
         self.observe(lambda change: handler(change["new"]), names=["selected_features"])
 
     def set_selected_features(self, features: list[dict[str, Any]]) -> None:
-        """Programmatically set selected features for cross-filtering."""
+        """Programmatically set selected features for cross-filtering.
+
+        Uses the synchronized ``selected_features`` trait as the source of truth
+        and notifies mounted views ephemerally without recording a stale replay
+        command in ``_js_calls``.
+        """
         self.selected_features = list(features)
-        self.call_js_method("setSelectedFeatures", features=list(features))
+        self._call_js_method_ephemeral("setSelectedFeatures", features=list(features))
 
     def add_time_control(
         self,
