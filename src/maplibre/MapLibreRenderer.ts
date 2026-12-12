@@ -23,7 +23,7 @@ import { installLegacyTransformShim } from './legacyTransformShim';
 import type { ZarrLayer } from '@carbonplan/zarr-layer';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { StateManager } from '../core/StateManager';
-import { unpackGeoArrow } from '../core/geoarrow';
+import { binaryToGeoJSON, unpackGeoArrow } from '../core/geoarrow';
 import { createGeoArrowDeckLayer } from '../core/geoarrowDeck';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { createGaussianSplatLayer } from './gaussianSplatLayer';
@@ -7131,6 +7131,25 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
     if (!this.map) return;
     const id = (kwargs.id as string) || `geoarrow-${++this.fallbackIdCounter}`;
     const payload = unpackGeoArrow(kwargs, buffers);
+
+    // Preserve backward compatibility when callers pass native MapLibre circle paint
+    // on Point GeoArrow layers.
+    if (
+      payload.geometryType === 'Point' &&
+      kwargs.paint &&
+      typeof kwargs.paint === 'object' &&
+      !Array.isArray(kwargs.paint)
+    ) {
+      this.handleAddGeoJSON([], {
+        name: id,
+        data: binaryToGeoJSON(payload),
+        layerType: 'circle',
+        paint: kwargs.paint,
+        fitBounds: Boolean(kwargs.fitBounds),
+      });
+      return;
+    }
+
     const token = this.beginAsyncLayerOp(id);
 
     return (async () => {
@@ -7161,6 +7180,9 @@ export class MapLibreRenderer extends BaseMapRenderer<MapLibreMap> {
       }
 
       this.deckLayers.set(id, layer);
+      if (!this.userOverlayLayerIds.includes(id)) {
+        this.userOverlayLayerIds.push(id);
+      }
       this.updateDeckOverlay();
 
       if (this.deckLayerAdapter) {

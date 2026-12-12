@@ -36,15 +36,23 @@ export function createGeoArrowDeckLayer(
 
   const pickProps: Record<string, unknown> = {};
   if (callbacks?.onHover) {
+    let lastHoveredIndex = -1;
     pickProps.onHover = (info: { index?: number; object?: unknown }) => {
-      if (typeof info.index === 'number' && info.index >= 0) {
-        const props = getPickedBinaryProperties(payload.properties, info.index);
-        if (info.object === undefined) {
-          info.object = props;
-        }
+      const nextIndex = typeof info.index === 'number' && info.index >= 0 ? info.index : -1;
+      if (nextIndex >= 0 && info.object === undefined) {
+        info.object = getPickedBinaryProperties(payload.properties, nextIndex);
+      }
+      if (nextIndex === lastHoveredIndex) {
+        return;
+      }
+      lastHoveredIndex = nextIndex;
+      if (nextIndex >= 0) {
+        const props =
+          (info.object as Record<string, unknown> | undefined) ??
+          getPickedBinaryProperties(payload.properties, nextIndex);
         callbacks.onHover!({
           layerId: id,
-          id: info.index,
+          id: nextIndex,
           properties: props,
         });
       } else {

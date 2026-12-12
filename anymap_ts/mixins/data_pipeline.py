@@ -147,9 +147,17 @@ class DataPipelineMixin:
     ) -> str:
         """Index a large local vector dataset behind the loopback spatial tile server.
 
-        Registers ``data`` with an in-memory bounding-box index served on localhost
-        (``/tiles/{id}/{z}/{x}/{y}.geojson`` and ``/bbox/{id}``) so oversized local
-        datasets avoid serializing giant GeoJSON payloads into notebook state.
+        Registers ``data`` with an in-memory spatial grid index served on localhost
+        (``/{token}/tiles/{id}/{z}/{x}/{y}.geojson`` and ``/{token}/bbox/{id}``) so
+        oversized local datasets avoid serializing giant GeoJSON payloads into
+        notebook state.
+
+        Note:
+            The initial map layer loads a capped preview from ``bbox_url`` (up to
+            ``max_features_per_tile`` features, emitting a ``UserWarning`` when
+            truncated) rather than streaming live per-tile requests on pan/zoom.
+            The indexed ``tile_url`` template and ``bbox_url`` endpoint are stored on
+            ``self._layers[layer_id]`` for viewport-driven bbox or tile queries.
 
         Args:
             data: GeoDataFrame, GeoJSON FeatureCollection, or feature list.

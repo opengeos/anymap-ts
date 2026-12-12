@@ -1,16 +1,19 @@
 """Lightweight localhost spatial vector tile / bbox server for oversized local datasets.
 
 Indexes local GeoJSON / GeoDataFrame layers by bounding box and serves
-per-tile GeoJSON slices at ``/tiles/{layer_id}/{z}/{x}/{y}.geojson`` and
-viewport bbox slices at ``/bbox/{layer_id}?bbox=west,south,east,north`` over
-loopback-only HTTP (``127.0.0.1`` / ``::1``) with strict Host and Origin validation.
+per-tile GeoJSON slices at ``/{token}/tiles/{layer_id}/{z}/{x}/{y}.geojson`` and
+viewport bbox slices at ``/{token}/bbox/{layer_id}?bbox=west,south,east,north`` over
+loopback-only HTTP (``127.0.0.1`` / ``::1``) with per-session random URL token,
+strict Host validation, and loopback-only Origin checks.
 """
 
 from __future__ import annotations
 
+import hmac
 import http.server
 import json
 import math
+import secrets
 import socket
 import socketserver
 import threading
@@ -180,6 +183,7 @@ _registry_lock = threading.Lock()
 _layers_registry: dict[str, _SpatialLayerIndex] = {}
 _tile_server: socketserver.TCPServer | None = None
 _tile_server_url: str | None = None
+_tile_server_token: str | None = None
 
 
 class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
@@ -243,7 +247,18 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         parts = [p for p in parsed.path.split("/") if p]
 
-        # /tiles/{layer_id}/{z}/{x}/{y}.geojson
+        with _registry_lock:
+            expected_token = _tile_server_token
+        if (
+            not expected_token
+            or not parts
+            or not hmac.compare_digest(parts[0], expected_token)
+        ):
+            self.send_error(403, "Invalid or missing session token")
+            return
+        parts = parts[1:]
+
+        # /{token}/tiles/{layer_id}/{z}/{x}/{y}.geojson
         if len(parts) == 5 and parts[0] == "tiles":
             layer_id = unquote(parts[1])
             try:
@@ -315,21 +330,26 @@ class _ThreadingVectorTileServerV6(_ThreadingVectorTileServer):
     address_family = socket.AF_INET6
 
 
-def _ensure_server_locked(host: str = "127.0.0.1", port: int = 0) -> str:
+def _ensure_server_locked(host: str = "127.0.0.1", port: int = 0) -> tuple[str, str]:
     """Start the loopback server if not running (caller MUST hold ``_registry_lock``)."""
-    global _tile_server, _tile_server_url
+    global _tile_server, _tile_server_url, _tile_server_token
     if not _is_loopback_host(host):
         raise ValueError(
             f"Vector tile server only binds to loopback hosts ({sorted(_ALLOWED_HOSTS)}), got {host!r}"
         )
-    if _tile_server is not None and _tile_server_url is not None:
-        return _tile_server_url
+    if (
+        _tile_server is not None
+        and _tile_server_url is not None
+        and _tile_server_token is not None
+    ):
+        return _tile_server_url, _tile_server_token
     bind_host = host.strip("[]")
     srv_cls = (
         _ThreadingVectorTileServerV6 if ":" in bind_host else _ThreadingVectorTileServer
     )
     server = srv_cls((bind_host, port), _VectorTileHandler)
     bound_port = server.server_address[1]
+    token = secrets.token_urlsafe(16)
     thread = threading.Thread(
         target=server.serve_forever,
         name="anymap-ts-vector-tile-server",
@@ -339,24 +359,27 @@ def _ensure_server_locked(host: str = "127.0.0.1", port: int = 0) -> str:
     _tile_server = server
     host_url = f"[{bind_host}]" if ":" in bind_host else bind_host
     _tile_server_url = f"http://{host_url}:{bound_port}"
-    return _tile_server_url
+    _tile_server_token = token
+    return _tile_server_url, _tile_server_token
 
 
 def start_vector_tile_server(host: str = "127.0.0.1", port: int = 0) -> str:
     """Start (or return URL of) the loopback local vector tile server."""
     with _registry_lock:
-        return _ensure_server_locked(host=host, port=port)
+        base_url, _ = _ensure_server_locked(host=host, port=port)
+        return base_url
 
 
 def stop_vector_tile_server() -> None:
     """Stop the local vector tile server and clear registered layers."""
-    global _tile_server, _tile_server_url
+    global _tile_server, _tile_server_url, _tile_server_token
     with _registry_lock:
         if _tile_server is not None:
             _tile_server.shutdown()
             _tile_server.server_close()
             _tile_server = None
             _tile_server_url = None
+            _tile_server_token = None
         _layers_registry.clear()
 
 
@@ -367,21 +390,21 @@ def register_local_vector_layer(
     host: str = "127.0.0.1",
     port: int = 0,
 ) -> dict[str, Any]:
-    """Index a local dataset and return its tile URL template, bbox URL, and bounds."""
+    """Index a local dataset and return its tokenized tile URL template, bbox URL, and bounds."""
     from .geoarrow import _normalize_to_features
 
     features = _normalize_to_features(data)
     index = _SpatialLayerIndex(features, max_features_per_tile=max_features_per_tile)
     with _registry_lock:
-        base_url = _ensure_server_locked(host=host, port=port)
+        base_url, token = _ensure_server_locked(host=host, port=port)
         _layers_registry[layer_id] = index
     encoded_id = quote(layer_id, safe="")
     return {
         "layer_id": layer_id,
         "feature_count": len(index.items),
         "bounds": index.bounds,
-        "tile_url": f"{base_url}/tiles/{encoded_id}/{{z}}/{{x}}/{{y}}.geojson",
-        "bbox_url": f"{base_url}/bbox/{encoded_id}",
+        "tile_url": f"{base_url}/{token}/tiles/{encoded_id}/{{z}}/{{x}}/{{y}}.geojson",
+        "bbox_url": f"{base_url}/{token}/bbox/{encoded_id}",
     }
 
 

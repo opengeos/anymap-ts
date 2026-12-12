@@ -264,6 +264,13 @@ def test_local_vector_tile_server_bbox_tiles_and_host_validation():
             urllib.request.urlopen(req, timeout=5)
         assert exc_info.value.code == 403
 
+        # Missing or wrong session token is rejected with 403
+        base_host = info["bbox_url"].split("/", 3)[:3]
+        wrong_token_url = "/".join(base_host) + "/wrong-token/bbox/test-parcels"
+        with pytest.raises(urllib.error.HTTPError) as exc_tok:
+            urllib.request.urlopen(wrong_token_url, timeout=5)
+        assert exc_tok.value.code == 403
+
         # Cross-origin non-loopback Origin header is rejected with 403
         req_origin = urllib.request.Request(
             info["bbox_url"], headers={"Origin": "https://evil.example.com"}
