@@ -98,9 +98,22 @@ def _redact_sensitive_value(value: Any) -> Any:
 
 
 def _redact_sensitive_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of a kwargs/control dict without credentials or URL keys."""
+    """Return a copy of a kwargs/control dict without credentials or URL keys.
+
+    Preserves user data attributes inside GeoJSON Feature ``properties`` dicts
+    (scrubbing only URL query secrets from string values) while strictly
+    removing credential keys from config, control, and top-level mappings.
+    """
+    is_geojson_feature = (
+        mapping.get("type") == "Feature"
+        and "geometry" in mapping
+        and isinstance(mapping.get("properties"), dict)
+    )
     redacted: dict[str, Any] = {}
     for k, v in mapping.items():
+        if is_geojson_feature and k == "properties" and isinstance(v, dict):
+            redacted[k] = _redact_url_secrets(v)
+            continue
         if _is_sensitive_key(str(k)):
             continue
         if k == "earthEngine" and isinstance(v, dict):
@@ -1457,15 +1470,31 @@ class MapWidget(anywidget.AnyWidget):
                 and src_name in inline_geojson
             ):
                 entry["data"] = inline_geojson[src_name]
+            if isinstance(cfg.get("paint"), dict):
+                entry["style"] = dict(cfg["paint"])
+            elif isinstance(cfg.get("style"), dict):
+                entry["style"] = dict(cfg["style"])
             geolibre_layers.append(entry)
+
+        view_state = {
+            "center": center,
+            "zoom": zoom,
+            "bearing": float(getattr(self, "bearing", 0.0)),
+            "pitch": float(getattr(self, "pitch", 0.0)),
+        }
+        basemap_name = getattr(self, "style", None)
+        if not isinstance(basemap_name, str):
+            basemap_name = "CartoDB.Positron"
         return {
             "version": "1.0",
             "name": name,
-            "view": {
-                "center": center,
-                "zoom": zoom,
-                "bearing": float(getattr(self, "bearing", 0.0)),
-                "pitch": float(getattr(self, "pitch", 0.0)),
+            "metadata": {
+                "generator": "anymap-ts",
+                "backend": type(self).__name__,
             },
+            "renderer": "maplibre",
+            "basemap": basemap_name,
+            "view": view_state,
+            "camera": dict(view_state),
             "layers": geolibre_layers,
         }

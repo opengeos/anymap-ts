@@ -22,7 +22,7 @@ test.describe('anymap-ts End-to-End Real Browser Verification (#206)', () => {
     const pyScript = `
 import pathlib
 from anymap_ts import (
-    MapLibreMap, DeckGLMap, LeafletMap, OpenLayersMap, CesiumMap, GridMap
+    MapLibreMap, DeckGLMap, LeafletMap, OpenLayersMap, CesiumMap, GridMap, explore
 )
 from anymap_ts.export import build_cartographic_html
 
@@ -105,6 +105,10 @@ cs.to_html(out / "cesium.html", title="Cesium E2E")
 grid = GridMap([lf, ml], columns=2, titles=["Leaflet Clusters", "MapLibre GeoArrow"])
 grid.to_html(out / "grid.html", title="GridMap E2E")
 grid.unlink()
+
+# Pillar 6: One-line explore() map
+exp_map = explore(cities_fc, tooltip=["name", "pop"], basemap=None, center=[-98.5, 39.8], zoom=3.5)
+exp_map.to_html(out / "explore.html", title="Explore E2E")
 `;
     execFileSync(PYTHON_BIN, ['-c', pyScript], {
       cwd: REPO_ROOT,
@@ -198,5 +202,14 @@ grid.unlink()
     await expect(page.locator('.anymap-print-scale')).toBeVisible();
     const shot = await page.screenshot();
     expect(shot.byteLength).toBeGreaterThan(2000);
+  });
+
+  test('One-line explore() renders cleanly in real Chromium', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await page.goto(`file://${path.join(tmpDir, 'explore.html')}`, { waitUntil: 'load' });
+    await expect(page.locator('#map canvas').first()).toBeVisible({ timeout: 20000 });
+    expect(errors).toEqual([]);
   });
 });

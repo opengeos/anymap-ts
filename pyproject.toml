@@ -76,6 +76,9 @@ docs = [
     "nbformat",
 ]
 
+[project.scripts]
+anymap-ts = "anymap_ts.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/opengeos/anymap-ts"
 Documentation = "https://ts.anymap.dev"
