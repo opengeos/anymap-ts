@@ -78,6 +78,7 @@ docs = [
 
 [project.scripts]
 anymap-ts = "anymap_ts.cli:main"
+anymap-ts-mcp = "anymap_ts.mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/opengeos/anymap-ts"

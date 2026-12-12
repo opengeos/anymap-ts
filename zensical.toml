@@ -23,6 +23,7 @@ nav = [
     { "3D GIS & Reactive Brushing" = "three_d_and_brushing.md" },
     { "Export, Projects & Linked Maps" = "export_and_projects.md" },
     { "StoryMap, Print & AI Control" = "storymap_print_ai.md" },
+    { "MCP Server" = "mcp.md" },
     { "Modular Architecture" = "architecture.md" },
   ] },
   { "Backends" = [

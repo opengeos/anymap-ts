@@ -1,12 +1,161 @@
-"""Lightweight zero-dependency JSON-RPC 2.0 MCP server for anymap-ts."""
+"""Production Model Context Protocol (MCP) server for anymap-ts.
+
+Zero-dependency JSON-RPC 2.0 MCP server supporting stdio and loopback
+Streamable HTTP transports, all 16 anymap-ts mapping backends, typed tools,
+live map resources, cartographic workflow prompts, workspace-confined HTML /
+image / project exports, and an optional local HTTP preview server.
+
+Run directly via::
+
+    anymap-ts-mcp
+    anymap-ts mcp --transport stdio
+    anymap-ts mcp --transport http --port 8765
+    python -m anymap_ts.mcp_server
+"""
 
 from __future__ import annotations
 
+import argparse
+import base64
+import contextlib
+import html as html_lib
+import inspect
+import ipaddress
 import json
+import os
+import socket
 import sys
+import tempfile
+import threading
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
-from .ai_control import ACTION_SCHEMAS, apply_action, describe_state
+from ._version import __version__
+from .ai_control import (
+    ACTION_SCHEMAS,
+    apply_action,
+    describe_state,
+    dispatch_choropleth,
+)
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_sensitive_value,
+    _redact_url_secrets,
+)
+from .basemaps import BASEMAP_SHORTCUTS, MAPLIBRE_STYLES, get_basemap_names
+from .explore import explore
+from .protocols import BACKEND_CAPABILITIES, recommend_backend
+from .utils import _FETCH_URL_VALIDATOR
+
+SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
+LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB
+
+SERVER_INSTRUCTIONS = (
+    "anymap-ts MCP server manages interactive geospatial maps across 16 mapping "
+    "backends (maplibre, mapbox, leaflet, openlayers, deckgl, cesium, keplergl, "
+    "potree, geolibre, googlemaps, rustgis, arcgis, d3geo, globegl, echarts, "
+    "azuremaps). Use recommend_backend or list_backends to select an engine, "
+    "create_map or explore_data to start a map, add_layer or apply_map_action "
+    "to author layers and camera moves, export_map_html or export_map_image to "
+    "save outputs inside the workspace, and start_preview_server to inspect "
+    "maps live in a browser."
+)
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    """Return True if an HTTP Origin header refers strictly to a loopback host."""
+    try:
+        parsed = urllib.parse.urlparse(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in LOOPBACK_HOSTS
+
+
+def _is_loopback_host_header(host_header: str) -> bool:
+    """Return True if an HTTP Host header refers strictly to a loopback host."""
+    raw = host_header.strip()
+    if not raw:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(f"http://{raw}")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return host in LOOPBACK_HOSTS
+
+
+def _validate_remote_url(url: str) -> str:
+    """Reject loopback, private, link-local, or cloud-metadata HTTP(S) targets (SSRF guard)."""
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"URL {url!r} must include a valid host")
+    if (
+        host in LOOPBACK_HOSTS
+        or host == "metadata.google.internal"
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        raise ValueError(
+            f"Remote URL host {host!r} targets a loopback or internal address and is not allowed over MCP"
+        )
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError(
+                f"Remote URL IP {host!r} targets a private or non-public network and is not allowed over MCP"
+            )
+    else:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError:
+            infos = []
+        for info in infos:
+            addr = str(info[4][0]).split("%")[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if (
+                resolved_ip.is_loopback
+                or resolved_ip.is_private
+                or resolved_ip.is_link_local
+                or resolved_ip.is_multicast
+                or resolved_ip.is_reserved
+                or resolved_ip.is_unspecified
+            ):
+                raise ValueError(
+                    f"Remote URL host {host!r} resolves to non-public IP {addr!r} and is not allowed over MCP"
+                )
+    return url
+
+
+def _safe_map_id(map_id: str) -> str:
+    clean = str(map_id or "").strip()
+    if not clean:
+        raise ValueError("map_id must be a non-empty string")
+    if "/" in clean or "\\" in clean or ".." in clean:
+        raise ValueError("map_id must not contain path separators or '..'")
+    return clean
 
 
 class MapMcpServer:
@@ -14,29 +163,516 @@ class MapMcpServer:
 
     PROTOCOL_VERSION = "2024-11-05"
 
-    def __init__(self, initial_maps: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        initial_maps: dict[str, Any] | None = None,
+        *,
+        workspace_dir: str | Path | None = None,
+    ) -> None:
         self.maps: dict[str, Any] = dict(initial_maps or {})
+        raw_ws = workspace_dir or os.environ.get("ANYMAP_MCP_WORKSPACE") or os.getcwd()
+        self.workspace_dir: Path = Path(raw_ws).expanduser().resolve()
+        self._lock = threading.RLock()
+        self._preview_server: ThreadingHTTPServer | None = None
+        self._preview_thread: threading.Thread | None = None
+        self._preview_url: str | None = None
+
+    # -------------------------------------------------------------------------
+    # Path Confinement & Backend Registry
+    # -------------------------------------------------------------------------
+
+    def _resolve_workspace_path(self, raw_path: str | Path) -> Path:
+        """Resolve ``raw_path`` strictly inside ``self.workspace_dir``."""
+        if not raw_path or not str(raw_path).strip():
+            raise ValueError("Path must be a non-empty string")
+        candidate = Path(str(raw_path)).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.workspace_dir / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(self.workspace_dir):
+            raise ValueError(
+                f"Path {raw_path!r} escapes configured workspace {str(self.workspace_dir)!r}"
+            )
+        return resolved
+
+    def _sanitize_url_param(self, raw_url: Any) -> str:
+        """Validate a URL or confine a local path strictly inside ``self.workspace_dir``."""
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            raise ValueError("URL parameter must be a non-empty string")
+        cleaned = raw_url.strip()
+        lower = cleaned.lower()
+        if lower.startswith("file:"):
+            raise ValueError("file:// URLs are not allowed over MCP")
+        if lower.startswith(("javascript:", "vbscript:")):
+            raise ValueError("Script URLs are not allowed over MCP")
+        if lower.startswith(("http://", "https://")):
+            return _validate_remote_url(cleaned)
+        if lower.startswith(("data:", "blob:")):
+            raise ValueError("data: and blob: URLs are not allowed over MCP")
+        return str(self._resolve_workspace_path(cleaned))
+
+    _GEOJSON_TYPES: frozenset[str] = frozenset(
+        {
+            "FeatureCollection",
+            "Feature",
+            "Point",
+            "MultiPoint",
+            "LineString",
+            "MultiLineString",
+            "Polygon",
+            "MultiPolygon",
+            "GeometryCollection",
+        }
+    )
+
+    def _sanitize_data_param(self, raw_data: Any) -> Any:
+        """Confine local file paths and validate URLs inside ``data`` without mutating GeoJSON properties."""
+        if isinstance(raw_data, str):
+            cleaned = raw_data.strip()
+            lower = cleaned.lower()
+            if lower.startswith("file:"):
+                raise ValueError("file:// URLs are not allowed over MCP")
+            if lower.startswith(("javascript:", "vbscript:", "data:", "blob:")):
+                raise ValueError(
+                    "Script, data:, and blob: URLs are not allowed over MCP"
+                )
+            if lower.startswith(("http://", "https://")):
+                return _validate_remote_url(cleaned)
+            if lower.startswith(("{", "[")):
+                # Only treat as inline JSON if it parses strictly as valid JSON;
+                # otherwise confine it as a workspace file path (blocks `{x}/../etc`).
+                try:
+                    parsed = json.loads(cleaned)
+                except json.JSONDecodeError:
+                    return str(self._resolve_workspace_path(cleaned))
+                return self._sanitize_data_param(parsed)
+            return str(self._resolve_workspace_path(cleaned))
+        if isinstance(raw_data, list):
+            return [
+                (
+                    self._sanitize_data_param(item)
+                    if isinstance(item, (str, dict, list))
+                    else item
+                )
+                for item in raw_data
+            ]
+        if isinstance(raw_data, dict):
+            # Preserve GeoJSON Feature / FeatureCollection / Geometry objects intact
+            # (never rewrite user attributes inside feature properties).
+            if raw_data.get("type") in self._GEOJSON_TYPES:
+                return raw_data
+            url_keys = {"url", "tile_url", "project_url", "app_url", "pmtiles_url"}
+            path_keys = {"file", "filepath", "path", "project"}
+            out: dict[str, Any] = {}
+            for k, v in raw_data.items():
+                kl = str(k).lower()
+                if kl == "properties":
+                    out[k] = v
+                elif kl in url_keys and isinstance(v, str) and v.strip():
+                    out[k] = self._sanitize_url_param(v)
+                elif kl in path_keys and isinstance(v, str) and v.strip():
+                    out[k] = self._sanitize_data_param(v)
+                elif kl == "data" and isinstance(v, (str, dict, list)):
+                    out[k] = self._sanitize_data_param(v)
+                else:
+                    out[k] = v
+            return out
+        return raw_data
+
+    def _sanitize_project_spec(self, spec: Any) -> dict[str, Any]:
+        """Validate URL and path fields inside a loaded ``.anymap.json`` project spec."""
+        if not isinstance(spec, dict):
+            raise ValueError("Project spec must be a JSON object")
+
+        url_keys = {"url", "project_url", "app_url", "tile_url", "tiles", "pmtiles_url"}
+        path_keys = {"data", "project", "geojson", "file", "filepath", "path"}
+
+        def _walk(obj: Any) -> Any:
+            if isinstance(obj, list):
+                return [_walk(item) for item in obj]
+            if isinstance(obj, dict):
+                # Do not rewrite user feature attributes inside GeoJSON objects
+                if obj.get("type") in self._GEOJSON_TYPES:
+                    return obj
+                out: dict[str, Any] = {}
+                for k, v in obj.items():
+                    kl = str(k).lower()
+                    if kl == "properties":
+                        out[k] = v
+                    elif kl in url_keys and isinstance(v, str) and v.strip():
+                        out[k] = self._sanitize_url_param(v)
+                    elif kl == "tiles" and isinstance(v, list):
+                        out[k] = [
+                            self._sanitize_url_param(t) if isinstance(t, str) else t
+                            for t in v
+                        ]
+                    elif kl in path_keys and isinstance(v, (str, dict, list)):
+                        out[k] = self._sanitize_data_param(v)
+                    else:
+                        out[k] = _walk(v)
+                return out
+            if isinstance(obj, str):
+                cleaned = obj.strip()
+                low = cleaned.lower()
+                if low.startswith("file:"):
+                    raise ValueError(
+                        "file:// URLs are not allowed in MCP project specs"
+                    )
+                if low.startswith(("javascript:", "vbscript:", "data:", "blob:")):
+                    raise ValueError(
+                        "Script, data:, and blob: URLs are not allowed in MCP project specs"
+                    )
+                if low.startswith(("http://", "https://")):
+                    return _validate_remote_url(cleaned)
+            return obj
+
+        sanitized = _walk(spec)
+        if not isinstance(sanitized, dict):
+            raise ValueError("Project spec must be a JSON object")
+        return sanitized
+
+    @staticmethod
+    def _backend_registry() -> dict[str, type[Any]]:
+        from . import (
+            ArcGISMap,
+            AzureMapsMap,
+            CesiumMap,
+            D3GeoMap,
+            DeckGLMap,
+            EChartsMap,
+            GeoLibreMap,
+            GlobeGLMap,
+            GoogleMapsMap,
+            KeplerGLMap,
+            LeafletMap,
+            MapboxMap,
+            MapLibreMap,
+            OpenLayersMap,
+            PotreeViewer,
+            RustGISMap,
+        )
+
+        return {
+            "maplibre": MapLibreMap,
+            "mapbox": MapboxMap,
+            "leaflet": LeafletMap,
+            "openlayers": OpenLayersMap,
+            "deckgl": DeckGLMap,
+            "cesium": CesiumMap,
+            "keplergl": KeplerGLMap,
+            "potree": PotreeViewer,
+            "geolibre": GeoLibreMap,
+            "googlemaps": GoogleMapsMap,
+            "rustgis": RustGISMap,
+            "arcgis": ArcGISMap,
+            "d3geo": D3GeoMap,
+            "globegl": GlobeGLMap,
+            "echarts": EChartsMap,
+            "azuremaps": AzureMapsMap,
+        }
+
+    def _create_backend(
+        self,
+        backend: str,
+        center: list[float] | None = None,
+        zoom: float | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> Any:
+        registry = self._backend_registry()
+        key = backend.strip().lower()
+        cls = registry.get(key)
+        if cls is None:
+            raise ValueError(
+                f"Unknown backend {backend!r}. Choose from {sorted(registry)}"
+            )
+        sig = inspect.signature(cls.__init__)
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        allowed_params = {
+            pname
+            for pname, param in sig.parameters.items()
+            if pname != "self"
+            and not pname.startswith("_")
+            and param.kind
+            not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        }
+        if has_var_kw:
+            allowed_params |= {"width", "height", "style"}
+
+        kwargs: dict[str, Any] = {}
+        if center is not None:
+            if not isinstance(center, (list, tuple)) or len(center) < 2:
+                raise ValueError("center must be a [lng, lat] pair")
+            if "center" in allowed_params:
+                kwargs["center"] = [float(center[0]), float(center[1])]
+        if zoom is not None and "zoom" in allowed_params:
+            kwargs["zoom"] = float(zoom)
+
+        # Allow safe non-secret constructor options accepted by the target backend
+        blocked_keys = {
+            "api_key",
+            "access_token",
+            "subscription_key",
+            "token",
+            "google_api_key",
+            "ion_token",
+            "mapbox_token",
+            "cesium_token",
+            "azure_key",
+            "secret",
+            "password",
+        }
+        file_option_keys = {"project", "data", "geojson", "file", "filepath", "path"}
+        url_option_keys = {"url", "project_url", "app_url"}
+        for opt_key, opt_val in (options or {}).items():
+            if not isinstance(opt_key, str) or not opt_key.strip():
+                raise ValueError("Option keys must be non-empty strings")
+            if opt_key.startswith("_"):
+                raise ValueError(
+                    f"Private widget attribute {opt_key!r} is not allowed over MCP"
+                )
+            norm_key = opt_key.strip().lower()
+            if norm_key in blocked_keys:
+                raise ValueError(
+                    f"Passing secret parameter {opt_key!r} over MCP is not allowed; "
+                    "configure provider credentials via environment variables instead."
+                )
+            if opt_key in {"center", "zoom"} and opt_key not in allowed_params:
+                continue
+            if opt_key not in allowed_params:
+                raise ValueError(
+                    f"Unsupported option {opt_key!r} for backend {key!r}. "
+                    f"Allowed options: {sorted(allowed_params)}"
+                )
+            if norm_key in file_option_keys:
+                opt_val = self._sanitize_data_param(opt_val)
+            elif norm_key in url_option_keys:
+                opt_val = self._sanitize_url_param(opt_val)
+            kwargs[opt_key] = opt_val
+        return cls(**kwargs)
+
+    @staticmethod
+    def _has_redacted_credentials(widget: Any) -> bool:
+        """Return True if any live widget trait contains credentials that redaction alters."""
+        trait_vals = getattr(widget, "_trait_values", None)
+        if not isinstance(trait_vals, dict):
+            return False
+        for key in (
+            "_js_calls",
+            "_layers",
+            "_sources",
+            "_controls",
+            "project_data",
+            "extra_params",
+            "initial_data",
+            "project_url",
+            "app_url",
+            "style",
+        ):
+            val = trait_vals.get(key)
+            if val is None:
+                continue
+            if key == "_js_calls" and isinstance(val, list):
+                if _redact_calls(list(val)) != val:
+                    return True
+            elif isinstance(val, dict):
+                if _redact_sensitive_mapping(dict(val)) != val:
+                    return True
+            elif isinstance(val, list):
+                if _redact_sensitive_value(list(val)) != val:
+                    return True
+            elif isinstance(val, str):
+                if _redact_url_secrets(val) != val:
+                    return True
+        return False
+
+    @staticmethod
+    def _export_redacted_html(widget: Any, title: str) -> str:
+        """Render standalone HTML with credentials redacted without mutating live state."""
+        trait_vals = getattr(widget, "_trait_values", None)
+        if not isinstance(trait_vals, dict):
+            return str(_redact_url_secrets(widget.to_html(title=title) or ""))
+
+        saved: dict[str, Any] = {}
+        try:
+            for key in (
+                "_js_calls",
+                "_layers",
+                "_sources",
+                "_controls",
+                "project_data",
+                "extra_params",
+                "initial_data",
+                "project_url",
+                "app_url",
+                "style",
+            ):
+                if key in trait_vals and trait_vals[key] is not None:
+                    saved[key] = trait_vals[key]
+                    val = trait_vals[key]
+                    if key == "_js_calls" and isinstance(val, list):
+                        trait_vals[key] = _redact_calls(list(val))
+                    elif isinstance(val, dict):
+                        trait_vals[key] = _redact_sensitive_mapping(dict(val))
+                    elif isinstance(val, list):
+                        trait_vals[key] = _redact_sensitive_value(list(val))
+                    elif isinstance(val, str):
+                        trait_vals[key] = _redact_url_secrets(val)
+            html_out = widget.to_html(title=title) or ""
+        finally:
+            for key, orig in saved.items():
+                trait_vals[key] = orig
+        return str(_redact_url_secrets(html_out))
+
+    @staticmethod
+    def _render_svg_via_playwright(html_text: str, width: int, height: int) -> str:
+        """Render an SVG map widget in headless Playwright and return its outerHTML."""
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception:
+            return ""
+        with tempfile.TemporaryDirectory(prefix="anymap_mcp_svg_") as tmpdir:
+            html_path = Path(tmpdir) / "map.html"
+            html_path.write_text(html_text, encoding="utf-8")
+            try:
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(headless=True)
+                    try:
+                        page = browser.new_page(
+                            viewport={"width": width, "height": height}
+                        )
+                        page.goto(
+                            html_path.resolve().as_uri(),
+                            wait_until="load",
+                            timeout=60000,
+                        )
+                        page.wait_for_selector("svg", timeout=15000)
+                        svg_html = page.locator("svg").first.evaluate(
+                            "el => el.outerHTML"
+                        )
+                        return str(svg_html or "")
+                    finally:
+                        browser.close()
+            except Exception:
+                return ""
+
+    # -------------------------------------------------------------------------
+    # MCP Tools Discovery
+    # -------------------------------------------------------------------------
 
     def list_tools(self) -> list[dict[str, Any]]:
         """Return MCP tool definitions exposed by this server."""
+        backend_enum = sorted(self._backend_registry().keys())
         return [
             {
+                "name": "list_backends",
+                "description": (
+                    "List all 16 supported anymap-ts mapping backends and their "
+                    "feature capability flags."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "backend": {
+                            "type": "string",
+                            "description": "Optional single backend name to inspect.",
+                        }
+                    },
+                },
+            },
+            {
+                "name": "recommend_backend",
+                "description": (
+                    "Recommend the best mapping backends matching a list of required "
+                    "capability keys (e.g. ['globe_3d', 'offline_bundle'] or ['cog_raster'])."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["requirements"],
+                    "properties": {
+                        "requirements": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Capability flags that must be True.",
+                        }
+                    },
+                },
+            },
+            {
+                "name": "list_basemaps",
+                "description": "List available xyzservices/built-in basemap names.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Optional case-insensitive substring filter.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 50,
+                            "minimum": 1,
+                            "maximum": 500,
+                        },
+                    },
+                },
+            },
+            {
                 "name": "create_map",
-                "description": "Create a new named map widget (maplibre, deckgl, leaflet, openlayers, cesium).",
+                "description": (
+                    "Create a new named map widget on any of the 16 supported backends."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "required": ["map_id"],
                     "properties": {
                         "map_id": {"type": "string"},
-                        "backend": {"type": "string", "default": "maplibre"},
-                        "center": {"type": "array", "items": {"type": "number"}},
+                        "backend": {
+                            "type": "string",
+                            "enum": backend_enum,
+                            "default": "maplibre",
+                        },
+                        "center": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "description": "[longitude, latitude]",
+                        },
                         "zoom": {"type": "number"},
+                        "width": {"type": "string"},
+                        "height": {"type": "string"},
+                        "options": {
+                            "type": "object",
+                            "description": (
+                                "Optional backend-specific keyword arguments such as "
+                                "style, projection, globe_texture, theme, renderer, "
+                                "basemap, scene, map_type, pitch, bearing."
+                            ),
+                        },
                     },
                 },
             },
             {
+                "name": "list_maps",
+                "description": "List all active maps managed in the current MCP session.",
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "delete_map",
+                "description": "Delete a named map from the current MCP session.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id"],
+                    "properties": {"map_id": {"type": "string"}},
+                },
+            },
+            {
                 "name": "describe_map_state",
-                "description": "Inspect sanitized camera, layer, control, and selection state of a map.",
+                "description": (
+                    "Inspect sanitized camera, layer, control, and selection state of a map."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "required": ["map_id"],
@@ -45,12 +681,20 @@ class MapMcpServer:
             },
             {
                 "name": "list_map_actions",
-                "description": "Return the formal JSON schemas for all supported typed map actions.",
+                "description": (
+                    "Return the formal JSON schemas for all typed actions accepted "
+                    "by apply_map_action."
+                ),
                 "inputSchema": {"type": "object", "properties": {}},
             },
             {
                 "name": "apply_map_action",
-                "description": "Validate and apply a typed map action (fly_to, add_basemap, add_geojson, set_opacity, etc.).",
+                "description": (
+                    "Validate and apply a typed map action (fly_to, fit_bounds, "
+                    "add_basemap, add_geojson, add_tile_layer, add_choropleth, "
+                    "add_heatmap, add_marker, add_legend, add_layer_control, "
+                    "set_visibility, set_opacity, set_paint_property, remove_layer)."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "required": ["map_id", "action"],
@@ -61,80 +705,934 @@ class MapMcpServer:
                 },
             },
             {
+                "name": "add_layer",
+                "description": (
+                    "High-level layer authoring tool supporting basemap, tile, geojson, "
+                    "vector, choropleth, heatmap, marker, cog, pmtiles, arcs, "
+                    "flow_lines, effect_scatter, svg_map, layer_control, and legend."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "layer_kind"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "layer_kind": {
+                            "type": "string",
+                            "enum": [
+                                "basemap",
+                                "tile",
+                                "geojson",
+                                "vector",
+                                "choropleth",
+                                "heatmap",
+                                "marker",
+                                "cog",
+                                "pmtiles",
+                                "arcs",
+                                "flow_lines",
+                                "effect_scatter",
+                                "svg_map",
+                                "layer_control",
+                                "legend",
+                            ],
+                        },
+                        "params": {
+                            "type": "object",
+                            "description": "Parameters forwarded to the backend's add_* method.",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "explore_data",
+                "description": (
+                    "One-line data exploration creating a styled map widget from "
+                    "GeoJSON, coordinate dicts, or a workspace vector file."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "data"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "data": {
+                            "description": (
+                                "GeoJSON dict, list of coordinate dicts, or relative "
+                                "file path inside the workspace."
+                            )
+                        },
+                        "backend": {
+                            "type": "string",
+                            "enum": backend_enum,
+                            "default": "maplibre",
+                        },
+                        "column": {"type": "string"},
+                        "cmap": {"type": "string"},
+                        "name": {"type": "string"},
+                        "legend": {"type": "boolean", "default": True},
+                    },
+                },
+            },
+            {
                 "name": "export_map_html",
-                "description": "Export a named map to standalone HTML.",
+                "description": (
+                    "Export a named map to standalone HTML with secrets redacted. "
+                    "Pass output_path to save inside the workspace instead of returning "
+                    "the full HTML body."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "required": ["map_id"],
                     "properties": {
                         "map_id": {"type": "string"},
                         "title": {"type": "string"},
+                        "output_path": {
+                            "type": "string",
+                            "description": "Optional file path inside the workspace to write HTML.",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "export_map_image",
+                "description": (
+                    "Export a named map to PNG/JPEG (via headless Chromium), "
+                    "PDF, or native SVG (for D3GeoMap) inside the workspace."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "output_path"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "output_path": {"type": "string"},
+                        "format": {
+                            "type": "string",
+                            "enum": ["png", "jpeg", "pdf", "svg"],
+                            "default": "png",
+                        },
+                        "width": {"type": "integer", "default": 1280},
+                        "height": {"type": "integer", "default": 720},
+                        "title": {"type": "string"},
+                        "return_image": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": (
+                                "When true and format is png/jpeg, also return an "
+                                "inline base64 MCP image block for visual inspection."
+                            ),
+                        },
+                    },
+                },
+            },
+            {
+                "name": "get_map_spec",
+                "description": (
+                    "Return the sanitized declarative project specification (to_dict) "
+                    "for a named map."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "include_calls": {"type": "boolean", "default": True},
+                    },
+                },
+            },
+            {
+                "name": "save_project",
+                "description": (
+                    "Save a named map's declarative JSON project specification to a "
+                    "file inside the workspace."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "output_path"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "output_path": {"type": "string"},
+                    },
+                },
+            },
+            {
+                "name": "load_project",
+                "description": (
+                    "Load a saved declarative JSON project file from the workspace "
+                    "into a named map in the current session."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "input_path"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "input_path": {"type": "string"},
+                    },
+                },
+            },
+            {
+                "name": "start_preview_server",
+                "description": (
+                    "Start (or return) a loopback 127.0.0.1 HTTP preview server "
+                    "serving live standalone HTML pages for all active maps."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "port": {
+                            "type": "integer",
+                            "default": 0,
+                            "description": "Port to bind on 127.0.0.1 (0 picks a free port).",
+                        }
                     },
                 },
             },
         ]
 
-    def _create_backend(
-        self,
-        backend: str,
-        center: list[float] | None = None,
-        zoom: float | None = None,
-    ) -> Any:
-        from . import CesiumMap, DeckGLMap, LeafletMap, MapLibreMap, OpenLayersMap
+    # -------------------------------------------------------------------------
+    # MCP Resources & Prompts
+    # -------------------------------------------------------------------------
 
-        registry: dict[str, type[Any]] = {
-            "maplibre": MapLibreMap,
-            "deckgl": DeckGLMap,
-            "leaflet": LeafletMap,
-            "openlayers": OpenLayersMap,
-            "cesium": CesiumMap,
-        }
-        cls = registry.get(backend.strip().lower())
-        if cls is None:
-            raise ValueError(
-                f"Unknown backend {backend!r}. Choose from {sorted(registry)}"
+    def list_resources(self) -> list[dict[str, Any]]:
+        """Return static and active-map MCP resources."""
+        resources: list[dict[str, Any]] = [
+            {
+                "uri": "anymap://backends",
+                "name": "Supported Mapping Backends",
+                "description": "Capability matrix for all 16 anymap-ts mapping backends.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "anymap://basemaps",
+                "name": "Available Basemaps",
+                "description": "Catalog of available xyzservices and built-in basemaps.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "anymap://actions",
+                "name": "Typed Map Action Schemas",
+                "description": "JSON schemas for all validated apply_map_action operations.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "anymap://maps",
+                "name": "Active Session Maps",
+                "description": "Summary of all map widgets currently active in this server.",
+                "mimeType": "application/json",
+            },
+        ]
+        for map_id in sorted(self.maps.keys()):
+            resources.append(
+                {
+                    "uri": f"anymap://maps/{map_id}/state",
+                    "name": f"Map State ({map_id})",
+                    "description": f"Sanitized live camera, layer, and control state of {map_id}.",
+                    "mimeType": "application/json",
+                }
             )
-        kwargs: dict[str, Any] = {}
-        if center is not None:
-            kwargs["center"] = list(center)
-        if zoom is not None:
-            kwargs["zoom"] = float(zoom)
-        return cls(**kwargs)
+            resources.append(
+                {
+                    "uri": f"anymap://maps/{map_id}/spec",
+                    "name": f"Map Project Spec ({map_id})",
+                    "description": f"Declarative project specification for {map_id}.",
+                    "mimeType": "application/json",
+                }
+            )
+        return resources
+
+    def list_resource_templates(self) -> list[dict[str, Any]]:
+        """Return URI templates for dynamic per-map resources."""
+        return [
+            {
+                "uriTemplate": "anymap://maps/{map_id}/state",
+                "name": "Map State",
+                "description": "Sanitized camera, layer, and control state for a map ID.",
+                "mimeType": "application/json",
+            },
+            {
+                "uriTemplate": "anymap://maps/{map_id}/spec",
+                "name": "Map Project Specification",
+                "description": "Declarative project spec (to_dict) for a map ID.",
+                "mimeType": "application/json",
+            },
+        ]
+
+    def read_resource(self, uri: str) -> dict[str, Any]:
+        """Read an ``anymap://`` resource URI and return an MCP resource content item."""
+        if uri == "anymap://backends":
+            payload: Any = BACKEND_CAPABILITIES
+        elif uri == "anymap://basemaps":
+            payload = {
+                "basemaps": sorted(
+                    set(get_basemap_names()) | set(BASEMAP_SHORTCUTS.keys())
+                ),
+                "shortcuts": sorted(BASEMAP_SHORTCUTS.keys()),
+                "maplibre_styles": sorted(MAPLIBRE_STYLES.keys()),
+            }
+        elif uri == "anymap://actions":
+            payload = {"actions": ACTION_SCHEMAS}
+        elif uri == "anymap://maps":
+            payload = {
+                "maps": [
+                    {"map_id": mid, **describe_state(w)}
+                    for mid, w in sorted(self.maps.items())
+                ]
+            }
+        elif uri.startswith("anymap://maps/"):
+            rest = uri[len("anymap://maps/") :]
+            parts = rest.split("/")
+            if len(parts) != 2 or parts[1] not in {"state", "spec"}:
+                raise ValueError(f"Unknown resource URI: {uri!r}")
+            map_id, kind = parts
+            if map_id not in self.maps:
+                raise ValueError(
+                    f"Map {map_id!r} not found. Active maps: {sorted(self.maps)}"
+                )
+            widget = self.maps[map_id]
+            payload = describe_state(widget) if kind == "state" else widget.to_dict()
+        else:
+            raise ValueError(f"Unknown resource URI: {uri!r}")
+
+        return {
+            "uri": uri,
+            "mimeType": "application/json",
+            "text": json.dumps(payload, indent=2),
+        }
+
+    def list_prompts(self) -> list[dict[str, Any]]:
+        """Return built-in cartographic workflow prompts."""
+        return [
+            {
+                "name": "create_thematic_map",
+                "description": (
+                    "Guide creating a styled thematic choropleth or point map and "
+                    "exporting it to HTML or PNG."
+                ),
+                "arguments": [
+                    {
+                        "name": "topic",
+                        "description": "Subject of the map (e.g. 'World Population').",
+                        "required": True,
+                    },
+                    {
+                        "name": "backend",
+                        "description": "Preferred backend (default: maplibre, d3geo, or echarts).",
+                        "required": False,
+                    },
+                ],
+            },
+            {
+                "name": "build_3d_globe",
+                "description": (
+                    "Guide building a 3D storytelling globe with arcs, rings, and "
+                    "extruded choropleths using GlobeGLMap or CesiumMap."
+                ),
+                "arguments": [
+                    {
+                        "name": "story",
+                        "description": "What global flows or metrics to visualize.",
+                        "required": True,
+                    },
+                    {
+                        "name": "texture",
+                        "description": "Globe texture preset (night, blue-marble, dark, day).",
+                        "required": False,
+                    },
+                ],
+            },
+            {
+                "name": "compare_backends",
+                "description": (
+                    "Select the best anymap-ts backend for a given set of geospatial "
+                    "requirements."
+                ),
+                "arguments": [
+                    {
+                        "name": "requirements",
+                        "description": "Comma-separated capability requirements.",
+                        "required": True,
+                    }
+                ],
+            },
+        ]
+
+    def get_prompt(
+        self, name: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Render a named MCP prompt with arguments."""
+        args = dict(arguments or {})
+        if name == "create_thematic_map":
+            topic = str(args.get("topic") or "Geospatial Data")
+            backend = str(args.get("backend") or "maplibre")
+            text = (
+                f"Create an interactive thematic map about '{topic}' using the "
+                f"'{backend}' backend via anymap-ts MCP tools: call create_map, "
+                "add a basemap if appropriate, add the GeoJSON or choropleth layer "
+                "with add_layer, add a legend and layer control, and export the "
+                "finished map with export_map_html or start_preview_server."
+            )
+            return {
+                "description": f"Thematic map workflow for {topic}",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+        if name == "build_3d_globe":
+            story = str(args.get("story") or "Global network flows")
+            texture = str(args.get("texture") or "night")
+            text = (
+                f"Build a 3D WebGL storytelling globe for '{story}' using "
+                f"create_map(backend='globegl', options={{'globe_texture': '{texture}'}}). "
+                "Add animated great-circle routes with add_layer(layer_kind='arcs'), "
+                "highlight key hubs, attach a layer control, and export standalone HTML."
+            )
+            return {
+                "description": f"3D globe workflow for {story}",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+        if name == "compare_backends":
+            reqs = str(args.get("requirements") or "vector_geojson")
+            text = (
+                f"Use recommend_backend and list_backends to evaluate which "
+                f"anymap-ts backends best satisfy: {reqs}. Summarize tradeoffs "
+                "(offline support, API key requirements, 3D/projection features)."
+            )
+            return {
+                "description": "Backend selection workflow",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+        raise ValueError(f"Unknown prompt: {name!r}")
+
+    # -------------------------------------------------------------------------
+    # Local Preview Server (Loopback-Only)
+    # -------------------------------------------------------------------------
+
+    def start_preview_server(self, port: int = 0) -> str:
+        """Start a loopback-only HTTP preview server for active maps."""
+        with self._lock:
+            if self._preview_server is not None and self._preview_url is not None:
+                return self._preview_url
+
+            server_ref = self
+
+            class PreviewHandler(BaseHTTPRequestHandler):
+                def do_GET(self) -> None:  # noqa: N802
+                    host_hdr = self.headers.get("Host")
+                    if host_hdr and not _is_loopback_host_header(host_hdr):
+                        self.send_response(403)
+                        self.end_headers()
+                        return
+                    parsed = urllib.parse.urlparse(self.path)
+                    path = parsed.path
+                    if path in {"/", "/index.html"}:
+                        with server_ref._lock:
+                            snapshot = sorted(server_ref.maps.items())
+                        items = []
+                        for mid, widget in snapshot:
+                            safe_mid = html_lib.escape(mid)
+                            safe_cls = html_lib.escape(type(widget).__name__)
+                            href = urllib.parse.quote(f"{mid}.html")
+                            items.append(
+                                f'<li><a href="/{href}">{safe_mid}</a> ({safe_cls})</li>'
+                            )
+                        body = (
+                            "<!doctype html><html><head><meta charset='utf-8'>"
+                            "<title>anymap-ts MCP Previews</title></head><body>"
+                            "<h1>anymap-ts Active Maps</h1><ul>"
+                            + ("".join(items) or "<li>No active maps yet.</li>")
+                            + "</ul></body></html>"
+                        ).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+
+                    if path.startswith("/") and path.endswith(".html"):
+                        raw_name = urllib.parse.unquote(path[1:-5])
+                        with server_ref._lock:
+                            widget = server_ref.maps.get(raw_name)
+                            html_str = (
+                                server_ref._export_redacted_html(
+                                    widget, title=f"anymap-ts: {raw_name}"
+                                )
+                                if widget is not None
+                                else None
+                            )
+                        if html_str is not None:
+                            body = html_str.encode("utf-8")
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/html; charset=utf-8")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+
+                    self.send_response(404)
+                    self.end_headers()
+
+                def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                    return
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), PreviewHandler)
+            bound_port = httpd.server_address[1]
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            self._preview_server = httpd
+            self._preview_thread = thread
+            self._preview_url = f"http://127.0.0.1:{bound_port}"
+            return self._preview_url
+
+    def stop_preview_server(self) -> None:
+        """Stop the local preview server if running."""
+        with self._lock:
+            httpd = self._preview_server
+            self._preview_server = None
+            self._preview_thread = None
+            self._preview_url = None
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+
+    # -------------------------------------------------------------------------
+    # Tool Execution
+    # -------------------------------------------------------------------------
+
+    def _dispatch_add_layer(
+        self, widget: Any, layer_kind: str, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        p = dict(params or {})
+
+        # Confine any local file paths passed in `data` or `url`
+        if "data" in p:
+            p["data"] = self._sanitize_data_param(p["data"])
+        if "url" in p:
+            p["url"] = self._sanitize_url_param(p["url"])
+
+        if layer_kind == "basemap":
+            basemap = str(
+                p.pop("basemap", None) or p.pop("name", None) or "OpenStreetMap"
+            )
+            if basemap.lower().startswith(
+                (
+                    "http://",
+                    "https://",
+                    "file:",
+                    "javascript:",
+                    "vbscript:",
+                    "data:",
+                    "blob:",
+                )
+            ):
+                basemap = self._sanitize_url_param(basemap)
+            explicit_name = p.get("name")
+            res = widget.add_basemap(basemap, **p)
+            return {"layer_id": res or explicit_name or basemap}
+        if layer_kind == "tile":
+            url = str(p.pop("url"))
+            res = widget.add_tile_layer(url, **p)
+            return {"layer_id": res}
+        if layer_kind == "geojson":
+            data = p.pop("data")
+            res = widget.add_geojson(data, **p)
+            return {"layer_id": res}
+        if layer_kind == "vector":
+            data = p.pop("data")
+            res = widget.add_vector(data, **p)
+            return {"layer_id": res}
+        if layer_kind == "choropleth":
+            data = p.pop("data", None)
+            col_a = p.pop("column", None)
+            col_b = p.pop("value_column", None)
+            if col_a is not None and col_b is not None and str(col_a) != str(col_b):
+                raise ValueError(
+                    f"Conflicting choropleth column aliases: column={col_a!r} vs value_column={col_b!r}"
+                )
+            col_raw = col_a if col_a is not None else col_b
+            if col_raw is None:
+                if isinstance(data, list):
+                    col_raw = "value"
+                else:
+                    raise ValueError(
+                        "Choropleth layer requires a 'column' (or 'value_column') parameter."
+                    )
+            res = dispatch_choropleth(widget, data, str(col_raw), **p)
+            return {"layer_id": res}
+        if layer_kind == "heatmap":
+            data = p.pop("data")
+            res = widget.add_heatmap(data, **p)
+            return {"layer_id": res}
+        if layer_kind == "marker":
+            lng = float(p.pop("lng"))
+            lat = float(p.pop("lat"))
+            res = widget.add_marker(lng, lat, **p)
+            return {"marker_id": res}
+        if layer_kind == "cog":
+            url = str(p.pop("url"))
+            res = widget.add_cog_layer(url, **p)
+            return {"layer_id": res}
+        if layer_kind == "pmtiles":
+            url = str(p.pop("url"))
+            add_pm = getattr(widget, "add_pmtiles_layer", None) or getattr(
+                widget, "add_pmtiles", None
+            )
+            if add_pm is None:
+                raise ValueError(
+                    f"Backend {type(widget).__name__} does not support PMTiles layers."
+                )
+            pm_sig = inspect.signature(add_pm).parameters
+            if "layer_id" in pm_sig and "name" not in pm_sig and "name" in p:
+                p.setdefault("layer_id", p.pop("name"))
+            res = add_pm(url, **p)
+            return {"layer_id": res}
+        if layer_kind == "arcs":
+            data = p.pop("data")
+            res = widget.add_arcs(data, **p)
+            return {"layer_id": res}
+        if layer_kind == "flow_lines":
+            data = p.pop("data")
+            res = widget.add_flow_lines(data, **p)
+            return {"layer_id": res}
+        if layer_kind == "effect_scatter":
+            data = p.pop("data")
+            res = widget.add_effect_scatter(data, **p)
+            return {"layer_id": res}
+        if layer_kind == "svg_map":
+            svg = str(p.pop("svg"))
+            res = widget.add_svg_map(svg, **p)
+            return {"layer_id": res}
+        if layer_kind == "layer_control":
+            widget.add_layer_control(**p)
+            return {"control": "layer-control"}
+        if layer_kind == "legend":
+            widget.add_legend(**p)
+            return {"control": "legend"}
+
+        raise ValueError(f"Unsupported layer_kind: {layer_kind!r}")
 
     def call_tool(
         self, name: str, arguments: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Dispatch a named MCP tool call and return a JSON-serializable result."""
+        token = _FETCH_URL_VALIDATOR.set(_validate_remote_url)
+        try:
+            return self._call_tool_inner(name, arguments)
+        finally:
+            _FETCH_URL_VALIDATOR.reset(token)
+
+    def _call_tool_inner(
+        self, name: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         args = dict(arguments or {})
+
+        if name == "list_backends":
+            single = args.get("backend")
+            if single:
+                key = str(single).strip().lower()
+                if key not in BACKEND_CAPABILITIES:
+                    raise ValueError(
+                        f"Unknown backend {single!r}. Available: {sorted(BACKEND_CAPABILITIES)}"
+                    )
+                return {"backend": key, "capabilities": BACKEND_CAPABILITIES[key]}
+            return {
+                "count": len(BACKEND_CAPABILITIES),
+                "backends": sorted(BACKEND_CAPABILITIES.keys()),
+                "capabilities": BACKEND_CAPABILITIES,
+            }
+
+        if name == "recommend_backend":
+            reqs = list(args.get("requirements") or [])
+            matches = recommend_backend(reqs)
+            return {"requirements": reqs, "recommended": matches}
+
+        if name == "list_basemaps":
+            query = str(args.get("query") or "").strip().lower()
+            limit = max(1, min(500, int(args.get("limit", 50))))
+            names = sorted(set(get_basemap_names()) | set(BASEMAP_SHORTCUTS.keys()))
+            if query:
+                names = [n for n in names if query in n.lower()]
+            return {
+                "total": len(names),
+                "basemaps": names[:limit],
+                "maplibre_styles": sorted(MAPLIBRE_STYLES.keys()),
+            }
+
         if name == "list_map_actions":
             return {"actions": ACTION_SCHEMAS}
 
+        if name == "list_maps":
+            return {
+                "count": len(self.maps),
+                "maps": [
+                    {"map_id": mid, **describe_state(w)}
+                    for mid, w in sorted(self.maps.items())
+                ],
+            }
+
         if name == "create_map":
-            map_id = str(args["map_id"])
+            map_id = _safe_map_id(str(args["map_id"]))
+            opts = dict(args.get("options") or {})
+            if "width" in args and args["width"] is not None:
+                opts.setdefault("width", str(args["width"]))
+            if "height" in args and args["height"] is not None:
+                opts.setdefault("height", str(args["height"]))
             widget = self._create_backend(
                 backend=str(args.get("backend", "maplibre")),
                 center=args.get("center"),
                 zoom=args.get("zoom"),
+                options=opts,
             )
             self.maps[map_id] = widget
             return {"map_id": map_id, "state": describe_state(widget)}
 
-        map_id = str(args.get("map_id", ""))
+        if name == "explore_data":
+            map_id = _safe_map_id(str(args["map_id"]))
+            raw_data = self._sanitize_data_param(args["data"])
+            explore_kwargs: dict[str, Any] = {
+                "backend": str(args.get("backend", "maplibre")),
+                "legend": bool(args.get("legend", True)),
+            }
+            if args.get("column"):
+                explore_kwargs["column"] = str(args["column"])
+            if args.get("cmap"):
+                explore_kwargs["cmap"] = str(args["cmap"])
+            if args.get("name"):
+                explore_kwargs["name"] = str(args["name"])
+            widget = explore(raw_data, **explore_kwargs)
+            self.maps[map_id] = widget
+            return {"map_id": map_id, "state": describe_state(widget)}
+
+        if name == "load_project":
+            map_id = _safe_map_id(str(args["map_id"]))
+            in_path = self._resolve_workspace_path(str(args["input_path"]))
+            raw_spec = json.loads(in_path.read_text(encoding="utf-8"))
+            spec = self._sanitize_project_spec(raw_spec)
+            widget = MapWidget.from_dict(spec)
+            self.maps[map_id] = widget
+            return {
+                "map_id": map_id,
+                "input_path": str(in_path),
+                "state": describe_state(widget),
+            }
+
+        if name == "start_preview_server":
+            port = int(args.get("port", 0))
+            base_url = self.start_preview_server(port=port)
+            map_urls = {
+                mid: f"{base_url}/{urllib.parse.quote(mid)}.html"
+                for mid in sorted(self.maps.keys())
+            }
+            return {"url": base_url, "maps": map_urls}
+
+        # Map-scoped tools
+        map_scoped_tools = {
+            "delete_map",
+            "describe_map_state",
+            "apply_map_action",
+            "add_layer",
+            "get_map_spec",
+            "save_project",
+            "export_map_html",
+            "export_map_image",
+        }
+        if name not in map_scoped_tools:
+            raise ValueError(f"Unknown MCP tool: {name!r}")
+
+        map_id = _safe_map_id(str(args.get("map_id", "")))
         if map_id not in self.maps:
             raise ValueError(
                 f"Map {map_id!r} not found. Active maps: {sorted(self.maps)}"
             )
         widget = self.maps[map_id]
 
+        if name == "delete_map":
+            del self.maps[map_id]
+            return {"deleted": map_id, "remaining": sorted(self.maps.keys())}
+
         if name == "describe_map_state":
             return describe_state(widget)
+
         if name == "apply_map_action":
-            return apply_action(widget, args["action"])
+            raw_action = args["action"]
+            if isinstance(raw_action, dict):
+                # Normalize both flat and nested {"type": ..., "params": {...}} forms
+                if isinstance(raw_action.get("params"), dict):
+                    action_payload: dict[str, Any] = {
+                        "type": raw_action.get("type"),
+                        **raw_action["params"],
+                    }
+                else:
+                    action_payload = dict(raw_action)
+                if "url" in action_payload:
+                    action_payload["url"] = self._sanitize_url_param(
+                        action_payload["url"]
+                    )
+                if "data" in action_payload:
+                    action_payload["data"] = self._sanitize_data_param(
+                        action_payload["data"]
+                    )
+                if "basemap" in action_payload and isinstance(
+                    action_payload["basemap"], str
+                ):
+                    bm_val = action_payload["basemap"].strip()
+                    if bm_val.lower().startswith(
+                        (
+                            "http://",
+                            "https://",
+                            "file:",
+                            "javascript:",
+                            "vbscript:",
+                            "data:",
+                            "blob:",
+                        )
+                    ):
+                        action_payload["basemap"] = self._sanitize_url_param(bm_val)
+                return apply_action(widget, action_payload)
+            return apply_action(widget, raw_action)
+
+        if name == "add_layer":
+            layer_kind = str(args["layer_kind"])
+            layer_params = dict(args.get("params") or {})
+            detail = self._dispatch_add_layer(widget, layer_kind, layer_params)
+            return {
+                "ok": True,
+                "map_id": map_id,
+                "layer_kind": layer_kind,
+                **detail,
+                "state": describe_state(widget),
+            }
+
+        if name == "get_map_spec":
+            include_calls = bool(args.get("include_calls", True))
+            return dict(widget.to_dict(include_calls=include_calls))
+
+        if name == "save_project":
+            out_path = self._resolve_workspace_path(str(args["output_path"]))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            redacted_any = self._has_redacted_credentials(widget)
+            spec = widget.to_dict()
+            serialized = json.dumps(spec, indent=2)
+            out_path.write_text(serialized, encoding="utf-8")
+            return {
+                "map_id": map_id,
+                "output_path": str(out_path),
+                "bytes": out_path.stat().st_size,
+                "credentials_redacted": redacted_any,
+            }
+
         if name == "export_map_html":
-            html_text = widget.to_html(title=str(args.get("title", map_id))) or ""
+            title = str(args.get("title", map_id))
+            out_raw = args.get("output_path")
+            html_text = self._export_redacted_html(widget, title=title)
+            if out_raw:
+                out_path = self._resolve_workspace_path(str(out_raw))
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(html_text, encoding="utf-8")
+                size = out_path.stat().st_size
+                return {
+                    "map_id": map_id,
+                    "output_path": str(out_path),
+                    "html_length": size,
+                }
             return {"map_id": map_id, "html_length": len(html_text), "html": html_text}
 
+        if name == "export_map_image":
+            out_path = self._resolve_workspace_path(str(args["output_path"]))
+            fmt = str(args.get("format", "png")).strip().lower()
+            if fmt == "jpg":
+                fmt = "jpeg"
+            if fmt not in {"png", "jpeg", "pdf", "svg"}:
+                raise ValueError(
+                    f"Unsupported export format {fmt!r}. Choose from 'png', 'jpeg', 'pdf', or 'svg'."
+                )
+            width = int(args.get("width", 1280))
+            height = int(args.get("height", 720))
+            export_title: str | None = (
+                str(args["title"]) if args.get("title") is not None else None
+            )
+            return_image = bool(args.get("return_image", False))
+
+            if fmt == "svg":
+                if not hasattr(widget, "to_svg"):
+                    raise ValueError(
+                        f"Backend {type(widget).__name__} does not support native SVG export; "
+                        "use D3GeoMap or export PNG/PDF instead."
+                    )
+                svg_text = str(widget.to_svg() or "").strip()
+                if not svg_text:
+                    html_for_svg = self._export_redacted_html(
+                        widget, title=export_title or map_id
+                    )
+                    svg_text = self._render_svg_via_playwright(
+                        html_for_svg, width=width, height=height
+                    ).strip()
+                if not svg_text:
+                    raise ValueError(
+                        "No SVG content available to export: widget has not rendered "
+                        "SVG yet and headless Playwright SVG capture is unavailable."
+                    )
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(svg_text, encoding="utf-8")
+                return {
+                    "map_id": map_id,
+                    "format": "svg",
+                    "output_path": str(out_path),
+                    "bytes": len(svg_text.encode("utf-8")),
+                }
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            if fmt == "pdf":
+                widget.to_pdf(out_path, width=width, height=height, title=export_title)
+                return {
+                    "map_id": map_id,
+                    "format": "pdf",
+                    "output_path": str(out_path),
+                    "bytes": out_path.stat().st_size,
+                }
+            # Reject mismatched image file extensions so file suffix matches encoded bytes
+            allowed_suffixes = {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
+            if out_path.suffix and out_path.suffix.lower() not in allowed_suffixes:
+                raise ValueError(
+                    f"Output path extension {out_path.suffix!r} does not match "
+                    f"requested format {fmt!r} (expected {sorted(allowed_suffixes)})."
+                )
+            desired_suffix = ".jpg" if fmt == "jpeg" else ".png"
+            if not out_path.suffix:
+                with tempfile.TemporaryDirectory(prefix="anymap_mcp_img_") as tmpdir:
+                    tmp_img = Path(tmpdir) / f"render{desired_suffix}"
+                    widget.to_image(
+                        tmp_img, width=width, height=height, title=export_title
+                    )
+                    raw_bytes = tmp_img.read_bytes()
+                    out_path.write_bytes(raw_bytes)
+            else:
+                widget.to_image(
+                    out_path, width=width, height=height, title=export_title
+                )
+                raw_bytes = out_path.read_bytes()
+
+            actual_fmt = "jpeg" if raw_bytes.startswith(b"\xff\xd8\xff") else "png"
+            result_info: dict[str, Any] = {
+                "map_id": map_id,
+                "format": actual_fmt,
+                "output_path": str(out_path),
+                "bytes": len(raw_bytes),
+            }
+            if return_image:
+                result_info["_mcp_image"] = {
+                    "type": "image",
+                    "data": base64.b64encode(raw_bytes).decode("ascii"),
+                    "mimeType": f"image/{actual_fmt}",
+                }
+            return result_info
+
         raise ValueError(f"Unknown MCP tool: {name!r}")
+
+    # -------------------------------------------------------------------------
+    # JSON-RPC 2.0 Dispatcher
+    # -------------------------------------------------------------------------
 
     def handle_request(self, message: Any) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 MCP request and return the response dict."""
@@ -157,11 +1655,27 @@ class MapMcpServer:
 
         try:
             if method == "initialize":
+                requested_ver = str(params.get("protocolVersion") or "")
+                negotiated = (
+                    requested_ver
+                    if requested_ver in SUPPORTED_PROTOCOL_VERSIONS
+                    else self.PROTOCOL_VERSION
+                )
                 result: Any = {
-                    "protocolVersion": self.PROTOCOL_VERSION,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "anymap-ts-mcp", "version": "1.0.0"},
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {},
+                    },
+                    "serverInfo": {
+                        "name": "anymap-ts-mcp",
+                        "version": __version__,
+                    },
+                    "instructions": SERVER_INSTRUCTIONS,
                 }
+            elif method == "ping":
+                result = {}
             elif method == "tools/list":
                 result = {"tools": self.list_tools()}
             elif method == "tools/call":
@@ -176,11 +1690,33 @@ class MapMcpServer:
                             "html_length": payload["html_length"],
                         },
                     }
+                elif "_mcp_image" in payload:
+                    img_block = payload.pop("_mcp_image")
+                    result = {
+                        "content": [
+                            {"type": "text", "text": json.dumps(payload)},
+                            img_block,
+                        ],
+                        "structuredContent": payload,
+                    }
                 else:
                     result = {
                         "content": [{"type": "text", "text": json.dumps(payload)}],
                         "structuredContent": payload,
                     }
+            elif method == "resources/list":
+                result = {"resources": self.list_resources()}
+            elif method == "resources/templates/list":
+                result = {"resourceTemplates": self.list_resource_templates()}
+            elif method == "resources/read":
+                uri = str(params.get("uri", ""))
+                result = {"contents": [self.read_resource(uri)]}
+            elif method == "prompts/list":
+                result = {"prompts": self.list_prompts()}
+            elif method == "prompts/get":
+                prompt_name = str(params.get("name", ""))
+                prompt_args = params.get("arguments") or {}
+                result = self.get_prompt(prompt_name, prompt_args)
             else:
                 return {
                     "jsonrpc": "2.0",
@@ -195,27 +1731,244 @@ class MapMcpServer:
                 "error": {"code": -32000, "message": str(exc)},
             }
 
+    # -------------------------------------------------------------------------
+    # Transports: stdio & Loopback Streamable HTTP
+    # -------------------------------------------------------------------------
+
     def serve_stdio(self) -> None:
-        """Run a line-delimited JSON-RPC 2.0 loop on stdin/stdout."""
-        for line in sys.stdin:
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                msg = json.loads(stripped)
-            except json.JSONDecodeError as exc:
-                err = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
-                }
-                sys.stdout.write(json.dumps(err) + "\n")
-                sys.stdout.flush()
-                continue
-            resp = self.handle_request(msg)
-            if resp is not None:
-                sys.stdout.write(json.dumps(resp) + "\n")
-                sys.stdout.flush()
+        """Run a line-delimited JSON-RPC 2.0 MCP loop on stdin/stdout."""
+        proto_out = sys.stdout
+        try:
+            for line in sys.stdin:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    msg = json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    err = {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                    }
+                    proto_out.write(json.dumps(err) + "\n")
+                    proto_out.flush()
+                    continue
+                # Route any incidental backend print() diagnostics (such as
+                # missing token notices) to stderr so stdout stays strictly
+                # valid JSON-RPC 2.0 frames.
+                with contextlib.redirect_stdout(sys.stderr):
+                    with self._lock:
+                        resp = self.handle_request(msg)
+                if resp is not None:
+                    proto_out.write(json.dumps(resp) + "\n")
+                    proto_out.flush()
+        finally:
+            self.stop_preview_server()
+
+    def create_http_server(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+    ) -> ThreadingHTTPServer:
+        """Create a loopback-only Streamable HTTP JSON-RPC 2.0 MCP server."""
+        if host.strip().lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                f"HTTP MCP transport only binds to loopback hosts ({sorted(LOOPBACK_HOSTS)}), "
+                f"got {host!r}."
+            )
+        mcp_server = self
+        session_id = uuid.uuid4().hex
+
+        class McpHttpHandler(BaseHTTPRequestHandler):
+            def _send_json(self, status: int, body: Any) -> None:
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Mcp-Session-Id", session_id)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _check_origin(self) -> bool:
+                host_hdr = self.headers.get("Host")
+                if host_hdr and not _is_loopback_host_header(host_hdr):
+                    self._send_json(
+                        403, {"error": "Forbidden non-loopback Host header"}
+                    )
+                    return False
+                origin = self.headers.get("Origin")
+                if origin and not _is_loopback_origin(origin):
+                    self._send_json(
+                        403, {"error": "Forbidden non-loopback Origin header"}
+                    )
+                    return False
+                return True
+
+            def do_GET(self) -> None:  # noqa: N802
+                if not self._check_origin():
+                    return
+                if self.path == "/health":
+                    self._send_json(
+                        200,
+                        {
+                            "status": "ok",
+                            "server": "anymap-ts-mcp",
+                            "version": __version__,
+                            "active_maps": len(mcp_server.maps),
+                        },
+                    )
+                    return
+                self._send_json(404, {"error": "Not found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                if not self._check_origin():
+                    return
+                if self.path not in {"/mcp", "/"}:
+                    self._send_json(404, {"error": "Not found"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, {"error": "Invalid Content-Length"})
+                    return
+                if length <= 0:
+                    self._send_json(400, {"error": "Request body must not be empty"})
+                    return
+                if length > MAX_HTTP_BODY_BYTES:
+                    self._send_json(413, {"error": "Request body size exceeds limit"})
+                    return
+                raw = self.rfile.read(length)
+                try:
+                    msg = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    self._send_json(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {
+                                "code": -32700,
+                                "message": f"Parse error: {exc}",
+                            },
+                        },
+                    )
+                    return
+                with mcp_server._lock:
+                    resp = mcp_server.handle_request(msg)
+                if resp is None:
+                    self.send_response(202)
+                    self.send_header("Mcp-Session-Id", session_id)
+                    self.end_headers()
+                    return
+                self._send_json(200, resp)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        class _LoopbackHTTPServer(ThreadingHTTPServer):
+            address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
+        return _LoopbackHTTPServer((host, int(port)), McpHttpHandler)
+
+    def serve_http(self, host: str = "127.0.0.1", port: int = 8765) -> None:
+        """Serve MCP JSON-RPC 2.0 over loopback HTTP at ``http://<host>:<port>/mcp``."""
+        httpd = self.create_http_server(host=host, port=port)
+        bound_port = httpd.server_address[1]
+        url_host = f"[{host}]" if ":" in host else host
+        sys.stderr.write(
+            f"[anymap-ts-mcp] Listening on http://{url_host}:{bound_port}/mcp "
+            f"(workspace: {self.workspace_dir})\n"
+        )
+        sys.stderr.flush()
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            httpd.server_close()
+            self.stop_preview_server()
 
 
-__all__ = ["MapMcpServer"]
+def run_mcp_server(
+    *,
+    transport: str = "stdio",
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    workspace_dir: str | Path | None = None,
+) -> int:
+    """Start the anymap-ts MCP server with the chosen transport."""
+    explicit_ws = workspace_dir or os.environ.get("ANYMAP_MCP_WORKSPACE")
+    server = MapMcpServer(workspace_dir=workspace_dir)
+    if not explicit_ws and server.workspace_dir in {
+        Path("/").resolve(),
+        Path.home().resolve(),
+    }:
+        sys.stderr.write(
+            f"[anymap-ts-mcp] Warning: --workspace / ANYMAP_MCP_WORKSPACE not set; "
+            f"defaulting to broad directory {server.workspace_dir}. "
+            "Pass --workspace <project-dir> to tighten file confinement.\n"
+        )
+        sys.stderr.flush()
+    if transport == "http":
+        server.serve_http(host=host, port=port)
+    else:
+        server.serve_stdio()
+    return 0
+
+
+def build_mcp_parser() -> argparse.ArgumentParser:
+    """Build argument parser for the ``anymap-ts-mcp`` console entrypoint."""
+    parser = argparse.ArgumentParser(
+        prog="anymap-ts-mcp",
+        description="Run the Model Context Protocol (MCP) server for anymap-ts.",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "http"),
+        default="stdio",
+        help="MCP transport mode (default: stdio).",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Loopback bind host for HTTP transport (default: 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port for HTTP transport (default: 8765).",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help="Directory confining file read/write operations (default: current working directory).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for ``anymap-ts-mcp`` and ``python -m anymap_ts.mcp_server``."""
+    args = build_mcp_parser().parse_args(argv)
+    return run_mcp_server(
+        transport=args.transport,
+        host=args.host,
+        port=args.port,
+        workspace_dir=args.workspace,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+__all__ = [
+    "LOOPBACK_HOSTS",
+    "MapMcpServer",
+    "SERVER_INSTRUCTIONS",
+    "SUPPORTED_PROTOCOL_VERSIONS",
+    "build_mcp_parser",
+    "main",
+    "run_mcp_server",
+]

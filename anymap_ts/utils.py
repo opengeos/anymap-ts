@@ -2,11 +2,40 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+
+# Optional per-context URL validator (used by the MCP server to enforce SSRF
+# policy on both initial URLs and HTTP 30x redirects during server-side fetches).
+_FETCH_URL_VALIDATOR: contextvars.ContextVar[Callable[[str], str] | None] = (
+    contextvars.ContextVar("_FETCH_URL_VALIDATOR", default=None)
+)
+
+
+class _ValidatingRedirectHandler(HTTPRedirectHandler):
+    """Redirect handler that validates every redirect destination URL."""
+
+    def __init__(self, validator: Callable[[str], str]) -> None:
+        super().__init__()
+        self._validator = validator
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Request | None:
+        self._validator(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 
 # Check for optional dependencies
 try:
@@ -155,8 +184,15 @@ def fetch_geojson(url: str) -> dict:
     Raises:
         ValueError: If the URL cannot be fetched or parsed
     """
+    validator = _FETCH_URL_VALIDATOR.get()
     try:
-        with urlopen(url, timeout=30) as response:
+        if validator is not None:
+            validator(url)
+            opener = build_opener(_ValidatingRedirectHandler(validator))
+            response_ctx = opener.open(url, timeout=30)
+        else:
+            response_ctx = urlopen(url, timeout=30)
+        with response_ctx as response:
             charset = response.headers.get_content_charset() or "utf-8"
             data = response.read().decode(charset)
             parsed: dict[str, Any] = json.loads(data)

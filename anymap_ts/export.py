@@ -167,7 +167,12 @@ def _render_via_playwright_python(
                         print_background=True,
                     )
                 else:
-                    page.screenshot(path=str(out_path), full_page=False)
+                    img_type = (
+                        "jpeg"
+                        if out_path.suffix.lower() in {".jpg", ".jpeg"}
+                        else "png"
+                    )
+                    page.screenshot(path=str(out_path), type=img_type, full_page=False)
             finally:
                 browser.close()
         return True

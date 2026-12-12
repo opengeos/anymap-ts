@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 from typing import Any
+
+from .utils import get_choropleth_colors
 
 ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
     "fly_to": {
@@ -101,6 +104,42 @@ ACTION_SCHEMAS: dict[str, dict[str, Any]] = {
             "features": {"type": "array"},
         },
     },
+    "add_tile_layer": {
+        "description": "Add a custom XYZ raster tile layer URL.",
+        "required": ["url"],
+        "properties": {
+            "url": {"type": "string"},
+            "name": {"type": "string"},
+            "opacity": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "attribution": {"type": "string"},
+        },
+    },
+    "add_layer_control": {
+        "description": "Add a layer visibility control overlay.",
+        "required": [],
+        "properties": {
+            "position": {"type": "string"},
+        },
+    },
+    "add_choropleth": {
+        "description": "Add a thematic choropleth layer colored by a numeric attribute column.",
+        "required": ["data", "column"],
+        "properties": {
+            "data": {"type": "object"},
+            "column": {"type": "string"},
+            "name": {"type": "string"},
+            "cmap": {"type": "string"},
+        },
+    },
+    "add_heatmap": {
+        "description": "Add a point density heatmap layer.",
+        "required": ["data"],
+        "properties": {
+            "data": {"type": ["array", "object"]},
+            "name": {"type": "string"},
+            "radius": {"type": "number", "minimum": 1},
+        },
+    },
 }
 
 
@@ -192,7 +231,32 @@ def validate_action(action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     for key, val in params.items():
         prop = schema["properties"][key]
         ptype = prop.get("type")
-        if ptype == "number":
+        if isinstance(ptype, list):
+            matched = False
+            for alt in ptype:
+                if alt == "array" and isinstance(val, (list, tuple)):
+                    matched = True
+                    break
+                if alt == "object" and isinstance(val, dict):
+                    matched = True
+                    break
+                if alt == "string" and isinstance(val, str):
+                    matched = True
+                    break
+                if (
+                    alt == "number"
+                    and not isinstance(val, bool)
+                    and isinstance(val, (int, float))
+                    and math.isfinite(val)
+                ):
+                    matched = True
+                    break
+                if alt == "boolean" and isinstance(val, bool):
+                    matched = True
+                    break
+            if not matched:
+                raise ValueError(f"Parameter {key!r} must match one of types {ptype}")
+        elif ptype == "number":
             if isinstance(val, bool) or not isinstance(val, (int, float)):
                 raise ValueError(f"Parameter {key!r} must be a number")
             if not math.isfinite(val):
@@ -220,6 +284,48 @@ def validate_action(action: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             raise ValueError(f"Parameter {key!r} must be a dict")
 
     return action_type, params
+
+
+def dispatch_choropleth(
+    widget: Any,
+    data: Any,
+    column: str,
+    **extra: Any,
+) -> Any:
+    """Dispatch ``add_choropleth`` across backends with differing parameter names.
+
+    Adapts ``column`` vs ``value_column`` (ECharts, Leaflet), ``name`` vs
+    ``layer_id`` (MapLibre, Mapbox), and translates ``cmap`` into ``colors``
+    for backends such as Leaflet that accept an explicit color list instead of
+    a colormap name.
+    """
+    params = dict(extra)
+    ch_sig = inspect.signature(widget.add_choropleth)
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in ch_sig.parameters.values()
+    )
+    if (
+        "name" in params
+        and "layer_id" in ch_sig.parameters
+        and "name" not in ch_sig.parameters
+    ):
+        params.setdefault("layer_id", params.pop("name"))
+    if "cmap" in params and "cmap" not in ch_sig.parameters and not has_var_kw:
+        cmap_val = str(params.pop("cmap"))
+        if "colors" in ch_sig.parameters and "colors" not in params:
+            raw_n = params.get("n_classes", 7)
+            if (
+                isinstance(raw_n, bool)
+                or not isinstance(raw_n, int)
+                or not (1 <= raw_n <= 256)
+            ):
+                raise ValueError(
+                    f"n_classes must be an integer between 1 and 256, got {raw_n!r}"
+                )
+            params["colors"] = get_choropleth_colors(cmap_val, raw_n)
+    if "value_column" in ch_sig.parameters:
+        return widget.add_choropleth(data, value_column=column, **params)
+    return widget.add_choropleth(data, column=column, **params)
 
 
 def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
@@ -265,6 +371,65 @@ def apply_action(widget: Any, action: dict[str, Any]) -> dict[str, Any]:
         )
     elif action_type == "set_selected_features":
         widget.set_selected_features(params["features"])
+    elif action_type == "add_tile_layer":
+        widget.add_tile_layer(
+            params["url"],
+            **{k: v for k, v in params.items() if k != "url"},
+        )
+    elif action_type == "add_layer_control":
+        lc_sig = inspect.signature(widget.add_layer_control)
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in lc_sig.parameters.values()
+        )
+        if "position" in params:
+            if "position" in lc_sig.parameters or has_var_kw:
+                widget.add_layer_control(position=params["position"])
+            else:
+                raise ValueError(
+                    f"{type(widget).__name__}.add_layer_control() does not accept a 'position' argument."
+                )
+        else:
+            widget.add_layer_control()
+    elif action_type == "add_choropleth":
+        extra = {k: v for k, v in params.items() if k not in ("data", "column")}
+        dispatch_choropleth(widget, params["data"], params["column"], **extra)
+    elif action_type == "add_heatmap":
+        hm_data = params["data"]
+        if isinstance(hm_data, (list, tuple)) and type(widget).__name__ in {
+            "MapLibreMap",
+            "OpenLayersMap",
+        }:
+            features = []
+            for item in hm_data:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    props = {"weight": float(item[2])} if len(item) >= 3 else {}
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "properties": props,
+                            "geometry": {
+                                "type": "Point",
+                                "coordinates": [float(item[0]), float(item[1])],
+                            },
+                        }
+                    )
+                elif isinstance(item, dict) and "lng" in item and "lat" in item:
+                    props = {k: v for k, v in item.items() if k not in ("lng", "lat")}
+                    features.append(
+                        {
+                            "type": "Feature",
+                            "properties": props,
+                            "geometry": {
+                                "type": "Point",
+                                "coordinates": [float(item["lng"]), float(item["lat"])],
+                            },
+                        }
+                    )
+            hm_data = {"type": "FeatureCollection", "features": features}
+        widget.add_heatmap(
+            hm_data,
+            **{k: v for k, v in params.items() if k != "data"},
+        )
 
     return {"ok": True, "action": action_type, "state": describe_state(widget)}
 
@@ -273,5 +438,6 @@ __all__ = [
     "ACTION_SCHEMAS",
     "apply_action",
     "describe_state",
+    "dispatch_choropleth",
     "validate_action",
 ]
