@@ -145,6 +145,23 @@ export interface GoogleMapInstance {
   addListener(eventName: string, handler: (e: GoogleMapMouseEvent) => void): GoogleMapsEventListener;
 }
 
+export interface GoogleMapCanvasProjection {
+  fromLatLngToDivPixel(latLng: GoogleLatLng): { x: number; y: number } | null;
+}
+
+export interface GoogleMapPanes {
+  overlayLayer: HTMLElement;
+  overlayMouseTarget?: HTMLElement;
+}
+
+export interface GoogleOverlayViewInstance extends GoogleOverlayInstance {
+  onAdd(): void;
+  draw(): void;
+  onRemove(): void;
+  getPanes(): GoogleMapPanes | null;
+  getProjection(): GoogleMapCanvasProjection | null;
+}
+
 export interface GoogleMapsNamespace {
   Map: new (el: HTMLElement, options: Record<string, unknown>) => GoogleMapInstance;
   LatLng: new (lat: number, lng: number) => GoogleLatLng;
@@ -176,6 +193,7 @@ export interface GoogleMapsNamespace {
   TrafficLayer: new () => GoogleOverlayInstance;
   TransitLayer: new () => GoogleOverlayInstance;
   BicyclingLayer: new () => GoogleOverlayInstance;
+  OverlayView?: new () => GoogleOverlayViewInstance;
   event?: {
     clearInstanceListeners(instance: unknown): void;
     trigger(instance: unknown, eventName: string): void;

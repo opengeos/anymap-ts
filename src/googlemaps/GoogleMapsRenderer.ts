@@ -36,11 +36,28 @@ interface TrackedLayer {
 }
 
 const POSITION_STYLES: Record<string, string> = {
-  'top-left': 'top:10px;left:10px;',
-  'top-right': 'top:10px;right:10px;',
-  'bottom-left': 'bottom:24px;left:10px;',
-  'bottom-right': 'bottom:24px;right:10px;',
+  'top-left': 'top:60px;left:10px;',
+  'top-right': 'top:60px;right:10px;',
+  'bottom-left': 'bottom:32px;left:10px;',
+  'bottom-right': 'bottom:26px;right:60px;',
 };
+
+function buildHeatmapPalette(): Uint8ClampedArray {
+  const paletteCanvas = document.createElement('canvas');
+  paletteCanvas.width = 256;
+  paletteCanvas.height = 1;
+  const pCtx = paletteCanvas.getContext('2d');
+  if (!pCtx) return new Uint8ClampedArray(256 * 4);
+  const grad = pCtx.createLinearGradient(0, 0, 256, 0);
+  grad.addColorStop(0.0, 'rgba(0, 255, 255, 0)');
+  grad.addColorStop(0.25, 'rgba(0, 229, 255, 0.75)');
+  grad.addColorStop(0.5, 'rgba(34, 197, 94, 0.85)');
+  grad.addColorStop(0.75, 'rgba(250, 204, 21, 0.92)');
+  grad.addColorStop(1.0, 'rgba(239, 68, 68, 1.0)');
+  pCtx.fillStyle = grad;
+  pCtx.fillRect(0, 0, 256, 1);
+  return pCtx.getImageData(0, 0, 256, 1).data;
+}
 
 /**
  * Google Maps JS API renderer extending BaseMapRenderer.
@@ -733,6 +750,134 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const id = String(kwargs.name || kwargs.id || `heatmap-${Date.now()}`);
     this.handleRemoveLayer([id], {});
 
+    const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.7;
+    const radius = Math.max(4, Number(kwargs.radius ?? 20));
+    const maxIntensity =
+      kwargs.maxIntensity !== undefined && kwargs.maxIntensity !== null
+        ? Number(kwargs.maxIntensity)
+        : undefined;
+
+    const createCanvasFallback = (): void => {
+      if (!this.gmaps || !this.map || this.isDestroyed) return;
+      const gmaps = this.gmaps;
+      const mapRef = this.map;
+      const OverlayBase = gmaps.OverlayView;
+      if (!OverlayBase) return;
+
+      const parsedPoints = points.map((pt) => ({
+        lat: Number(pt[1]),
+        lng: Number(pt[0]),
+        weight: pt.length >= 3 && pt[2] !== undefined ? Math.max(0.05, Number(pt[2])) : 1.0,
+      }));
+      const maxWeight =
+        maxIntensity && maxIntensity > 0
+          ? maxIntensity
+          : Math.max(1e-6, ...parsedPoints.map((p) => p.weight));
+
+      let currentOpacity = opacity;
+      const palette = buildHeatmapPalette();
+
+      class CanvasHeatmapOverlay extends OverlayBase {
+        private canvas: HTMLCanvasElement | null = null;
+
+        override onAdd(): void {
+          const panes = this.getPanes();
+          if (!panes) return;
+          const canvas = document.createElement('canvas');
+          canvas.style.position = 'absolute';
+          canvas.style.pointerEvents = 'none';
+          canvas.style.opacity = String(currentOpacity);
+          this.canvas = canvas;
+          panes.overlayLayer.appendChild(canvas);
+        }
+
+        override draw(): void {
+          if (!this.canvas) return;
+          const projection = this.getProjection();
+          const bounds = mapRef.getBounds();
+          if (!projection || !bounds) return;
+
+          const sw = projection.fromLatLngToDivPixel(bounds.getSouthWest());
+          const ne = projection.fromLatLngToDivPixel(bounds.getNorthEast());
+          if (!sw || !ne) return;
+
+          const left = Math.min(sw.x, ne.x) - radius;
+          const top = Math.min(sw.y, ne.y) - radius;
+          const width = Math.max(1, Math.ceil(Math.abs(ne.x - sw.x) + radius * 2));
+          const height = Math.max(1, Math.ceil(Math.abs(sw.y - ne.y) + radius * 2));
+
+          this.canvas.style.left = `${left}px`;
+          this.canvas.style.top = `${top}px`;
+          this.canvas.style.width = `${width}px`;
+          this.canvas.style.height = `${height}px`;
+          if (this.canvas.width !== width || this.canvas.height !== height) {
+            this.canvas.width = width;
+            this.canvas.height = height;
+          }
+
+          const ctx = this.canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.clearRect(0, 0, width, height);
+
+          const shadow = document.createElement('canvas');
+          shadow.width = width;
+          shadow.height = height;
+          const sCtx = shadow.getContext('2d');
+          if (!sCtx) return;
+
+          for (const pt of parsedPoints) {
+            const px = projection.fromLatLngToDivPixel(new gmaps.LatLng(pt.lat, pt.lng));
+            if (!px) continue;
+            const x = px.x - left;
+            const y = px.y - top;
+            if (x < -radius || x > width + radius || y < -radius || y > height + radius) continue;
+            const alpha = Math.min(1, Math.max(0.08, pt.weight / maxWeight));
+            const grad = sCtx.createRadialGradient(x, y, 0, x, y, radius);
+            grad.addColorStop(0, `rgba(0,0,0,${alpha})`);
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            sCtx.fillStyle = grad;
+            sCtx.beginPath();
+            sCtx.arc(x, y, radius, 0, Math.PI * 2);
+            sCtx.fill();
+          }
+
+          const img = sCtx.getImageData(0, 0, width, height);
+          const data = img.data;
+          for (let i = 0; i < data.length; i += 4) {
+            const a = data[i + 3];
+            if (a === 0) continue;
+            const idx = a * 4;
+            data[i] = palette[idx];
+            data[i + 1] = palette[idx + 1];
+            data[i + 2] = palette[idx + 2];
+            data[i + 3] = Math.min(255, Math.round((a / 255) * palette[idx + 3]));
+          }
+          ctx.putImageData(img, 0, 0);
+        }
+
+        override onRemove(): void {
+          if (this.canvas) {
+            this.canvas.remove();
+            this.canvas = null;
+          }
+        }
+
+        override setOptions(opts: Record<string, unknown>): void {
+          if (opts.opacity !== undefined) {
+            currentOpacity = Number(opts.opacity);
+            if (this.canvas) {
+              this.canvas.style.opacity = String(currentOpacity);
+            }
+          }
+        }
+      }
+
+      const overlay = new CanvasHeatmapOverlay();
+      overlay.setMap(mapRef);
+      this.trackedLayers.set(id, { id, kind: 'heatmap', visible: true, opacity, overlay });
+      this.refreshLayerControl();
+    };
+
     const createHeatmap = (
       HeatmapCtor: new (options: Record<string, unknown>) => GoogleOverlayInstance,
     ): void => {
@@ -745,19 +890,21 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
           : loc;
       });
 
-      const opacity = kwargs.opacity !== undefined ? Number(kwargs.opacity) : 0.7;
-      const overlay = new HeatmapCtor({
-        data,
-        map: this.map,
-        radius: Number(kwargs.radius ?? 20),
-        opacity,
-        dissipating: kwargs.dissipating !== false,
-        ...(kwargs.maxIntensity !== undefined && kwargs.maxIntensity !== null
-          ? { maxIntensity: Number(kwargs.maxIntensity) }
-          : {}),
-      });
-      this.trackedLayers.set(id, { id, kind: 'heatmap', visible: true, opacity, overlay });
-      this.refreshLayerControl();
+      try {
+        const overlay = new HeatmapCtor({
+          data,
+          map: this.map,
+          radius,
+          opacity,
+          dissipating: kwargs.dissipating !== false,
+          ...(maxIntensity !== undefined ? { maxIntensity } : {}),
+        });
+        this.trackedLayers.set(id, { id, kind: 'heatmap', visible: true, opacity, overlay });
+        this.refreshLayerControl();
+      } catch {
+        // Google Maps JS API v3.65+ removed visualization.HeatmapLayer; fall back to Canvas OverlayView.
+        createCanvasFallback();
+      }
     };
 
     const existingCtor = this.gmaps.visualization?.HeatmapLayer;
@@ -770,14 +917,25 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       const importLib = this.gmaps.importLibrary.bind(this.gmaps);
       this.runDetached(
         'addHeatmap',
-        importLib('visualization').then((viz) => {
-          const Ctor = viz.HeatmapLayer as
-            | (new (options: Record<string, unknown>) => GoogleOverlayInstance)
-            | undefined;
-          if (Ctor) createHeatmap(Ctor);
-        }),
+        importLib('visualization')
+          .then((viz) => {
+            const Ctor = viz.HeatmapLayer as
+              | (new (options: Record<string, unknown>) => GoogleOverlayInstance)
+              | undefined;
+            if (Ctor) {
+              createHeatmap(Ctor);
+            } else {
+              createCanvasFallback();
+            }
+          })
+          .catch(() => {
+            createCanvasFallback();
+          }),
       );
+      return;
     }
+
+    createCanvasFallback();
   }
 
   // -------------------------------------------------------------------------

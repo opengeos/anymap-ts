@@ -422,4 +422,63 @@ describe('GoogleMapsLoader & GoogleMapsRenderer', () => {
     expect(mocks.overlayArr.length).toBe(0);
     expect(el.querySelector('.anymap-googlemaps-layer-control')).toBeNull();
   });
+
+  it('falls back to Canvas OverlayView when visualization.HeatmapLayer throws (Maps JS v3.65+)', async () => {
+    installMockGoogleMaps();
+    const overlayPane = document.createElement('div');
+    let setMapCalledWith: unknown = null;
+    class MockOverlayView {
+      setMap(m: unknown) {
+        setMapCalledWith = m;
+        if (m) this.onAdd();
+        else this.onRemove();
+      }
+      onAdd() {}
+      draw() {}
+      onRemove() {}
+      getPanes() {
+        return { overlayLayer: overlayPane };
+      }
+      getProjection() {
+        return { fromLatLngToDivPixel: () => ({ x: 50, y: 50 }) };
+      }
+    }
+    const gmaps = (globalThis as unknown as { google: { maps: Record<string, unknown> } }).google.maps;
+    gmaps.OverlayView = MockOverlayView;
+    gmaps.visualization = {
+      HeatmapLayer: function () {
+        throw new Error('The Heatmap Layer functionality is no longer available as of version 3.65.');
+      },
+    };
+
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const { model } = createMockModel({
+      _js_calls: [
+        {
+          id: 1,
+          method: 'addHeatmap',
+          args: [],
+          kwargs: {
+            name: 'canvas-heat',
+            data: [[-73.9855, 40.758, 1.0]],
+            radius: 30,
+            opacity: 0.75,
+          },
+        },
+        { id: 2, method: 'addLayerControl', args: [], kwargs: { position: 'top-right' } },
+      ],
+    });
+
+    const renderer = new GoogleMapsRenderer(model, el);
+    await renderer.initialize();
+
+    expect(setMapCalledWith).not.toBeNull();
+    expect(overlayPane.querySelector('canvas')).not.toBeNull();
+    expect(el.querySelector('.anymap-googlemaps-layer-control')?.textContent).toContain('canvas-heat');
+
+    renderer.destroy();
+    expect(setMapCalledWith).toBeNull();
+    expect(overlayPane.querySelector('canvas')).toBeNull();
+  });
 });
