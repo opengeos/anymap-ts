@@ -1393,6 +1393,7 @@ class MapWidget(anywidget.AnyWidget):
                 MapLibreMap,
                 OpenLayersMap,
                 PotreeViewer,
+                RustGISMap,
             )
 
             registry: dict[str, type[MapWidget]] = {
@@ -1406,6 +1407,7 @@ class MapWidget(anywidget.AnyWidget):
                 "potree": PotreeViewer,
                 "geolibre": GeoLibreMap,
                 "googlemaps": GoogleMapsMap,
+                "rustgis": RustGISMap,
             }
             if backend not in registry:
                 raise ValueError(f"Unknown backend in spec: {backend!r}")

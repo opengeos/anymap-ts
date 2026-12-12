@@ -19,7 +19,7 @@
 
 ## Features
 
-- **Ten unified mapping engines** behind a consistent Python `anywidget` API (`MapLibreMap`, `MapboxMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `CesiumMap`, `KeplerGLMap`, `PotreeViewer`, `GeoLibreMap`, `GoogleMapsMap`)
+- **Eleven unified mapping engines** behind a consistent Python `anywidget` API (`MapLibreMap`, `MapboxMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `CesiumMap`, `KeplerGLMap`, `PotreeViewer`, `GeoLibreMap`, `GoogleMapsMap`, `RustGISMap`)
 - **One-line `explore()` and declarative `MapSpec` grammar** accepting GeoDataFrames, pandas/Polars DataFrames, PyArrow Tables, DuckDB relations, xarray DataArrays, GeoJSON, and lists of coordinate dicts
 - **Full-geometry zero-copy GeoArrow binary transport** (`add_geoarrow` for Points, LineStrings, and extruded Polygons/MultiPolygons) plus local spatial vector tiling (`add_local_vector_tiles` or opt-in `add_vector(..., auto_vector_tile=True)` for datasets exceeding 50 MB)
 - **Real-time streaming & interactive data workbench** with WebSocket/SSE/`AsyncIterator` streams and trails (`add_stream_layer`), dockable Attribute Tables (`add_attribute_table`), DuckDB-Wasm Spatial SQL Console (`add_sql_console`), STAC search (`add_stac_search`), 4D Zarr dimension scrubbers (`add_zarr_scrubber`), and Python + WebGL GPU raster band math (`add_band_math_layer`, `add_gpu_band_math`)
@@ -42,6 +42,7 @@
 | **Potree** | `PotreeViewer` | Point clouds | High-density LiDAR visualization (Potree 1.x/2.0) |
 | **GeoLibre** | `GeoLibreMap` | Embedded GIS workbench | Full desktop-style web GIS via `postMessage` bridge |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Satellite/hybrid/terrain imagery, live traffic/transit/bicycling, Street View, heatmaps |
+| **RustGIS** | `RustGISMap` | Embedded WebAssembly GIS | 3D globe, custom EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
 
 See [Choosing a Backend](backend_comparison.md) for the full capability matrix and programmatic discovery (`recommend_backend`).
 
@@ -68,7 +69,7 @@ m
 ## Explore Further
 
 - [Quick Explore & Offline CLI](explore_and_offline.md) for `explore()`, `MapSpec`, and air-gapped `anymap-ts` CLI
-- [Usage Guide](usage.md) for core workflows across all ten backends
+- [Usage Guide](usage.md) for core workflows across all eleven backends
 - [Data Pipelines](data_pipelines.md) for full-geometry GeoArrow, automatic vector tiling, GeoParquet, and DuckDB SQL
 - [Streaming & Data Workbench](streaming_and_workbench.md) for live streams, Attribute Tables, SQL Console, GPU band math, STAC, and 4D Zarr
 - [3D GIS & Reactive Brushing](three_d_and_brushing.md) for `.splat`/`.ply`/`.spz` Gaussian splats, solar/viewshed/3D measurements, indoor floors, and `link_brushing()`

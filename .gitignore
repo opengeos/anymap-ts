@@ -250,3 +250,7 @@ docs/openlayers/*.md
 docs/openlayers/*_files/
 docs/potree/*.md
 docs/potree/*_files/
+docs/googlemaps/*.md
+docs/googlemaps/*_files/
+docs/rustgis/*.md
+docs/rustgis/*_files/

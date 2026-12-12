@@ -25,6 +25,7 @@ const BUDGETS_MB = {
   'leaflet.js': 0.35,
   'geolibre.js': 0.1,
   'googlemaps.js': 0.1,
+  'rustgis.js': 0.1,
   'keplergl.js': 0.1,
   'maplibre.css': 0.6,
   'mapbox.css': 0.45,

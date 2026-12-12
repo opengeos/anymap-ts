@@ -1,6 +1,6 @@
 # anymap-ts
 
-A comprehensive Python and TypeScript interactive mapping library built on [anywidget](https://anywidget.dev/). Create GPU-accelerated 2D/3D maps, live analytical workbenches, scrollytelling stories, and publication-ready print layouts across **ten mapping engines** (MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, GeoLibre, and Google Maps) with one unified API.
+A comprehensive Python and TypeScript interactive mapping library built on [anywidget](https://anywidget.dev/). Create GPU-accelerated 2D/3D maps, live analytical workbenches, scrollytelling stories, and publication-ready print layouts across **eleven mapping engines** (MapLibre GL JS, Mapbox GL JS, Leaflet, OpenLayers, DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, and RustGIS) with one unified API.
 
 [![image](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/opengeos/anymap-ts/blob/main)
 [![notebook-link](https://img.shields.io/badge/notebook-link-e2d610?logo=jupyter&logoColor=white)](https://notebook.link/github/opengeos/anymap-ts/)
@@ -19,7 +19,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 ## Key Capabilities
 
 - **One-line `explore()` and declarative `MapSpec`**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in a single call, or compose JSON-serializable `MapSpec` / `Layer` / `Encoding` definitions.
-- **Ten unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, and Google Maps behind a shared `MapWidget` protocol (`recommend_backend()`).
+- **Eleven unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, and RustGIS behind a shared `MapWidget` protocol (`recommend_backend()`).
 - **Zero-copy GeoArrow binary transport & local vector tiling**: Stream Points, LineStrings, and extruded Polygons/MultiPolygons directly over binary anywidget comm buffers (`add_geoarrow()`) with zero JSON round-tripping, and tile oversized local datasets (> 50 MB) via `add_local_vector_tiles()` or opt-in `add_vector(..., auto_vector_tile=True)`.
 - **Real-time streaming & interactive data workbench**: Render WebSocket, SSE, `AsyncIterator`, and Python-pushed feeds with bounded GPU ring buffers and trails (`add_stream_layer()`), inspect data with dockable Attribute Tables (`add_attribute_table()`), run DuckDB-Wasm spatial SQL (`add_sql_console()`, `add_geoparquet()`), search STAC catalogs (`add_stac_search()`), scrub 4D Zarr dimensions (`add_zarr_scrubber()`), and compute safe Python or WebGL GPU raster band math (`add_band_math_layer()`, `add_gpu_band_math()`).
 - **Next-gen 3D GIS & universal reactive brushing**: Render anisotropic 3D Gaussian Splats (`.splat`, `.ply`, `.spz`), run solar shadow lighting (`solar_position()`, `add_sun_control()`), 3D viewsheds (`compute_viewshed()`, `add_viewshed()`), 3D distance/slope/cut-fill volume measurements, indoor floor switching (`add_indoor_control()`), and cross-backend Box/Lasso selection + brushing (`add_selection_control()`, `link_brushing()`).
@@ -40,6 +40,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 | **Potree** | `PotreeViewer` | Point cloud renderer | High-density LiDAR visualization (Potree 1.x / 2.0) |
 | **GeoLibre** | `GeoLibreMap` | Embedded web GIS workbench | Full desktop-style web GIS via `postMessage` bridge & `.geolibre.json` export |
 | **Google Maps** | `GoogleMapsMap` | Google Maps JS API (CDN) | Roadmap/Satellite/Hybrid/Terrain, live traffic/transit/bicycling, Street View, heatmaps |
+| **RustGIS** | `RustGISMap` | Embedded RustGIS WebAssembly GIS | 3D globe, Equal Earth/Robinson/EPSG projections, COG/PMTiles/Zarr, `.rgis` project sync |
 
 ## Installation
 
@@ -194,6 +195,7 @@ anymap-ts serve ./offline-assets --port 8765
 | `MAPBOX_TOKEN` | `MapboxMap`, `KeplerGLMap` | Mapbox access token |
 | `CESIUM_TOKEN` | `CesiumMap` | Cesium Ion access token |
 | `GOOGLE_MAPS_API_KEY` | `GoogleMapsMap`, `CesiumMap` | Google Maps JS API key (restrict by HTTP referrer in Google Cloud Console; also used optionally for Cesium Google 3D Tiles) |
+| `RUSTGIS_WEB_URL` | `RustGISMap` | Optional self-hosted or local RustGIS web app URL (defaults to `https://web.rustgis.app/`) |
 | `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
 
@@ -238,4 +240,5 @@ MIT License. See [LICENSE](LICENSE) for details.
 - [Potree](https://potree.github.io/)
 - [GeoLibre](https://geolibre.app/)
 - [Google Maps Platform](https://developers.google.com/maps)
+- [RustGIS](https://rustgis.app/)
 - [anywidget](https://anywidget.dev/)
