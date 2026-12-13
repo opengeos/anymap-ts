@@ -189,6 +189,27 @@ describe('isAllowedHttpsOrLocalhostUrl', () => {
     } finally {
       fileSpy.mockRestore();
     }
+
+    // Same-origin non-loopback http: is allowed (e.g. LAN Jupyter server)
+    const origLocation = window.location;
+    const lanBaseSpy = vi
+      .spyOn(document, 'baseURI', 'get')
+      .mockReturnValue('http://192.168.1.10:8888/lab/tree/nb.ipynb');
+    try {
+      Object.defineProperty(window, 'location', {
+        value: { ...origLocation, origin: 'http://192.168.1.10:8888' },
+        configurable: true,
+      });
+      expect(isAllowedHttpsOrLocalhostUrl('./plugin.js')).toBe(true);
+      expect(isAllowedHttpsOrLocalhostUrl('http://192.168.1.10:8888/static/a.js')).toBe(true);
+      expect(isAllowedHttpsOrLocalhostUrl('http://192.168.1.99:8888/static/a.js')).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        value: origLocation,
+        configurable: true,
+      });
+      lanBaseSpy.mockRestore();
+    }
   });
 });
 

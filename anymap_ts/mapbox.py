@@ -1739,7 +1739,12 @@ class MapboxMap(
         *,
         include_api_key: bool = False,
     ) -> str | None:
-        """Export the map to standalone HTML with ``access_token`` redacted by default."""
+        """Export the map to standalone HTML with ``access_token`` redacted by default.
+
+        Pass ``include_api_key=True`` if you explicitly want the Mapbox access
+        token embedded in the exported HTML file so basemap tiles render
+        offline without supplying a token externally.
+        """
         prev = self._include_api_key_in_html
         self._include_api_key_in_html = bool(include_api_key)
         try:

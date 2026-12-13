@@ -778,7 +778,12 @@ class CesiumMap(MapWidget):
         *,
         include_api_key: bool = False,
     ) -> str | None:
-        """Export the globe to standalone HTML with ``access_token`` redacted by default."""
+        """Export the globe to standalone HTML with ``access_token`` redacted by default.
+
+        Pass ``include_api_key=True`` if you explicitly want the Cesium Ion
+        access token embedded in the exported HTML file so Ion terrain and
+        imagery render without supplying a token externally.
+        """
         prev = self._include_api_key_in_html
         self._include_api_key_in_html = bool(include_api_key)
         try:

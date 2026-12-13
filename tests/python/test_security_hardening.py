@@ -514,6 +514,24 @@ class TestMcpHardening:
             "http://169.254.169.254/latest/meta-data/", allowed_uri
         )
 
+        # Per-host cache inside route guard avoids redundant DNS lookups per tile
+        dns_calls = 0
+
+        def counting_dns(*args, **kwargs):
+            nonlocal dns_calls
+            dns_calls += 1
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", counting_dns)
+        host_cache: dict[str, bool] = {}
+        assert MapMcpServer._is_allowed_playwright_request(
+            "https://tiles.example.org/0/0/0.png", allowed_uri, host_cache
+        )
+        assert MapMcpServer._is_allowed_playwright_request(
+            "https://tiles.example.org/1/0/0.png", allowed_uri, host_cache
+        )
+        assert dns_calls == 1
+
     def test_mcp_daemon_threads_and_explore_data_schema_enum(
         self, tmp_path: Path
     ) -> None:

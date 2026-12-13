@@ -151,11 +151,12 @@ function sanitizeSrcset(value: string): string | null {
 }
 
 /**
- * Return true only for `https:` URLs or loopback `http:` URLs
- * (`localhost`, `127.0.0.1`, `[::1]`). Relative URLs (`./`, `../`, or a single
- * leading `/` excluding `//` and `/\`) are resolved against `document.baseURI`
- * when available before checking the resulting protocol and host. Rejects
- * `javascript:`, `data:`, `blob:`, `file:`, and non-loopback `http:` URLs.
+ * Return true only for `https:` URLs, same-origin `http:` URLs, or loopback
+ * `http:` URLs (`localhost`, `127.0.0.1`, `[::1]`). Relative URLs (`./`,
+ * `../`, or a single leading `/` excluding `//` and `/\`) are resolved against
+ * `document.baseURI` when available before checking the resulting protocol and
+ * host. Rejects `javascript:`, `data:`, `blob:`, `file:`, and cross-origin
+ * non-loopback `http:` URLs.
  */
 export function isAllowedHttpsOrLocalhostUrl(url: unknown): boolean {
   if (typeof url !== 'string') return false;
@@ -182,7 +183,8 @@ export function isAllowedHttpsOrLocalhostUrl(url: unknown): boolean {
     return Boolean(parsed.hostname);
   }
   if (parsed.protocol === 'http:') {
-    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
+    const sameOrigin = typeof location !== 'undefined' && parsed.origin === location.origin;
+    return sameOrigin || LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
   }
   return false;
 }

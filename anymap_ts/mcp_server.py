@@ -547,7 +547,11 @@ class MapMcpServer:
         return str(widget.to_html(title=title) or "")
 
     @staticmethod
-    def _is_allowed_playwright_request(url: str, allowed_file_uri: str) -> bool:
+    def _is_allowed_playwright_request(
+        url: str,
+        allowed_file_uri: str,
+        host_cache: dict[str, bool] | None = None,
+    ) -> bool:
         """Allow only the temporary local HTML document, data:/blob:, and public HTTP(S) URLs."""
         cleaned = (url or "").strip()
         if not cleaned:
@@ -559,11 +563,27 @@ class MapMcpServer:
             base_uri = cleaned.split("#", 1)[0].split("?", 1)[0]
             return base_uri == allowed_file_uri
         if low.startswith(("http://", "https://")):
+            host_key: str | None = None
+            if host_cache is not None:
+                try:
+                    parsed = urllib.parse.urlsplit(cleaned)
+                    _ = parsed.port
+                    host_key = (parsed.hostname or "").strip().lower()
+                except ValueError:
+                    return False
+                if not host_key:
+                    return False
+                cached = host_cache.get(host_key)
+                if cached is not None:
+                    return cached
             try:
                 validate_public_http_url(cleaned, require_dns=True)
-                return True
+                allowed = True
             except ValueError:
-                return False
+                allowed = False
+            if host_cache is not None and host_key:
+                host_cache[host_key] = allowed
+            return allowed
         return False
 
     @classmethod
@@ -575,10 +595,11 @@ class MapMcpServer:
         remains for attacker-controlled DNS resolvers.
         """
         allowed_uri = html_path.resolve().as_uri()
+        host_cache: dict[str, bool] = {}
 
         def _handle_route(route: Any) -> None:
             req_url = str(getattr(route.request, "url", "") or "")
-            if cls._is_allowed_playwright_request(req_url, allowed_uri):
+            if cls._is_allowed_playwright_request(req_url, allowed_uri, host_cache):
                 route.continue_()
             else:
                 route.abort("blockedbyclient")
