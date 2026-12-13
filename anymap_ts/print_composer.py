@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .export import _safe_css_color
+
 
 def compute_scale_bar(
     lat: float,
@@ -347,30 +349,7 @@ class PrintLayout:
         self._explicit_bounds = list(bounds) if bounds is not None else None
 
     def _resolved_bounds(self) -> list[float]:
-        if self._explicit_bounds and len(self._explicit_bounds) == 4:
-            return [float(b) for b in self._explicit_bounds]
-        primary = self.maps[0]
-        cur = getattr(primary, "current_bounds", None)
-        if isinstance(cur, (list, tuple)) and len(cur) == 4:
-            return [float(b) for b in cur]
-        center = getattr(primary, "current_center", None) or getattr(
-            primary, "center", [-122.4, 37.8]
-        )
-        has_live = bool(getattr(primary, "current_center", None))
-        raw_zoom = (
-            getattr(primary, "current_zoom", None)
-            if has_live and getattr(primary, "current_zoom", None) is not None
-            else getattr(primary, "zoom", None)
-        )
-        zoom = 10.0 if raw_zoom is None else float(raw_zoom)
-        span = 360.0 / (2.0 ** max(1.0, zoom))
-        lng, lat = float(center[0]), float(center[1])
-        return [
-            max(-180.0, lng - span),
-            max(-85.0, lat - span * 0.6),
-            min(180.0, lng + span),
-            min(85.0, lat + span * 0.6),
-        ]
+        return _resolved_bounds_for_map(self.maps[0], self._explicit_bounds)
 
     def _scale_info(self) -> dict[str, Any]:
         primary = self.maps[0]
@@ -492,7 +471,7 @@ class PrintLayout:
             )
             for idx, item in enumerate(self.legend_items):
                 iy = ly + 24 + idx * 18
-                color = html_lib.escape(str(item.get("color", "#3388ff")))
+                color = _safe_css_color(item.get("color", "#3388ff"))
                 label = html_lib.escape(str(item.get("label", "")))
                 parts.append(
                     f'  <rect x="{lx + 8}" y="{iy}" width="12" height="10" fill="{color}" stroke="#475569" stroke-width="0.5" />'
@@ -535,7 +514,7 @@ class PrintLayout:
         legend_html = ""
         if self.legend_items:
             rows = "".join(
-                f'<div class="print-leg-row"><span class="print-swatch" style="background:{html_lib.escape(str(i.get("color", "#3388ff")))}"></span>'
+                f'<div class="print-leg-row"><span class="print-swatch" style="background:{_safe_css_color(i.get("color", "#3388ff"))}"></span>'
                 f'<span>{html_lib.escape(str(i.get("label", "")))}</span></div>'
                 for i in self.legend_items
             )
@@ -640,35 +619,26 @@ class PrintLayout:
         playwright_err: Exception | None = None
         if not vector_only:
             try:
-                from playwright.sync_api import sync_playwright
+                from .export import _render_via_playwright_python
 
                 html_doc = self.to_html()
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".html", encoding="utf-8", delete=False
-                ) as tmp:
-                    tmp.write(html_doc)
-                    tmp_path = Path(tmp.name)
-                try:
-                    with sync_playwright() as p:
-                        browser = p.chromium.launch()
-                        try:
-                            page = browser.new_page(
-                                viewport={"width": self.width, "height": self.height}
-                            )
-                            page.goto(tmp_path.as_uri(), wait_until="load")
-                            if wait_ms > 0:
-                                page.wait_for_timeout(wait_ms)
-                            page.pdf(
-                                path=str(out),
-                                width=f"{self.width}px",
-                                height=f"{self.height}px",
-                                print_background=True,
-                            )
-                        finally:
-                            browser.close()
-                finally:
-                    tmp_path.unlink(missing_ok=True)
-                return out
+                with tempfile.TemporaryDirectory(prefix="anymap_print_") as tmpdir:
+                    tmp_path = Path(tmpdir) / "layout.html"
+                    tmp_path.write_text(html_doc, encoding="utf-8")
+                    ok, err_detail = _render_via_playwright_python(
+                        tmp_path,
+                        out,
+                        width=self.width,
+                        height=self.height,
+                        device_scale_factor=1.0,
+                        wait_ms=wait_ms,
+                        as_pdf=True,
+                    )
+                if ok:
+                    return out
+                playwright_err = RuntimeError(
+                    err_detail or "Playwright PDF export failed"
+                )
             except Exception as exc:
                 playwright_err = exc
 

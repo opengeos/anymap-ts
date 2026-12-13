@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .mixins import DataPipelineMixin, GLDeckOverlayMixin
 from .ogc import OGCMixin
@@ -147,6 +147,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
     )
     _from_dict_disable_default_controls = True
     _default_text_color: tuple[int, int, int, int] = (255, 255, 255, 255)
+
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
+        """Use the code-split DeckGL CDN entry with flat-bundle fallback."""
+        js_name, css_name, _ = super()._cdn_asset_paths()
+        if js_name != "deckgl.js":
+            return (js_name, css_name, None)
+        return ("cdn/deckgl.js", css_name, "deckgl.js")
 
     def _register_deck_layer(
         self, layer_id: str, layer_type: str, deck_type: str | None = None
@@ -444,12 +452,19 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **kwargs: Additional layer props.
         """
         layer_id = name or self._next_id("geojson")
-        if (
-            isinstance(data, (str, Path))
-            and not str(data).startswith(("http://", "https://"))
-            and Path(data).exists()
-            and Path(data).suffix.lower() not in (".geojson", ".json")
+        is_local_non_geojson = False
+        if isinstance(data, (str, Path)) and not str(data).startswith(
+            ("http://", "https://")
         ):
+            try:
+                p = Path(data)
+                is_local_non_geojson = p.exists() and p.suffix.lower() not in (
+                    ".geojson",
+                    ".json",
+                )
+            except OSError:
+                is_local_non_geojson = False
+        if is_local_non_geojson:
             processed_data = to_geojson(data)
         else:
             processed_data = self._process_deck_data(data)
@@ -496,13 +511,21 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **kwargs: Additional props passed to :meth:`add_geojson_layer`.
         """
         layer_id = name or self._next_id("vector")
+        is_local_geojson = False
+        if isinstance(data, (str, Path)) and not str(data).startswith(
+            ("http://", "https://")
+        ):
+            try:
+                p = Path(data)
+                is_local_geojson = p.exists() and p.suffix.lower() in (
+                    ".geojson",
+                    ".json",
+                )
+            except OSError:
+                is_local_geojson = False
         if isinstance(data, str) and data.startswith(("http://", "https://")):
             geojson: Any = data
-        elif (
-            isinstance(data, (str, Path))
-            and Path(data).exists()
-            and Path(data).suffix.lower() in (".geojson", ".json")
-        ):
+        elif is_local_geojson:
             geojson = self._process_deck_data(data)
         else:
             geojson = to_geojson(data)
@@ -1562,6 +1585,17 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         Args:
             layer_id: Layer identifier to remove.
         """
+        from .vector_tiles import unregister_local_vector_layer
+
+        layer_meta = self._layers.get(layer_id)
+        server_key = (
+            str(layer_meta["server_key"])
+            if isinstance(layer_meta, dict) and layer_meta.get("server_key")
+            else layer_id
+        )
+        unregister_local_vector_layer(server_key)
+        if server_key != layer_id:
+            unregister_local_vector_layer(layer_id)
         if layer_id in self._deck_layers:
             layers = dict(self._deck_layers)
             del layers[layer_id]
@@ -1613,6 +1647,18 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
     def clear_layers(self) -> None:
         """Remove all deck.gl data layers (keeping basemaps)."""
+        from .vector_tiles import unregister_local_vector_layer
+
+        keys_to_unregister: set[str] = set()
+        for lid in set(self._deck_layers) | {
+            k for k, v in self._layers.items() if v.get("type") != "basemap"
+        }:
+            meta = self._layers.get(lid)
+            if isinstance(meta, dict) and meta.get("server_key"):
+                keys_to_unregister.add(str(meta["server_key"]))
+            keys_to_unregister.add(lid)
+        for key in keys_to_unregister:
+            unregister_local_vector_layer(key)
         self._deck_layers = {}
         self._layers = {
             k: v for k, v in self._layers.items() if v.get("type") == "basemap"
@@ -2015,7 +2061,11 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         if isinstance(data, (str, Path)):
             path = Path(data)
-            if path.exists() and path.suffix.lower() in [".geojson", ".json"]:
+            try:
+                path_exists = path.exists()
+            except OSError:
+                path_exists = False
+            if path_exists and path.suffix.lower() in [".geojson", ".json"]:
                 with open(path, encoding="utf-8") as f:
                     return json.load(f)
             return str(data)
@@ -2046,9 +2096,13 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             "hover_tooltip": self.hover_tooltip,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "controls": _redact_controls_for_export(self._controls),
-            "deckLayers": self._deck_layers,
-            "js_calls": _redact_calls_for_export(self._get_export_js_calls()),
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "controls": _redact_sensitive_mapping(
+                _redact_controls_for_export(self._controls)
+            ),
+            "deckLayers": _redact_sensitive_mapping(dict(self._deck_layers)),
+            "js_calls": _redact_calls(
+                _redact_calls_for_export(self._get_export_js_calls())
+            ),
         }
         return self._generate_bundle_html(state)

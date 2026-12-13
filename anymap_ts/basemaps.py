@@ -18,6 +18,8 @@ def get_basemap_url(name: str) -> tuple[str, str]:
         ValueError: If basemap name is not found
     """
     # Handle shortcuts
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Unknown basemap: {name!r}")
     if name in BASEMAP_SHORTCUTS:
         name = BASEMAP_SHORTCUTS[name]
 
@@ -25,11 +27,19 @@ def get_basemap_url(name: str) -> tuple[str, str]:
     parts = name.split(".")
     provider = xyz
     for part in parts:
+        if not part or part.startswith("_"):
+            raise ValueError(f"Unknown basemap: {name}")
         provider = getattr(provider, part, None)
         if provider is None:
             raise ValueError(f"Unknown basemap: {name}")
 
-    url = provider.build_url()
+    build_url = getattr(provider, "build_url", None)
+    if not callable(build_url):
+        raise ValueError(
+            f"Unknown basemap: {name!r} is a provider group, not a tile provider"
+        )
+
+    url = build_url()
     attribution = provider.get("attribution", "")
 
     return url, attribution
@@ -87,6 +97,6 @@ def get_maplibre_style(name: str) -> str:
     if name_lower in MAPLIBRE_STYLES:
         return MAPLIBRE_STYLES[name_lower]
     # Assume it's already a URL
-    if name.startswith("http"):
+    if name.startswith(("http://", "https://")):
         return name
     raise ValueError(f"Unknown MapLibre style: {name}")

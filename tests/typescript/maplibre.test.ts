@@ -3,56 +3,22 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as maplibregl from 'maplibre-gl';
 import { createMockModel, MockModel } from './helpers/mockModel';
+import { MapLibreRenderer } from '../../src/maplibre/MapLibreRenderer';
+import maplibreModule from '../../src/maplibre/index';
 
-// Mock the MapLibreRenderer as a class so `new MapLibreRenderer()` works
-vi.mock('../../src/maplibre/MapLibreRenderer', () => {
-  class MockMapLibreRenderer {
-    public model: any;
-    public el: any;
-    private container: HTMLDivElement;
-    public initialize: ReturnType<typeof vi.fn>;
-    public destroy: ReturnType<typeof vi.fn>;
-
-    constructor(model: any, el: any) {
-      this.model = model;
-      this.el = el;
-
-      this.container = document.createElement('div');
-      this.container.className = 'maplibregl-map';
-      this.container.style.width = model.get('width') || '100%';
-      this.container.style.height = model.get('height') || '400px';
-
-      const canvas = document.createElement('canvas');
-      canvas.className = 'maplibregl-canvas';
-      this.container.appendChild(canvas);
-
-      this.initialize = vi.fn(async () => {
-        el.appendChild(this.container);
-        // Simulate the real renderer registering model listeners
-        model.on('change:center', () => {});
-        model.on('change:zoom', () => {});
-        model.on('change:style', () => {});
-        model.on('change:_js_calls', () => {});
-      });
-
-      this.destroy = vi.fn(() => {
-        this.container.remove();
-      });
-    }
-  }
-
-  return { MapLibreRenderer: MockMapLibreRenderer };
-});
-
-describe('MapLibre anywidget render', () => {
+describe('MapLibreRenderer and anywidget render', () => {
   let model: MockModel;
   let el: HTMLElement;
 
   beforeEach(() => {
+    vi.clearAllMocks();
     model = createMockModel({
       width: '100%',
       height: '500px',
+      center: [-122.4, 37.8],
+      zoom: 10,
       style: 'https://demotiles.maplibre.org/style.json',
     });
     el = document.createElement('div');
@@ -63,117 +29,142 @@ describe('MapLibre anywidget render', () => {
     el.remove();
   });
 
-  it('render() creates a container inside el', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
+  it('render() creates a MapLibre container inside el with model dimensions', async () => {
     const cleanup = maplibreModule.render({ model: model as any, el });
 
     await vi.waitFor(() => {
-      expect(el.querySelector('.maplibregl-map')).not.toBeNull();
+      expect(el.firstElementChild).not.toBeNull();
     });
 
-    cleanup();
-  });
-
-  it('container has correct dimensions from model', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-    const cleanup = maplibreModule.render({ model: model as any, el });
-
-    await vi.waitFor(() => {
-      const container = el.querySelector('.maplibregl-map') as HTMLElement;
-      expect(container).not.toBeNull();
-      expect(container.style.width).toBe('100%');
-      expect(container.style.height).toBe('500px');
-    });
-
-    cleanup();
-  });
-
-  it('cleanup function removes the renderer', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-    const cleanup = maplibreModule.render({ model: model as any, el });
-
-    await vi.waitFor(() => {
-      expect(el.querySelector('.maplibregl-map')).not.toBeNull();
-    });
+    const container = el.firstElementChild as HTMLElement;
+    expect(container.style.width).toBe('100%');
+    expect(container.style.height).toBe('500px');
+    expect(el._mapRenderer).toBeInstanceOf(MapLibreRenderer);
+    expect(typeof cleanup).toBe('function');
 
     cleanup();
     expect(el._mapRenderer).toBeUndefined();
   });
 
   it('re-render cleans up the previous instance', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-
-    // First render
     maplibreModule.render({ model: model as any, el });
     await vi.waitFor(() => {
-      expect(el.querySelector('.maplibregl-map')).not.toBeNull();
+      expect(el._mapRenderer).toBeInstanceOf(MapLibreRenderer);
     });
 
-    const firstRenderer = el._mapRenderer;
+    const firstRenderer = el._mapRenderer!;
+    const destroySpy = vi.spyOn(firstRenderer, 'destroy');
 
-    // Second render on same element
     const cleanup2 = maplibreModule.render({ model: model as any, el });
     await vi.waitFor(() => {
       expect(el._mapRenderer).not.toBe(firstRenderer);
     });
 
-    // First renderer should have been destroyed
-    expect(firstRenderer!.destroy).toHaveBeenCalled();
-
+    expect(destroySpy).toHaveBeenCalledTimes(1);
     cleanup2();
   });
 
-  it('render creates a canvas element inside the map container', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-    const cleanup = maplibreModule.render({ model: model as any, el });
-
-    await vi.waitFor(() => {
-      const canvas = el.querySelector('.maplibregl-canvas');
-      expect(canvas).not.toBeNull();
-      expect(canvas!.tagName).toBe('CANVAS');
-    });
-
-    cleanup();
-  });
-
-  it('stores renderer on el._mapRenderer', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-    const cleanup = maplibreModule.render({ model: model as any, el });
-
-    expect(el._mapRenderer).toBeDefined();
-
-    cleanup();
-  });
-
-  it('model listeners are registered for key traits after render', async () => {
-    // Before render, no listeners
+  it('registers model trait listeners after initialization', async () => {
     expect(model.getListeners().size).toBe(0);
+    const renderer = new MapLibreRenderer(model as any, el);
+    await renderer.initialize();
 
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-    const cleanup = maplibreModule.render({ model: model as any, el });
-
-    // Wait for async initialize to complete
-    await vi.waitFor(() => {
-      expect(el.querySelector('.maplibregl-map')).not.toBeNull();
-    });
-
-    // After render, listeners should be registered for key traits
     const listeners = model.getListeners();
-    expect(listeners.size).toBeGreaterThan(0);
     expect(listeners.has('change:center')).toBe(true);
     expect(listeners.has('change:zoom')).toBe(true);
     expect(listeners.has('change:style')).toBe(true);
     expect(listeners.has('change:_js_calls')).toBe(true);
 
-    cleanup();
+    renderer.destroy();
   });
 
-  it('render returns a cleanup function', async () => {
-    const { default: maplibreModule } = await import('../../src/maplibre/index');
-    const cleanup = maplibreModule.render({ model: model as any, el });
+  it('executes real renderer method handlers (flyTo, fitBounds, addSource, addLayer, setVisibility, removeLayer)', async () => {
+    const renderer = new MapLibreRenderer(model as any, el);
+    await renderer.initialize();
 
-    expect(typeof cleanup).toBe('function');
+    const mapInstance = (maplibregl.Map as any).mock.results[0].value;
+    const sources = new Map<string, any>();
+    const layers = new Map<string, any>();
+    mapInstance.addSource.mockImplementation((id: string, cfg: any) => {
+      sources.set(id, cfg);
+    });
+    mapInstance.getSource.mockImplementation((id: string) => sources.get(id) ?? null);
+    mapInstance.addLayer.mockImplementation((cfg: any) => {
+      layers.set(cfg.id, cfg);
+    });
+    mapInstance.getLayer.mockImplementation((id: string) => layers.get(id) ?? null);
+    mapInstance.removeLayer.mockImplementation((id: string) => {
+      layers.delete(id);
+    });
 
-    cleanup();
+    model.set('_js_calls', [
+      { id: 1, method: 'flyTo', args: [-74.0, 40.7], kwargs: { zoom: 12, duration: 500 } },
+      { id: 2, method: 'fitBounds', args: [[-122.5, 37.7, -122.3, 37.9]], kwargs: { padding: 20 } },
+      {
+        id: 3,
+        method: 'addSource',
+        args: ['cities-src'],
+        kwargs: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        },
+      },
+      {
+        id: 4,
+        method: 'addLayer',
+        args: [],
+        kwargs: { id: 'cities-layer', type: 'circle', source: 'cities-src' },
+      },
+      { id: 5, method: 'setVisibility', args: ['cities-layer', false], kwargs: {} },
+      { id: 6, method: 'setOpacity', args: ['cities-layer', 0.4], kwargs: {} },
+      { id: 7, method: 'removeLayer', args: ['cities-layer'], kwargs: {} },
+    ]);
+    model.trigger('change:_js_calls');
+
+    expect(mapInstance.flyTo).toHaveBeenCalledWith(
+      expect.objectContaining({ center: [-74.0, 40.7], zoom: 12 }),
+    );
+    expect(mapInstance.fitBounds).toHaveBeenCalled();
+    expect(mapInstance.addSource).toHaveBeenCalledWith(
+      'cities-src',
+      expect.objectContaining({ type: 'geojson' }),
+    );
+    expect(mapInstance.addLayer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'cities-layer', type: 'circle' }),
+      undefined,
+    );
+    expect(mapInstance.setLayoutProperty).toHaveBeenCalledWith(
+      'cities-layer',
+      'visibility',
+      'none',
+    );
+    expect(mapInstance.setPaintProperty).toHaveBeenCalledWith(
+      'cities-layer',
+      'circle-opacity',
+      0.4,
+    );
+    expect(mapInstance.removeLayer).toHaveBeenCalledWith('cities-layer');
+
+    renderer.destroy();
+    expect(mapInstance.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds and removes markers through the real MapLibreRenderer', async () => {
+    const renderer = new MapLibreRenderer(model as any, el);
+    await renderer.initialize();
+
+    model.set('_js_calls', [
+      { id: 1, method: 'addMarker', args: [-122.4, 37.8], kwargs: { id: 'm1', popup: 'SF' } },
+      { id: 2, method: 'removeMarker', args: ['m1'], kwargs: {} },
+    ]);
+    model.trigger('change:_js_calls');
+
+    expect(maplibregl.Marker).toHaveBeenCalled();
+    const markerInst = (maplibregl.Marker as any).mock.results[0].value;
+    expect(markerInst.setLngLat).toHaveBeenCalledWith([-122.4, 37.8]);
+    expect(markerInst.addTo).toHaveBeenCalled();
+    expect(markerInst.remove).toHaveBeenCalled();
+
+    renderer.destroy();
   });
 });

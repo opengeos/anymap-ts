@@ -250,9 +250,40 @@ describe('GlobeGLRenderer', () => {
 
     // Mixed GeoJSON companion points are removed alongside polygons
     expect(mocks.calls.pointsData.at(-1)?.[0]).toHaveLength(1);
-    model.set('_js_calls', [{ id: 4, method: 'removeLayer', args: ['mixed'], kwargs: {} }]);
+    model.set('_js_calls', [
+      { id: 4, method: 'removeLayer', args: ['mixed'], kwargs: {} },
+      { id: 5, method: 'fitBounds', args: [[-10, 20, 30, 60]], kwargs: { duration: 800 } },
+    ]);
     expect(mocks.calls.pointsData.at(-1)?.[0]).toHaveLength(0);
     expect(mocks.calls.polygonsData.at(-1)?.[0]).toHaveLength(0);
+    const fitPov = mocks.calls.pointOfView.at(-1);
+    expect(fitPov?.[0]).toMatchObject({ lng: 10, lat: 40 });
+    expect(fitPov?.[1]).toBe(800);
+
+    // Antimeridian-crossing bounds normalize east += 360 and wrap midpoint to [-180, 180]
+    model.set('_js_calls', [
+      { id: 6, method: 'fitBounds', args: [[170, -10, -170, 10]], kwargs: { duration: 400 } },
+    ]);
+    const antiSymPov = mocks.calls.pointOfView.at(-1)?.[0] as {
+      lng: number;
+      lat: number;
+      altitude: number;
+    };
+    expect(antiSymPov.lng).toBe(180);
+    expect(antiSymPov.lat).toBe(0);
+    expect(antiSymPov.altitude).toBeCloseTo(zoomToAltitude(Math.log2(360 / 20)), 5);
+
+    model.set('_js_calls', [
+      { id: 7, method: 'fitBounds', args: [[170, -10, -160, 10]], kwargs: { duration: 400 } },
+    ]);
+    const antiWrapPov = mocks.calls.pointOfView.at(-1)?.[0] as {
+      lng: number;
+      lat: number;
+      altitude: number;
+    };
+    expect(antiWrapPov.lng).toBe(-175);
+    expect(antiWrapPov.lat).toBe(0);
+    expect(antiWrapPov.altitude).toBeCloseTo(zoomToAltitude(Math.log2(360 / 30)), 5);
 
     renderer.destroy();
   });

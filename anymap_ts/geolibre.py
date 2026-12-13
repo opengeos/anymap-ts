@@ -9,8 +9,10 @@ from typing import Any
 
 import traitlets
 
+from ._http_security import validate_http_url_scheme
 from .base import (
     MapWidget,
+    _redact_calls,
     _redact_sensitive_mapping,
     _redact_sensitive_value,
     _redact_url_secrets,
@@ -139,6 +141,7 @@ class GeoLibreMap(MapWidget):
             raise ValueError(
                 f"Invalid theme {theme!r}. Expected one of {_VALID_THEMES}."
             )
+        app_url = validate_http_url_scheme(app_url)
 
         project_url = ""
         project_data: dict[str, Any] = {}
@@ -658,7 +661,7 @@ class GeoLibreMap(MapWidget):
         opts = spec.get("geolibre_options")
         if isinstance(opts, dict):
             if opts.get("app_url"):
-                widget.app_url = str(opts["app_url"])
+                widget.app_url = validate_http_url_scheme(str(opts["app_url"]))
             if "layout" in opts:
                 widget.layout = str(opts["layout"])
             if "maponly" in opts:
@@ -696,20 +699,21 @@ class GeoLibreMap(MapWidget):
             "pitch": self.pitch,
             "width": self.width,
             "height": self.height,
-            "app_url": self.app_url,
+            "app_url": _redact_url_secrets(self.app_url),
             "layout": self.layout,
             "maponly": self.maponly,
             "theme": self.theme,
             "renderer": self.renderer,
-            "project_url": self.project_url,
-            "project_data": self.project_data,
-            "initial_data": self.initial_data,
+            "project_url": _redact_url_secrets(self.project_url),
+            "project_data": _redact_sensitive_mapping(dict(self.project_data)),
+            "initial_data": _redact_sensitive_value(list(self.initial_data)),
             "crs": self.crs,
             "plugins": self.plugins,
-            "extra_params": self.extra_params,
+            "extra_params": _redact_sensitive_mapping(dict(self.extra_params)),
             "_initial_view": self._initial_view,
             "_view_sync_seq": self._view_sync_seq,
-            "layers": self._layers,
-            "js_calls": self._js_calls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
+            "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

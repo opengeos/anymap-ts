@@ -1383,7 +1383,11 @@ class GLDeckOverlayMixin:
         # Handle file paths
         if isinstance(data, (str, Path)):
             path = Path(data)
-            if path.exists():
+            try:
+                path_exists = path.exists()
+            except OSError:
+                path_exists = False
+            if path_exists:
                 try:
                     import geopandas as gpd
 

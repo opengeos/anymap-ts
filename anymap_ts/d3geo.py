@@ -9,7 +9,7 @@ from typing import Any
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
-from .utils import fetch_geojson, to_geojson
+from .utils import fetch_geojson, load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -207,11 +207,7 @@ class D3GeoMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _load_fc(self, data: dict[str, Any] | str | Path) -> dict[str, Any]:
-        if isinstance(data, str) and (
-            data.startswith("http://") or data.startswith("https://")
-        ):
-            return fetch_geojson(data)
-        return to_geojson(data)
+        return load_feature_collection(data)
 
     def add_geojson(
         self,
@@ -265,9 +261,19 @@ class D3GeoMap(MapWidget):
         opacity: float = 0.9,
         fit_bounds: bool = False,
     ) -> str:
-        """Add a TopoJSON topology (dict or local JSON file) decoded client-side via ``topojson-client``."""
-        if isinstance(topology, (str, Path)):
-            topo_dict = json.loads(Path(topology).read_text(encoding="utf-8"))
+        """Add a TopoJSON topology (dict, URL, JSON string, or local JSON file) decoded client-side via ``topojson-client``."""
+        if isinstance(topology, str) and topology.startswith(("http://", "https://")):
+            topo_dict = fetch_geojson(topology)
+        elif isinstance(topology, str) and topology.strip().startswith("{"):
+            try:
+                topo_dict = json.loads(topology)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid TopoJSON string: {exc}") from exc
+        elif isinstance(topology, (str, Path)):
+            try:
+                topo_dict = json.loads(Path(topology).read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid TopoJSON file: {exc}") from exc
         else:
             topo_dict = dict(topology)
         layer_id = name or object_name or self._next_id("topojson")
@@ -384,14 +390,19 @@ class D3GeoMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        *,
         popup: str | None = None,
+        *,
+        tooltip: str | None = None,
         title: str = "",
         color: str = "#ef4444",
         radius: float = 5.0,
         marker_id: str | None = None,
     ) -> str:
-        """Add an SVG point marker at ``(lng, lat)``."""
+        """Add an SVG point marker at ``(lng, lat)``.
+
+        When ``popup`` is omitted, ``D3GeoRenderer`` falls back to ``title``
+        (which defaults to ``tooltip`` when ``title`` is empty) for the marker label.
+        """
         mid = marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
@@ -399,7 +410,7 @@ class D3GeoMap(MapWidget):
             lng=float(lng),
             lat=float(lat),
             popup=popup,
-            title=title,
+            title=title or tooltip or "",
             color=color,
             radius=float(radius),
         )

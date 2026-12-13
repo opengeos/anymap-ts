@@ -93,32 +93,43 @@ _CATEGORICAL_PALETTE: list[tuple[int, int, int]] = [
 ]
 
 
+def _clamp_u8(val: int) -> int:
+    return max(0, min(255, int(val)))
+
+
 def _parse_rgba(
     color: list[int] | tuple[int, ...] | str | None,
 ) -> tuple[int, int, int, int]:
     """Normalize a hex string or RGB(A) sequence into an RGBA 4-tuple (0-255)."""
+    default = (51, 136, 255, 210)
     if color is None:
-        return (51, 136, 255, 210)
+        return default
     if isinstance(color, str):
         c = color.strip().lstrip("#")
         if len(c) == 3:
             c = "".join(ch * 2 for ch in c)
-        if len(c) == 6:
-            return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), 220)
-        if len(c) == 8:
-            return (
-                int(c[0:2], 16),
-                int(c[2:4], 16),
-                int(c[4:6], 16),
-                int(c[6:8], 16),
-            )
-        return (51, 136, 255, 210)
-    vals = [int(v) for v in color]
+        try:
+            if len(c) == 6:
+                return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), 220)
+            if len(c) == 8:
+                return (
+                    int(c[0:2], 16),
+                    int(c[2:4], 16),
+                    int(c[4:6], 16),
+                    int(c[6:8], 16),
+                )
+        except ValueError:
+            return default
+        return default
+    try:
+        vals = [_clamp_u8(int(v)) for v in color]
+    except (TypeError, ValueError):
+        return default
     if len(vals) == 3:
         return (vals[0], vals[1], vals[2], 220)
     if len(vals) >= 4:
         return (vals[0], vals[1], vals[2], vals[3])
-    return (51, 136, 255, 210)
+    return default
 
 
 def _sample_ramp(
@@ -317,7 +328,10 @@ def _pack_records(
     for row in records:
         x, y = row.get(lc), row.get(tc)
         if x is not None and y is not None:
-            fx, fy = float(x), float(y)
+            try:
+                fx, fy = float(x), float(y)
+            except (TypeError, ValueError):
+                continue
             if math.isfinite(fx) and math.isfinite(fy):
                 lngs.append(fx)
                 lats.append(fy)
@@ -1017,11 +1031,17 @@ def pack_geoarrow_points(
                 if geom.get("type") == "Point":
                     coords = geom.get("coordinates") or []
                     if len(coords) >= 2:
-                        lngs.append(float(coords[0]))
-                        lats.append(float(coords[1]))
+                        try:
+                            fx, fy = float(coords[0]), float(coords[1])
+                        except (TypeError, ValueError):
+                            continue
+                        if not (math.isfinite(fx) and math.isfinite(fy)):
+                            continue
+                        lngs.append(fx)
+                        lats.append(fy)
                         props = feat.get("properties") or {}
                         rv = props.get(radius_column) if radius_column else None
-                        radii.append(float(rv) if rv is not None else float(radius))
+                        radii.append(_finite_float(rv, radius))
                         if color_column:
                             color_vals.append(props.get(color_column))
                         if collect_props:
@@ -1071,9 +1091,15 @@ def pack_geoarrow_points(
             props = feat.get("properties") or {}
             rv = props.get(radius_column) if radius_column else None
             for coords in feat_pts:
-                lngs.append(float(coords[0]))
-                lats.append(float(coords[1]))
-                radii.append(float(rv) if rv is not None else float(radius))
+                try:
+                    fx, fy = float(coords[0]), float(coords[1])
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(fx) and math.isfinite(fy)):
+                    continue
+                lngs.append(fx)
+                lats.append(fy)
+                radii.append(_finite_float(rv, radius))
                 if color_column:
                     color_vals.append(props.get(color_column))
                 if collect_props:
@@ -1088,18 +1114,30 @@ def pack_geoarrow_points(
                 if y is None:
                     y = item.get("latitude")
                 if x is not None and y is not None:
-                    lngs.append(float(x))
-                    lats.append(float(y))
+                    try:
+                        fx, fy = float(x), float(y)
+                    except (TypeError, ValueError):
+                        continue
+                    if not (math.isfinite(fx) and math.isfinite(fy)):
+                        continue
+                    lngs.append(fx)
+                    lats.append(fy)
                     rv = item.get(radius_column) if radius_column else None
-                    radii.append(float(rv) if rv is not None else float(radius))
+                    radii.append(_finite_float(rv, radius))
                     if color_column:
                         color_vals.append(item.get(color_column))
                     if collect_props:
                         props_out.append(item)
             elif isinstance(item, (list, tuple)) and len(item) >= 2:
-                lngs.append(float(item[0]))
-                lats.append(float(item[1]))
-                radii.append(float(radius))
+                try:
+                    fx, fy = float(item[0]), float(item[1])
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(fx) and math.isfinite(fy)):
+                    continue
+                lngs.append(fx)
+                lats.append(fy)
+                radii.append(_finite_float(radius, 5.0))
                 if color_column:
                     color_vals.append(None)
                 if collect_props:
@@ -1595,16 +1633,24 @@ def table_to_arrow_ipc(data: Any) -> bytes:
     import pyarrow as pa
     import pyarrow.ipc as ipc
 
+    try:
+        geom = getattr(data, "geometry", None)
+    except AttributeError:
+        geom = None
+
     if isinstance(data, pa.Table):
         tbl = data
     elif isinstance(data, pa.RecordBatch):
         tbl = pa.Table.from_batches([data])
+    elif geom is not None and callable(getattr(geom, "to_wkb", None)):
+        import pandas as pd
+
+        df = pd.DataFrame(data.copy())
+        geom_col = getattr(geom, "name", "geometry") or "geometry"
+        df[geom_col] = geom.to_wkb()
+        tbl = pa.Table.from_pandas(df, preserve_index=False)
     elif hasattr(data, "__arrow_c_stream__"):
         tbl = pa.RecordBatchReader.from_stream(data).read_all()
-    elif hasattr(data, "to_wkb") or hasattr(data, "geometry"):
-        df = data.copy()
-        df["geometry"] = df.geometry.to_wkb()
-        tbl = pa.Table.from_pandas(df, preserve_index=False)
     elif hasattr(data, "to_arrow"):
         tbl = data.to_arrow()
     else:

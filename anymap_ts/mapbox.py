@@ -10,7 +10,12 @@ from urllib.parse import urlencode
 import traitlets
 
 from .adapters import is_xarray_dataarray
-from .base import MapWidget, _redact_calls
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .basemaps import get_basemap_url
 from .mixins import (
     AnimationMixin,
@@ -130,6 +135,8 @@ class MapboxMap(
                 "Warning: No Mapbox access token provided. "
                 "Set MAPBOX_TOKEN environment variable or pass access_token parameter."
             )
+
+        self._include_api_key_in_html: bool = False
 
         super().__init__(
             center=list(center),
@@ -475,9 +482,11 @@ class MapboxMap(
         else:
             stac_url = url
 
-        tile_params = {"url": stac_url}
+        self._validate_opacity(opacity)
+
+        tile_params: dict[str, Any] = {"url": stac_url}
         if assets:
-            tile_params["assets"] = ",".join(assets)
+            tile_params["assets"] = list(assets)
         if colormap:
             tile_params["colormap_name"] = colormap
         if rescale:
@@ -486,8 +495,11 @@ class MapboxMap(
             else:
                 raise ValueError("rescale must be a list of two values [min, max]")
 
-        query_string = urlencode(tile_params)
-        tile_url = f"{titiler_endpoint.rstrip('/')}/stac/tiles/{{z}}/{{x}}/{{y}}?{query_string}"
+        query_string = urlencode(tile_params, doseq=True)
+        tile_url = (
+            f"{titiler_endpoint.rstrip('/')}"
+            f"/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}?{query_string}"
+        )
 
         layer_name = layer_id or self._next_id("stac")
 
@@ -495,8 +507,20 @@ class MapboxMap(
             url=tile_url,
             name=layer_name,
             attribution=attribution,
+            opacity=opacity,
             **kwargs,
         )
+
+        if layer_name in self._layers:
+            updated_entry = {
+                **self._layers[layer_name],
+                "stac_url": stac_url,
+                "stac_assets": assets,
+                "colormap": colormap,
+                "rescale": rescale,
+                "opacity": opacity,
+            }
+            self._layers = {**self._layers, layer_name: updated_entry}
 
         if fit_bounds and item is not None:
             try:
@@ -919,7 +943,12 @@ class MapboxMap(
     def update_colorbar(self, colorbar_id: str | None = None, **kwargs) -> None:
         """Update an existing colorbar's properties."""
         if colorbar_id is None:
-            cbar_keys = [k for k in self._controls.keys() if k.startswith("colorbar")]
+            cbar_keys = [
+                k
+                for k, v in self._controls.items()
+                if (isinstance(v, dict) and v.get("type") == "colorbar")
+                or k.startswith("colorbar")
+            ]
             if not cbar_keys:
                 raise ValueError("No colorbar found to update")
             colorbar_id = cbar_keys[0]
@@ -934,6 +963,11 @@ class MapboxMap(
             js_kwargs[js_key] = value
 
         self.call_js_method("updateColorbar", **js_kwargs)
+
+        config = dict(self._controls[colorbar_id])
+        for key, value in kwargs.items():
+            config[key] = value
+        self._controls = {**self._controls, colorbar_id: config}
 
     def add_control_grid(
         self,
@@ -1327,10 +1361,12 @@ class MapboxMap(
             url = geojson["url"]
             geojson = fetch_geojson(url)
 
-        features = geojson.get("features", [])
+        features = geojson.get("features") or []
         values = []
         for feature in features:
-            props = feature.get("properties", {})
+            if not isinstance(feature, dict):
+                continue
+            props = feature.get("properties") or {}
             val = props.get(column)
             if val is not None:
                 try:
@@ -1341,9 +1377,12 @@ class MapboxMap(
         if not values:
             raise ValueError(f"No valid numeric values found for column '{column}'")
 
-        computed_breaks = compute_breaks(values, classification, k, breaks)
+        effective_k = (
+            len(breaks) - 1 if classification == "manual" and breaks is not None else k
+        )
+        computed_breaks = compute_breaks(values, classification, effective_k, breaks)
 
-        colors = get_choropleth_colors(cmap, k)
+        colors = get_choropleth_colors(cmap, len(computed_breaks) - 1)
 
         step_expr = build_step_expression(column, computed_breaks, colors)
 
@@ -1565,10 +1604,12 @@ class MapboxMap(
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add a single marker to the map."""
         marker_id = name or self._next_id("marker")
+        allow_html_flag = kwargs.pop("allowHtml", allow_html)
 
         self.call_js_method(
             "addMarker",
@@ -1582,6 +1623,7 @@ class MapboxMap(
             scale=scale,
             popupMaxWidth=popup_max_width,
             tooltipMaxWidth=tooltip_max_width,
+            allowHtml=bool(allow_html_flag),
             **kwargs,
         )
 
@@ -1609,6 +1651,7 @@ class MapboxMap(
         tooltip_max_width: str = "240px",
         draggable: bool = False,
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add multiple markers from data."""
@@ -1618,7 +1661,7 @@ class MapboxMap(
         if hasattr(data, "geometry"):
             for _, row in data.iterrows():
                 geom = row.geometry
-                if geom.geom_type == "Point":
+                if geom is not None and not geom.is_empty and geom.geom_type == "Point":
                     marker: dict[str, Any] = {"lngLat": [geom.x, geom.y]}
                     if popup_column and popup_column in row:
                         marker["popup"] = str(row[popup_column])
@@ -1626,12 +1669,16 @@ class MapboxMap(
                         marker["tooltip"] = str(row[tooltip_column])
                     markers.append(marker)
         elif isinstance(data, dict) and data.get("type") == "FeatureCollection":
-            for feature in data.get("features", []):
-                geom = feature.get("geometry", {})
-                if geom.get("type") == "Point":
-                    coords = geom.get("coordinates", [])
+            for feature in data.get("features") or []:
+                if not isinstance(feature, dict):
+                    continue
+                geom = feature.get("geometry") or {}
+                if isinstance(geom, dict) and geom.get("type") == "Point":
+                    coords = geom.get("coordinates") or []
+                    if len(coords) < 2:
+                        continue
                     marker = {"lngLat": coords[:2]}
-                    props = feature.get("properties", {})
+                    props = feature.get("properties") or {}
                     if popup_column and popup_column in props:
                         marker["popup"] = str(props[popup_column])
                     if tooltip_column and tooltip_column in props:
@@ -1675,6 +1722,7 @@ class MapboxMap(
         if not markers:
             raise ValueError("No valid point data found in input")
 
+        allow_html_flag = kwargs.pop("allowHtml", allow_html)
         self.call_js_method(
             "addMarkers",
             id=layer_id,
@@ -1684,6 +1732,7 @@ class MapboxMap(
             popupMaxWidth=popup_max_width,
             tooltipMaxWidth=tooltip_max_width,
             draggable=draggable,
+            allowHtml=bool(allow_html_flag),
             **kwargs,
         )
 
@@ -1706,24 +1755,75 @@ class MapboxMap(
     # HTML Export
     # -------------------------------------------------------------------------
 
+    def _to_html_for_capture(
+        self,
+        title: str = "Mapbox Map",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+    ) -> str | None:
+        """Internal HTML export including ``access_token`` for short-lived Playwright capture."""
+        return self.to_html(
+            filepath=None,
+            title=title,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+            include_api_key=True,
+        )
+
+    def to_html(
+        self,
+        filepath: str | Path | None = None,
+        title: str = "Mapbox Map",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+        *,
+        include_api_key: bool = False,
+    ) -> str | None:
+        """Export the map to standalone HTML with ``access_token`` redacted by default.
+
+        Pass ``include_api_key=True`` if you explicitly want the Mapbox access
+        token embedded in the exported HTML file so basemap tiles render
+        offline without supplying a token externally.
+        """
+        prev = self._include_api_key_in_html
+        self._include_api_key_in_html = bool(include_api_key)
+        try:
+            return super().to_html(
+                filepath=filepath,
+                title=title,
+                use_cdn=use_cdn,
+                cdn_url=cdn_url,
+            )
+        finally:
+            self._include_api_key_in_html = prev
+
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built Mapbox bundle."""
+        redacted_style = (
+            _redact_url_secrets(self.style)
+            if isinstance(self.style, str)
+            else (
+                _redact_sensitive_mapping(dict(self.style))
+                if isinstance(self.style, dict)
+                else self.style
+            )
+        )
         state = {
             "center": self.center,
             "zoom": self.zoom,
-            "style": self.style,
+            "style": redacted_style,
             "bearing": self.bearing,
             "pitch": self.pitch,
             "max_pitch": self.max_pitch,
             "max_zoom": self.max_zoom,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "sources": self._sources,
-            "controls": self._controls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
             "draw_data": self._draw_data,
-            "plugins": self._plugins,
+            "plugins": _redact_sensitive_mapping(dict(self._plugins)),
             "js_calls": _redact_calls(self._get_export_js_calls()),
-            "access_token": self.access_token,
+            "access_token": self.access_token if self._include_api_key_in_html else "",
         }
         return self._generate_bundle_html(state)

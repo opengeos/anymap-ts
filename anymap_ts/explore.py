@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import html
 import inspect
+import logging
 import re
 import warnings
 from dataclasses import asdict, dataclass, field
@@ -12,6 +13,8 @@ from typing import Any
 
 from .adapters import is_xarray_dataarray
 from .utils import get_bounds, to_geojson
+
+logger = logging.getLogger(__name__)
 
 _LNG_KEYS = ("lng", "lon", "longitude", "x")
 _LAT_KEYS = ("lat", "latitude", "y")
@@ -151,6 +154,24 @@ class Layer:
         )
 
 
+EXPLORE_SUPPORTED_BACKENDS: tuple[str, ...] = (
+    "auto",
+    "arcgis",
+    "azuremaps",
+    "cesium",
+    "d3geo",
+    "deckgl",
+    "echarts",
+    "globegl",
+    "googlemaps",
+    "leaflet",
+    "mapbox",
+    "maplibre",
+    "openlayers",
+    "rustgis",
+)
+
+
 def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
     from . import (
         ArcGISMap,
@@ -159,6 +180,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         D3GeoMap,
         DeckGLMap,
         EChartsMap,
+        GeoLibreMap,
         GlobeGLMap,
         GoogleMapsMap,
         LeafletMap,
@@ -178,6 +200,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "openlayers": OpenLayersMap,
         "mapbox": MapboxMap,
         "cesium": CesiumMap,
+        "geolibre": GeoLibreMap,
         "googlemaps": GoogleMapsMap,
         "rustgis": RustGISMap,
         "arcgis": ArcGISMap,
@@ -334,6 +357,17 @@ class MapSpec:
 
             if layer.kind == "geoarrow" and hasattr(widget, "add_geoarrow"):
                 self._add_via_geoarrow(widget, data, layer_name, enc, layer.tooltip)
+                try:
+                    bounds = get_bounds(data)
+                except (TypeError, ValueError) as exc:
+                    logger.debug(
+                        "Failed to compute bounds for geoarrow layer %r: %s",
+                        layer_name,
+                        exc,
+                    )
+                    bounds = None
+                if bounds:
+                    all_bounds.append(list(bounds))
                 continue
 
             fc = _coerce_to_geojson(data)
@@ -620,4 +654,4 @@ def explore(
     return spec.build()
 
 
-__all__ = ["Encoding", "Layer", "MapSpec", "explore"]
+__all__ = ["EXPLORE_SUPPORTED_BACKENDS", "Encoding", "Layer", "MapSpec", "explore"]

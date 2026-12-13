@@ -116,10 +116,12 @@ anymap-ts/
   supports MapLibre 6.
 - **CDN-loaded libraries**: bumping `mapbox-gl` means updating `MAPBOX_GL_VERSION` and both
   SRI hashes in `src/mapbox/mapboxGlLoader.ts` (the vitest suite fails until they match);
-  bumping `cesium` means updating the CDN URL in the `build:cesium` script.
-- **Verify beyond CI.** CI runs vitest but not `npm run typecheck`, and neither catches
-  runtime failures in plugins. After a major bump, run `npm run typecheck`,
-  `npm run build:lib`, and load the built bundles in a browser, watching the console.
+  bumping `cesium` means updating `CESIUM_BASE_URL` in `scripts/build.mjs`.
+- **Verify beyond CI.** CI runs `npm run typecheck`, `eslint`, `vitest`, `npm run build:lib`,
+  `scripts/check_bundle_size.mjs`, `scripts/benchmark_perf.mjs`, `ruff`, `mypy`,
+  `scripts/check_release_sync.py`, and `pytest`, though unit tests cannot catch every runtime
+  failure in browser plugins. After a major bump, load the built bundles in a browser and watch
+  the console.
 
 ## Build Commands
 
@@ -356,12 +358,13 @@ zensical build
 
 ## Release Process
 
-1. Update version in `anymap_ts/_version.py`
-2. Update CHANGELOG
-3. Build and test: `npm run build:all && pytest`
-4. Create git tag: `git tag vX.Y.Z`
-5. Push tag: `git push origin vX.Y.Z`
-6. GitHub Actions will build and publish to PyPI
+1. Update version in both `anymap_ts/_version.py` and `package.json`
+2. Verify release metadata sync: `python scripts/check_release_sync.py`
+3. Update CHANGELOG
+4. Build and test: `npm run typecheck && npm test && npm run build:lib && node scripts/check_bundle_size.mjs && pytest`
+5. Create git tag: `git tag vX.Y.Z`
+6. Push tag: `git push origin vX.Y.Z`
+7. Create the GitHub Release; GitHub Actions validates `scripts/check_release_sync.py` and publishes to PyPI and npm
 
 The conda-forge package is maintained separately at [conda-forge/anymap-ts-feedstock](https://github.com/conda-forge/anymap-ts-feedstock).
 

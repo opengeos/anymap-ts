@@ -78,8 +78,9 @@ def _redact_url_secrets(value: Any) -> Any:
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:^|[_-])(?:api[_-]?keys?|access[_-]?token|mapbox[_-]?token|cesium[_-]?token|"
-    r"google[_-]?(?:maps[_-]?)?api[_-]?key|token|secret|password)(?:$|[_-])|"
-    r"(?:ApiKey|ApiKeys|AccessToken|Secret|Password)$",
+    r"google[_-]?(?:maps[_-]?)?api[_-]?key|subscription[_-]?key|azure[_-]?key|"
+    r"token|secret|password)(?:$|[_-])|"
+    r"(?:ApiKey|ApiKeys|AccessToken|SubscriptionKey|AzureKey|Secret|Password)$",
     re.IGNORECASE,
 )
 
@@ -435,6 +436,7 @@ class MapWidget(anywidget.AnyWidget):
                     _css=traitlets.Unicode("").tag(sync=True),
                 )
 
+        object.__setattr__(self, "_has_current_zoom", False)
         super().__init__(**kwargs)
         self._auto_compact: bool = auto_compact
         self._event_handlers: dict[str, list[Callable]] = {}
@@ -621,6 +623,7 @@ class MapWidget(anywidget.AnyWidget):
         "removeColorbar": "colorbar",
         "removeGeoArrowLayer": "layer",
         "removeGeoParquetLayer": "layer",
+        "removeStreamLayer": "layer",
     }
 
     @classmethod
@@ -653,6 +656,7 @@ class MapWidget(anywidget.AnyWidget):
             "updateGeoJSONSource",
             "setDeckLayerVisibility",
             "setDeckLayerOpacity",
+            "setTimeControlStep",
         }
     )
 
@@ -667,11 +671,26 @@ class MapWidget(anywidget.AnyWidget):
         """Prune superseded replay calls to keep memory and HTML exports lean."""
         method = call.get("method", "")
         target = self._extract_call_target(call)
-        if not target:
+        if not target and method != "setTimeControlStep":
             return
 
-        if method in self._REMOVE_METHODS:
+        if method in self._REMOVE_METHODS and target:
             ns = self._method_namespace(method)
+            referenced_sources: set[str] = set()
+            for prev in self._js_calls:
+                prev_target = self._extract_call_target(prev)
+                prev_method = prev.get("method", "")
+                if (
+                    prev_target == target
+                    and prev_method != method
+                    and self._method_namespace(prev_method) == ns
+                ):
+                    continue
+                kw = prev.get("kwargs") or {}
+                src_ref = kw.get("source") or kw.get("sourceId")
+                if isinstance(src_ref, str) and src_ref:
+                    referenced_sources.add(src_ref)
+
             kept: list[dict[str, Any]] = []
             for prev in self._js_calls:
                 prev_target = self._extract_call_target(prev)
@@ -681,29 +700,40 @@ class MapWidget(anywidget.AnyWidget):
                     and prev_method != method
                     and self._method_namespace(prev_method) == ns
                 ):
+                    if prev_method in ("addGeoJSON", "addVector") and (
+                        target in referenced_sources
+                        or f"{target}-source" in referenced_sources
+                    ):
+                        kept.append(prev)
+                        continue
                     prev_id = prev.get("id")
                     if isinstance(prev_id, int):
                         self._binary_replay_buffers.pop(prev_id, None)
+                        self._no_html_fallback_call_ids.discard(prev_id)
                     continue
                 kept.append(prev)
             self._js_calls = kept
         elif method in self._COALESCE_SINGLE_KEY_METHODS:
-            self._js_calls = [
-                prev
-                for prev in self._js_calls
-                if not (
+            kept = []
+            for prev in self._js_calls:
+                if (
                     prev.get("method") == method
                     and self._extract_call_target(prev) == target
-                )
-            ]
-        elif method in self._COALESCE_PROP_METHODS:
+                ):
+                    prev_id = prev.get("id")
+                    if isinstance(prev_id, int):
+                        self._binary_replay_buffers.pop(prev_id, None)
+                        self._no_html_fallback_call_ids.discard(prev_id)
+                    continue
+                kept.append(prev)
+            self._js_calls = kept
+        elif method in self._COALESCE_PROP_METHODS and target:
             args = call.get("args") or []
             prop_name = args[1] if len(args) > 1 else call.get("kwargs", {}).get("name")
             if isinstance(prop_name, str):
-                self._js_calls = [
-                    prev
-                    for prev in self._js_calls
-                    if not (
+                kept = []
+                for prev in self._js_calls:
+                    if (
                         prev.get("method") == method
                         and self._extract_call_target(prev) == target
                         and (
@@ -713,8 +743,14 @@ class MapWidget(anywidget.AnyWidget):
                             )
                             or (prev.get("kwargs") or {}).get("name") == prop_name
                         )
-                    )
-                ]
+                    ):
+                        prev_id = prev.get("id")
+                        if isinstance(prev_id, int):
+                            self._binary_replay_buffers.pop(prev_id, None)
+                            self._no_html_fallback_call_ids.discard(prev_id)
+                        continue
+                    kept.append(prev)
+                self._js_calls = kept
 
     def _get_compacted_js_calls(self) -> list[dict[str, Any]]:
         """Return a compacted copy of ``_js_calls`` in O(n) without mutating it."""
@@ -759,6 +795,11 @@ class MapWidget(anywidget.AnyWidget):
                         if pkey in seen_prop:
                             continue
                         seen_prop.add(pkey)
+            elif method == "setTimeControlStep":
+                key = (method, "")
+                if key in seen_single:
+                    continue
+                seen_single.add(key)
             # Record any source referenced by a surviving call
             kw = call.get("kwargs") or {}
             src_ref = kw.get("source") or kw.get("sourceId")
@@ -786,6 +827,7 @@ class MapWidget(anywidget.AnyWidget):
         for cid in list(self._binary_replay_buffers):
             if cid not in kept_ids:
                 self._binary_replay_buffers.pop(cid, None)
+        self._no_html_fallback_call_ids.intersection_update(kept_ids)
         self._js_calls = compacted
         return before - len(self._js_calls)
 
@@ -1201,12 +1243,42 @@ class MapWidget(anywidget.AnyWidget):
         """
         self.call_js_method("fitBounds", bounds, padding=padding, duration=duration)
 
+    def set_state(self, sync_data: dict[str, Any]) -> None:
+        if "current_zoom" in sync_data:
+            prev_ready = getattr(self, "_has_current_zoom", False)
+            object.__setattr__(self, "_has_current_zoom", True)
+            try:
+                super().set_state(sync_data)
+            except Exception:
+                object.__setattr__(self, "_has_current_zoom", prev_ready)
+                raise
+            return
+        super().set_state(sync_data)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "current_zoom":
+            prev_ready = getattr(self, "_has_current_zoom", False)
+            object.__setattr__(self, "_has_current_zoom", True)
+            try:
+                super().__setattr__(name, value)
+            except Exception:
+                object.__setattr__(self, "_has_current_zoom", prev_ready)
+                raise
+            return
+        super().__setattr__(name, value)
+
+    def _resolved_zoom(self) -> float:
+        """Return observed ``current_zoom`` once synced, else initial ``zoom``."""
+        if getattr(self, "_has_current_zoom", False):
+            return float(self.current_zoom)
+        return float(self.zoom)
+
     @property
     def viewstate(self) -> dict[str, Any]:
         """Get current view state."""
         return {
             "center": self.current_center or self.center,
-            "zoom": self.current_zoom or self.zoom,
+            "zoom": self._resolved_zoom(),
             "bounds": self.current_bounds,
         }
 
@@ -1536,9 +1608,7 @@ class MapWidget(anywidget.AnyWidget):
         Returns:
             Dictionary conforming to ``schema_version == "1.0"``.
         """
-        resolved_zoom = (
-            float(self.current_zoom) if self.current_center else float(self.zoom)
-        )
+        resolved_zoom = self._resolved_zoom()
         spec: dict[str, Any] = {
             "schema_version": "1.0",
             "backend": self._backend_name(),
@@ -1790,7 +1860,7 @@ class MapWidget(anywidget.AnyWidget):
     def to_geolibre_project(self, name: str = "anymap-ts project") -> dict[str, Any]:
         """Export map view and layers as a ``.geolibre.json`` project dictionary."""
         center = list(self.current_center or self.center)
-        zoom = float(self.current_zoom) if self.current_center else float(self.zoom)
+        zoom = self._resolved_zoom()
         # Index inline GeoJSON payloads captured in replay calls by layer/source ID
         inline_geojson: dict[str, Any] = {}
         for call in self._get_compacted_js_calls():
@@ -1817,21 +1887,21 @@ class MapWidget(anywidget.AnyWidget):
                 src = self._sources[src_name]
                 if isinstance(src, dict):
                     if "data" in src:
-                        entry["data"] = src["data"]
+                        entry["data"] = _redact_sensitive_value(src["data"])
                     if "tiles" in src:
-                        entry["tiles"] = src["tiles"]
+                        entry["tiles"] = _redact_url_secrets(src["tiles"])
             if "data" not in entry and layer_id in inline_geojson:
-                entry["data"] = inline_geojson[layer_id]
+                entry["data"] = _redact_sensitive_value(inline_geojson[layer_id])
             elif (
                 "data" not in entry
                 and isinstance(src_name, str)
                 and src_name in inline_geojson
             ):
-                entry["data"] = inline_geojson[src_name]
+                entry["data"] = _redact_sensitive_value(inline_geojson[src_name])
             if isinstance(cfg.get("paint"), dict):
-                entry["style"] = dict(cfg["paint"])
+                entry["style"] = _redact_sensitive_mapping(dict(cfg["paint"]))
             elif isinstance(cfg.get("style"), dict):
-                entry["style"] = dict(cfg["style"])
+                entry["style"] = _redact_sensitive_mapping(dict(cfg["style"]))
             geolibre_layers.append(entry)
 
         view_state = {
