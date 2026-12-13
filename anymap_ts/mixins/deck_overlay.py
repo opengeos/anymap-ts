@@ -1,16 +1,26 @@
-# mypy: disable-error-code="attr-defined,has-type"
 """Shared Deck.gl overlay layer mixin for MapLibreMap and MapboxMap."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ..handles import LayerHandle
 from ..utils import gdf_to_geojson
 
 
 class GLDeckOverlayMixin:
     """Deck.gl overlay layer methods shared by MapLibreMap, MapboxMap, and DeckGLMap."""
+
+    if TYPE_CHECKING:
+        _layers: dict[str, Any]
+
+        def _next_id(self, prefix: str, sep: str = "-") -> str: ...
+        def _add_to_layer_dict(
+            self, layer_id: str, category: str = "Overlays"
+        ) -> None: ...
+        def _remove_layer_internal(self, layer_id: str, js_method: str) -> None: ...
+        def call_js_method(self, method: str, *args: Any, **kwargs: Any) -> None: ...
 
     _default_text_color: tuple[int, int, int, int] = (0, 0, 0, 255)
 
@@ -28,6 +38,7 @@ class GLDeckOverlayMixin:
             layer_id: {
                 "id": layer_id,
                 "type": layer_type,
+                "deck_type": deck_type or layer_type,
             },
         }
         self._add_to_layer_dict(layer_id, "Deck.gl")
@@ -46,7 +57,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an arc layer for origin-destination visualization using deck.gl.
 
         Arc layers are ideal for visualizing connections between locations,
@@ -100,6 +111,7 @@ class GLDeckOverlayMixin:
         self.call_js_method("addArcLayer", **call_kwargs)
 
         self._register_deck_layer(layer_id, "arc", "ArcLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def remove_arc_layer(self, layer_id: str) -> None:
         """Remove an arc layer.
@@ -124,7 +136,7 @@ class GLDeckOverlayMixin:
         coordinate_system: int | None = None,
         coordinate_origin: list[float] | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a point cloud layer for 3D point visualization using deck.gl.
 
         Point cloud layers render large collections of 3D points, ideal for
@@ -180,6 +192,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "pointcloud", "PointCloudLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def remove_point_cloud_layer(self, layer_id: str) -> None:
         """Remove a point cloud layer.
@@ -206,7 +219,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a scatterplot layer for sized/colored point visualization using deck.gl.
 
         Scatterplot layers render circles at given coordinates with configurable
@@ -264,6 +277,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "scatterplot", "ScatterplotLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_path_layer(
         self,
@@ -277,7 +291,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a path layer for route/trajectory rendering using deck.gl.
 
         Path layers render polylines defined by arrays of coordinates,
@@ -323,6 +337,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "path", "PathLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_polygon_layer(
         self,
@@ -341,7 +356,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.5,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a polygon layer for filled polygon visualization using deck.gl.
 
         Polygon layers render filled and/or stroked polygons with optional
@@ -398,6 +413,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "polygon", "PolygonLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_hexagon_layer(
         self,
@@ -411,7 +427,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a hexagon layer for hexagonal binning/aggregation using deck.gl.
 
         Hexagon layers aggregate points into hexagonal bins and render them
@@ -465,6 +481,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "hexagon", "HexagonLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_deck_heatmap_layer(
         self,
@@ -478,7 +495,7 @@ class GLDeckOverlayMixin:
         color_range: list[list[int]] | None = None,
         opacity: float = 1,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a GPU-accelerated heatmap layer using deck.gl.
 
         This is an alternative to the native MapLibre heatmap layer, using
@@ -532,6 +549,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "deck-heatmap", "HeatmapLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_grid_layer(
         self,
@@ -545,7 +563,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a grid layer for square grid aggregation using deck.gl.
 
         Grid layers aggregate points into square grid cells and render them
@@ -599,6 +617,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "grid", "GridLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_icon_layer(
         self,
@@ -613,7 +632,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an icon layer for custom icon markers at scale using deck.gl.
 
         Icon layers render icons/images at specified positions, ideal for
@@ -660,6 +679,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "icon", "IconLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_text_layer(
         self,
@@ -675,7 +695,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a text layer for label placement using deck.gl.
 
         Text layers render text labels at specified positions, ideal for
@@ -725,6 +745,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "text", "TextLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_geojson_layer(
         self,
@@ -744,7 +765,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a GeoJSON layer with auto-styling using deck.gl.
 
         GeoJSON layers render GeoJSON features with automatic geometry type
@@ -802,6 +823,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "geojson-deck", "GeoJsonLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_contour_layer(
         self,
@@ -814,7 +836,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 1,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a contour layer for isoline/isoband generation using deck.gl.
 
         Contour layers aggregate point data and generate isolines or isobands,
@@ -866,6 +888,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "contour", "ContourLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_screen_grid_layer(
         self,
@@ -878,7 +901,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a screen grid layer for screen-space grid aggregation using deck.gl.
 
         Screen grid layers aggregate points into a grid in screen space,
@@ -930,6 +953,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "screengrid", "ScreenGridLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_trips_layer(
         self,
@@ -944,7 +968,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a trips layer for animated trip/trajectory playback using deck.gl.
 
         Trips layers render animated paths showing movement over time, ideal
@@ -994,6 +1018,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "trips", "TripsLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_line_layer(
         self,
@@ -1007,7 +1032,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a line layer for origin-destination line visualization using deck.gl.
 
         Line layers render straight line segments between source and target
@@ -1052,6 +1077,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "line", "LineLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_deckgl_layer(
         self,
@@ -1059,7 +1085,7 @@ class GLDeckOverlayMixin:
         data: Any,
         name: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a generic deck.gl layer to the map.
 
         This method provides a flexible way to add any supported deck.gl layer
@@ -1098,6 +1124,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, layer_type, layer_type)
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def remove_deck_layer(self, layer_id: str) -> None:
         """Remove a deck.gl layer from the map.
@@ -1126,7 +1153,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a column layer for 3D bar chart visualization using deck.gl.
 
         Column layers render cylindrical columns at specified positions,
@@ -1185,6 +1212,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "column", "ColumnLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_bitmap_layer(
         self,
@@ -1198,7 +1226,7 @@ class GLDeckOverlayMixin:
         transparent_color: list[int] | None = None,
         tint_color: list[int] | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a bitmap layer for image overlay with GPU rendering using deck.gl.
 
         Args:
@@ -1238,6 +1266,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "bitmap", "BitmapLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_solid_polygon_layer(
         self,
@@ -1254,7 +1283,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a solid polygon layer for extruded 3D polygon visualization using deck.gl.
 
         Args:
@@ -1301,6 +1330,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "solidpolygon", "SolidPolygonLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_grid_cell_layer(
         self,
@@ -1316,7 +1346,7 @@ class GLDeckOverlayMixin:
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a grid cell layer for pre-aggregated grid visualization using deck.gl.
 
         Args:
@@ -1361,6 +1391,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "gridcell", "GridCellLayer")
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def _process_deck_data(self, data: Any) -> Any:
         """Process data for deck.gl layers.

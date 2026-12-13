@@ -398,6 +398,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.registerMethod('addMarkers', this.handleAddMarkers.bind(this));
     this.registerMethod('removeMarker', this.handleRemoveMarker.bind(this));
     this.registerMethod('addPopup', this.handleAddPopup.bind(this));
+    this.registerMethod('removePopup', this.handleRemovePopup.bind(this));
 
     // Legend
     this.registerMethod('addLegend', this.handleAddLegend.bind(this));
@@ -1572,6 +1573,12 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       marker.remove();
       this.markersMap.delete(id);
     }
+  }
+
+  private handleRemovePopup(args: unknown[], kwargs: Record<string, unknown>): void {
+    const layerId = (kwargs.layerId as string) || (args[0] as string);
+    if (!layerId) return;
+    this.removeLayerPopupHandlers(layerId);
   }
 
   private handleAddPopup(args: unknown[], kwargs: Record<string, unknown>): void {

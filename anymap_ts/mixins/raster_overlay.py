@@ -6,8 +6,10 @@ import inspect
 from typing import Any
 
 from ..adapters import xarray_to_image_overlay
+from ..handles import LayerHandle
 from ..raster_math import band_math_to_image_overlay, compute_band_math
 from ..stac import search_stac_catalog
+from ..typing import ColormapName
 
 
 class RasterOverlayMixin:
@@ -95,7 +97,7 @@ class RasterOverlayMixin:
         self,
         da: Any,
         name: str | None = None,
-        colormap: str = "viridis",
+        colormap: ColormapName | str = "viridis",
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
@@ -103,7 +105,7 @@ class RasterOverlayMixin:
         opacity: float = 0.85,
         fit_bounds: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Render an in-memory ``xarray.DataArray`` directly as a georeferenced overlay.
 
         Requires no external tile server. Converts the DataArray to a base64
@@ -128,7 +130,7 @@ class RasterOverlayMixin:
         )
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(bounds)  # type: ignore[attr-defined]
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_band_math_layer(
         self,
@@ -137,14 +139,14 @@ class RasterOverlayMixin:
         expression: str | None = None,
         preset: str | None = None,
         name: str | None = None,
-        colormap: str = "rdylgn",
+        colormap: ColormapName | str = "rdylgn",
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
         opacity: float = 0.85,
         fit_bounds: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Evaluate a safe raster band math expression or preset and render as a map overlay."""
         layer_id: str = name or self._next_id("band-math")  # type: ignore[attr-defined]
         computed = compute_band_math(
@@ -169,7 +171,7 @@ class RasterOverlayMixin:
         )
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def search_stac(
         self,

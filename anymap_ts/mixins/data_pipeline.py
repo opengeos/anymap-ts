@@ -9,8 +9,10 @@ from typing import Any
 
 from ..adapters import geoparquet_to_geojson
 from ..geoarrow import pack_geoarrow
+from ..handles import LayerHandle
 from ..stac import build_zarr_scrubber_config
 from ..streaming import StreamLayerHandle
+from ..typing import ColormapName, ControlPosition, LayerType
 from ..utils import to_geojson
 from ..vector_tiles import (
     bind_layer_to_widget,
@@ -43,7 +45,7 @@ class DataPipelineMixin(RasterOverlayMixin):
         *,
         geometry_type: str = "auto",
         color_column: str | None = None,
-        colormap: str = "viridis",
+        colormap: ColormapName | str = "viridis",
         width: float = 2.0,
         width_column: str | None = None,
         elevation: float = 0.0,
@@ -52,7 +54,7 @@ class DataPipelineMixin(RasterOverlayMixin):
         pickable: bool = True,
         tooltip_properties: list[str] | bool | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add Point, LineString, or Polygon columnar data via zero-copy binary comm buffers.
 
         Avoids GeoJSON string serialization by packing coordinates, ``startIndices``,
@@ -139,20 +141,20 @@ class DataPipelineMixin(RasterOverlayMixin):
                 "bounds": meta["bounds"],
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_local_vector_tiles(
         self,
         data: Any,
         name: str | None = None,
         max_features_per_tile: int = 5000,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict[str, Any] | None = None,
         fit_bounds: bool = True,
         host: str = "127.0.0.1",
         port: int = 0,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Index a large local vector dataset behind the loopback spatial tile server.
 
         Registers ``data`` with an in-memory spatial grid index served on localhost
@@ -237,7 +239,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 "bbox_url": info["bbox_url"],
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_geoparquet(
         self,
@@ -248,11 +250,11 @@ class DataPipelineMixin(RasterOverlayMixin):
         limit: int | None = None,
         columns: list[str] | None = None,
         geometry_column: str | None = None,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict[str, Any] | None = None,
         fit_bounds: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a local or remote GeoParquet dataset to the map.
 
         - Remote ``http(s)://`` URLs are queried directly in the browser via
@@ -297,7 +299,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 **layers,
                 layer_id: {"id": layer_id, "type": "geoparquet", "url": src_str},
             }
-            return layer_id
+            return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
         geojson = geoparquet_to_geojson(
             src_str,
@@ -319,18 +321,18 @@ class DataPipelineMixin(RasterOverlayMixin):
                 add_fn(geojson, **add_kwargs)
             except TypeError:
                 add_fn(geojson, name=layer_id)
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def query_sql(
         self,
         sql: str,
         name: str | None = None,
         local: bool = False,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict[str, Any] | None = None,
         fit_bounds: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Execute a trusted DuckDB spatial SQL query and visualize the resulting features.
 
         Warning:
@@ -378,7 +380,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                     )
                 except TypeError:
                     add_fn(geojson, name=layer_id)
-            return layer_id
+            return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
         self.call_js_method(  # type: ignore[attr-defined]
             "querySql",
@@ -394,7 +396,7 @@ class DataPipelineMixin(RasterOverlayMixin):
             **layers,
             layer_id: {"id": layer_id, "type": "sql", "sql": sql},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_stream_layer(
         self,
@@ -529,7 +531,7 @@ class DataPipelineMixin(RasterOverlayMixin):
         preset: str | None = None,
         expression: str | None = None,
         name: str | None = None,
-        colormap: str = "rdylgn",
+        colormap: ColormapName | str = "rdylgn",
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
@@ -538,7 +540,7 @@ class DataPipelineMixin(RasterOverlayMixin):
         altitude: float = 45.0,
         cell_size: float = 1.0,
         fit_bounds: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Send float32 raster band buffers to the browser for WebGL GPU band-math evaluation.
 
         Args:
@@ -651,7 +653,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 add_dict_fn(layer_id, "Raster")
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
-        return layer_id
+        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
 
     def add_zarr_scrubber(
         self,
@@ -659,7 +661,7 @@ class DataPipelineMixin(RasterOverlayMixin):
         dimensions: dict[str, list[Any]],
         initial: dict[str, Any] | None = None,
         title: str = "Zarr Dimensions",
-        position: str = "bottom-left",
+        position: ControlPosition = "bottom-left",
     ) -> None:
         """Attach an interactive multi-axis 4D Zarr dimension scrubber control."""
         cfg = build_zarr_scrubber_config(
@@ -682,7 +684,7 @@ class DataPipelineMixin(RasterOverlayMixin):
         datetime: str | None = None,
         limit: int = 15,
         layer_id: str = "stac-search-results",
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
     ) -> None:
         """Attach an interactive STAC API catalog search panel to the map."""
         self.call_js_method(  # type: ignore[attr-defined]

@@ -22,6 +22,22 @@ from .cdn import (
     resolve_cdn_settings,
 )
 from .handles import LayerHandle
+from .typing import ControlPosition, ViewState
+
+
+def _normalize_bounds(bounds: Sequence[Any]) -> list[Any]:
+    """Normalize bounds from ``[[w, s], [e, n]]`` or ``[w, s, e, n]`` to flat ``[w, s, e, n]``."""
+    seq = list(bounds)
+    if (
+        len(seq) == 2
+        and isinstance(seq[0], (list, tuple))
+        and isinstance(seq[1], (list, tuple))
+        and len(seq[0]) == 2
+        and len(seq[1]) == 2
+    ):
+        return [seq[0][0], seq[0][1], seq[1][0], seq[1][1]]
+    return seq
+
 
 # Characters that must not appear literally inside an inline <script> block.
 # "<" stops "</script>" and "<!--" from ending or altering the script element,
@@ -630,6 +646,10 @@ class MapWidget(anywidget.AnyWidget):
         "removeGeoArrowLayer": "layer",
         "removeGeoParquetLayer": "layer",
         "removeStreamLayer": "layer",
+        "removeClusterLayer": "layer",
+        "removeGaussianSplat": "layer",
+        "removeVideoLayer": "layer",
+        "stopAnimation": "layer",
     }
 
     @classmethod
@@ -1063,7 +1083,7 @@ class MapWidget(anywidget.AnyWidget):
         floor_property: str = "level",
         active_floor: int | str | None = None,
         title: str = "Floor",
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
     ) -> None:
         """Add an interactive indoor floor switcher filtering target layers by floor property."""
         self.call_js_method(
@@ -1109,7 +1129,7 @@ class MapWidget(anywidget.AnyWidget):
         day_of_year: int = 172,
         lat: float | None = None,
         lng: float | None = None,
-        position: str = "top-left",
+        position: ControlPosition = "top-left",
     ) -> None:
         """Add an interactive solar lighting slider control to the map."""
         self.call_js_method(
@@ -1129,7 +1149,7 @@ class MapWidget(anywidget.AnyWidget):
         self,
         mode: str = "none",
         target_layers: list[str] | None = None,
-        position: str = "top-left",
+        position: ControlPosition = "top-left",
     ) -> None:
         """Add an interactive Box/Lasso spatial selection toolbar for reactive brushing."""
         self.call_js_method(
@@ -1152,7 +1172,7 @@ class MapWidget(anywidget.AnyWidget):
         mode: str = "filter",
         interval_ms: int = 500,
         loop: bool = True,
-        position: str = "bottom-left",
+        position: ControlPosition = "bottom-left",
         on_step: Callable[[int, Any], None] | None = None,
     ) -> Any:
         """Attach a unified spatiotemporal playback bar driving temporal map updates."""
@@ -1243,11 +1263,15 @@ class MapWidget(anywidget.AnyWidget):
         """Fit the map to the given bounds.
 
         Args:
-            bounds: [west, south, east, north] bounds
+            bounds: Bounds as ``[west, south, east, north]`` or
+                ``[[west, south], [east, north]]``.
             padding: Padding in pixels
             duration: Animation duration in milliseconds
         """
-        self.call_js_method("fitBounds", bounds, padding=padding, duration=duration)
+        norm_bounds = _normalize_bounds(bounds)
+        self.call_js_method(
+            "fitBounds", norm_bounds, padding=padding, duration=duration
+        )
 
     def set_state(self, sync_data: dict[str, Any]) -> None:
         if "current_zoom" in sync_data:
@@ -1280,12 +1304,12 @@ class MapWidget(anywidget.AnyWidget):
         return float(self.zoom)
 
     @property
-    def viewstate(self) -> dict[str, Any]:
+    def viewstate(self) -> ViewState:
         """Get current view state."""
         return {
-            "center": self.current_center or self.center,
+            "center": list(self.current_center or self.center),
             "zoom": self._resolved_zoom(),
-            "bounds": self.current_bounds,
+            "bounds": list(self.current_bounds),
         }
 
     def _generate_html_template(self) -> str:

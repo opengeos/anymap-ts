@@ -20,6 +20,7 @@ from .base import (
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url, get_maplibre_style
+from .handles import LayerHandle, VideoLayerHandle
 from .mixins import (
     AnimationMixin,
     DataPipelineMixin,
@@ -29,6 +30,13 @@ from .mixins import (
     LidarMixin,
 )
 from .ogc import OGCMixin
+from .typing import (
+    ClassificationMethod,
+    ColormapName,
+    ControlPosition,
+    LayerType,
+    ProjectionType,
+)
 from .utils import (
     fetch_geojson,
     get_bounds,
@@ -273,7 +281,7 @@ class MapLibreMap(
         pitch: float = 0.0,
         max_pitch: float = 85.0,
         max_zoom: float = 25.5,
-        projection: str = "mercator",
+        projection: ProjectionType = "mercator",
         controls: dict[str, Any] | None = None,
         **kwargs,
     ):
@@ -350,14 +358,6 @@ class MapLibreMap(
                     )
 
     # -------------------------------------------------------------------------
-    # Layer Dict Helper
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Validation Helpers
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
     # Basemap Methods
     # -------------------------------------------------------------------------
 
@@ -399,7 +399,7 @@ class MapLibreMap(
         attribution: str | None = None,
         before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a basemap layer.
 
         Args:
@@ -438,6 +438,7 @@ class MapLibreMap(
                 **self._layer_dict,
                 "Basemaps": basemaps + [name],
             }
+        return self.layer(name)
 
     # -------------------------------------------------------------------------
     # Vector Data Methods
@@ -446,14 +447,14 @@ class MapLibreMap(
     def add_vector(
         self,
         data: Any,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
         auto_vector_tile: bool = False,
         vector_tile_threshold_mb: float = 50.0,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add vector data to the map.
 
         Supports GeoJSON, GeoDataFrame, or file paths to vector formats.
@@ -478,7 +479,7 @@ class MapLibreMap(
         if auto_vector_tile and should_auto_vector_tile(
             data, threshold_mb=vector_tile_threshold_mb
         ):
-            self.add_local_vector_tiles(
+            return self.add_local_vector_tiles(
                 data,
                 name=name,
                 layer_type=layer_type,
@@ -486,7 +487,6 @@ class MapLibreMap(
                 fit_bounds=fit_bounds,
                 **kwargs,
             )
-            return
 
         geojson = to_geojson(data)
 
@@ -499,12 +499,13 @@ class MapLibreMap(
             geojson = fetch_geojson(url)
 
         # Infer layer type if not specified
-        if layer_type is None:
-            layer_type = infer_layer_type(geojson)
+        resolved_layer_type: str = (
+            layer_type if layer_type is not None else infer_layer_type(geojson)
+        )
 
         # Get default paint if not provided
         if paint is None:
-            paint = get_default_paint(layer_type)
+            paint = get_default_paint(resolved_layer_type)
 
         # Get bounds (use geojson dict, not original data which may be a URL)
         bounds = get_bounds(geojson) if fit_bounds else None
@@ -514,7 +515,7 @@ class MapLibreMap(
             "addGeoJSON",
             data=geojson,
             name=layer_id,
-            layerType=layer_type,
+            layerType=resolved_layer_type,
             paint=paint,
             fitBounds=fit_bounds,
             bounds=bounds,
@@ -522,26 +523,30 @@ class MapLibreMap(
         )
 
         # Track layer
+        layer_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": resolved_layer_type,
+            "source": f"{layer_id}-source",
+            "paint": paint,
+        }
+        if bounds is not None:
+            layer_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": layer_type,
-                "source": f"{layer_id}-source",
-                "paint": paint,
-            },
+            layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
+        return self.layer(layer_id)
 
     def add_geojson(
         self,
         data: str | dict,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add GeoJSON data to the map.
 
         Args:
@@ -552,7 +557,7 @@ class MapLibreMap(
             fit_bounds: Whether to fit map to data bounds
             **kwargs: Additional layer options
         """
-        self.add_vector(
+        return self.add_vector(
             data,
             layer_type=layer_type,
             paint=paint,
@@ -579,7 +584,7 @@ class MapLibreMap(
         name: str | None = None,
         allow_html: bool = False,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a single marker to the map.
 
         Args:
@@ -633,7 +638,7 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(marker_id, "Markers")
-        return marker_id
+        return self.layer(marker_id)
 
     def add_markers(
         self,
@@ -649,7 +654,7 @@ class MapLibreMap(
         draggable: bool = False,
         name: str | None = None,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Add multiple markers from data.
 
         Args:
@@ -773,7 +778,7 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(layer_id, "Markers")
-        return layer_id
+        return self.layer(layer_id)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker from the map.
@@ -781,7 +786,7 @@ class MapLibreMap(
         Args:
             marker_id: Marker identifier to remove.
         """
-        self._remove_layer_internal(marker_id, "removeMarker")
+        self._remove_layer_internal(str(marker_id), "removeMarker")
 
     # -------------------------------------------------------------------------
     # Heatmap Methods
@@ -798,7 +803,7 @@ class MapLibreMap(
         name: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a heatmap layer to the map.
 
         Creates a heatmap visualization from point data using MapLibre's
@@ -884,16 +889,20 @@ class MapLibreMap(
             **kwargs,
         )
 
+        heatmap_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "heatmap",
+            "source": f"{layer_id}-source",
+            "paint": paint,
+        }
+        if bounds is not None:
+            heatmap_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "heatmap",
-                "source": f"{layer_id}-source",
-                "paint": paint,
-            },
+            layer_id: heatmap_meta,
         }
         self._add_to_layer_dict(layer_id, "Heatmap")
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Raster Data Methods
@@ -905,7 +914,7 @@ class MapLibreMap(
         name: str | None = None,
         attribution: str = "",
         indexes: list[int] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
@@ -919,7 +928,7 @@ class MapLibreMap(
         before_id: str | None = None,
         cog_tiler_url: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a raster layer from a local file, COG bytes, or URL.
 
         Uses ``localtileserver`` when available on desktop, and falls back to
@@ -952,7 +961,7 @@ class MapLibreMap(
             **kwargs: Additional options.
         """
         if is_xarray_dataarray(source):
-            self.add_xarray(
+            return self.add_xarray(
                 source,
                 name=name,
                 colormap=colormap or "viridis",
@@ -964,13 +973,12 @@ class MapLibreMap(
                 fit_bounds=fit_bounds,
                 **kwargs,
             )
-            return
 
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(source, (bytes, bytearray, memoryview))
 
         if is_bytes or normalized_backend in ("wasm", "cog-tiler-wasm"):
-            self.add_cog_wasm_layer(
+            return self.add_cog_wasm_layer(
                 source=source,
                 name=name,
                 bidx=indexes,
@@ -989,7 +997,6 @@ class MapLibreMap(
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
-            return
 
         if normalized_backend not in ("auto", "localtileserver"):
             raise ValueError(
@@ -1005,7 +1012,7 @@ class MapLibreMap(
                     "localtileserver is required for local raster support. "
                     "Install with: pip install anymap-ts[raster]"
                 )
-            self.add_cog_wasm_layer(
+            return self.add_cog_wasm_layer(
                 source=source,
                 name=name,
                 bidx=indexes,
@@ -1024,7 +1031,6 @@ class MapLibreMap(
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
-            return
 
         client = TileClient(str(source))
 
@@ -1049,7 +1055,7 @@ class MapLibreMap(
         if before_id is not None and "before_id" not in kwargs:
             kwargs["before_id"] = before_id
 
-        self.add_tile_layer(
+        handle = self.add_tile_layer(
             tile_url,
             name=layer_name,
             attribution=attribution,
@@ -1060,7 +1066,10 @@ class MapLibreMap(
         if fit_bounds:
             bounds = client.bounds()
             if bounds:
-                self.fit_bounds([bounds[0], bounds[1], bounds[2], bounds[3]])
+                norm_bounds = [bounds[0], bounds[1], bounds[2], bounds[3]]
+                self._update_layer_meta(layer_name, bounds=norm_bounds)
+                self.fit_bounds(norm_bounds)
+        return handle
 
     def add_tile_layer(
         self,
@@ -1070,7 +1079,7 @@ class MapLibreMap(
         min_zoom: int = 0,
         max_zoom: int = 22,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an XYZ tile layer.
 
         Args:
@@ -1103,13 +1112,14 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return self.layer(layer_id)
 
     def add_stac_layer(
         self,
         url: str | None = None,
         item: Any | None = None,
         assets: list[str] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         rescale: list[float] | None = None,
         opacity: float = 1.0,
         layer_id: str | None = None,
@@ -1117,7 +1127,7 @@ class MapLibreMap(
         attribution: str = "STAC",
         fit_bounds: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a STAC (SpatioTemporal Asset Catalog) layer to the map.
 
         Uses TiTiler to render STAC items as XYZ tiles on the map.
@@ -1233,9 +1243,12 @@ class MapLibreMap(
             try:
                 bbox = item.bbox
                 if bbox and len(bbox) == 4:
-                    self.fit_bounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]])
+                    norm_bbox = [bbox[0], bbox[1], bbox[2], bbox[3]]
+                    self._update_layer_meta(layer_name, bounds=norm_bbox)
+                    self.fit_bounds(norm_bbox)
             except Exception:
                 pass  # Skip bounds fitting if bbox is not available
+        return self.layer(layer_name)
 
     # -------------------------------------------------------------------------
     # COG Layer (deck.gl)
@@ -1254,7 +1267,7 @@ class MapLibreMap(
         before_id: str | None = None,
         backend: str = "deckgl",
         bidx: list[int] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         rescale: list[float] | list[list[float]] | None = None,
@@ -1264,7 +1277,7 @@ class MapLibreMap(
         reversed: bool = False,
         cog_tiler_url: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Cloud Optimized GeoTIFF (COG) layer.
 
         Supports two client-side rendering backends:
@@ -1300,7 +1313,7 @@ class MapLibreMap(
             **kwargs: Additional backend-specific props.
         """
         if is_xarray_dataarray(url):
-            self.add_xarray(
+            return self.add_xarray(
                 url,
                 name=name,
                 colormap=colormap or "viridis",
@@ -1312,7 +1325,6 @@ class MapLibreMap(
                 fit_bounds=fit_bounds,
                 **kwargs,
             )
-            return
 
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(url, (bytes, bytearray, memoryview))
@@ -1327,7 +1339,7 @@ class MapLibreMap(
             or is_local_file
             or normalized_backend in ("wasm", "cog-tiler-wasm")
         ):
-            self.add_cog_wasm_layer(
+            return self.add_cog_wasm_layer(
                 source=url,
                 name=name,
                 bidx=bidx,
@@ -1346,7 +1358,6 @@ class MapLibreMap(
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
-            return
 
         layer_id = name or self._next_id("cog")
 
@@ -1373,13 +1384,14 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return self.layer(layer_id)
 
     def add_cog_wasm_layer(
         self,
         source: str | Path | bytes | bytearray | memoryview,
         name: str | None = None,
         bidx: list[int] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         rescale: list[float] | list[list[float]] | None = None,
@@ -1395,7 +1407,7 @@ class MapLibreMap(
         attribution: str = "",
         cog_tiler_url: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a client-side WASM-tiled COG layer using ``cog-tiler-wasm``.
 
         Works completely serverless in desktop Jupyter, JupyterLite/Pyodide,
@@ -1499,12 +1511,13 @@ class MapLibreMap(
             layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return self.layer(layer_id)
 
     def update_cog_wasm_layer(
         self,
         layer_id: str,
         bidx: list[int] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         rescale: list[float] | list[list[float]] | None = None,
@@ -1561,12 +1574,13 @@ class MapLibreMap(
         Args:
             layer_id: ID of the WASM COG layer to remove.
         """
-        if layer_id in self._layers:
+        lid = str(layer_id)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[layer_id]
+            del layers[lid]
             self._layers = layers
-        self._remove_from_layer_dict(layer_id)
-        self.call_js_method("removeCogWasmLayer", layer_id)
+        self._remove_from_layer_dict(lid)
+        self.call_js_method("removeCogWasmLayer", lid)
 
     def query_cog_wasm_point(
         self,
@@ -1623,7 +1637,7 @@ class MapLibreMap(
         zarr_version: int | None = None,
         bounds: list[float] | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Zarr dataset layer for visualizing multidimensional array data.
 
         This method renders Zarr pyramid datasets directly in the browser using
@@ -1692,6 +1706,7 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return self.layer(layer_id)
 
     def remove_zarr_layer(self, layer_id: str) -> None:
         """Remove a Zarr layer.
@@ -1699,7 +1714,7 @@ class MapLibreMap(
         Args:
             layer_id: Layer identifier to remove.
         """
-        self._remove_layer_internal(layer_id, "removeZarrLayer")
+        self._remove_layer_internal(str(layer_id), "removeZarrLayer")
 
     def update_zarr_layer(
         self,
@@ -1747,7 +1762,7 @@ class MapLibreMap(
         *,
         filter: list | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a PMTiles layer for efficient vector or raster tile serving.
 
         PMTiles is a single-file archive format for pyramids of map tiles.
@@ -1881,6 +1896,7 @@ class MapLibreMap(
         }
         category = "Vector" if source_type == "vector" else "Raster"
         self._add_to_layer_dict(layer_id, category)
+        return self.layer(layer_id)
 
     @property
     def pmtiles_styles(self) -> dict[str, list[dict[str, Any]]]:
@@ -1913,92 +1929,9 @@ class MapLibreMap(
         Args:
             layer_id: Layer identifier to remove.
         """
-        self._remove_layer_internal(layer_id, "removePMTilesLayer")
-        self._pmtiles_styles.pop(layer_id, None)
-
-    # -------------------------------------------------------------------------
-    # Arc Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # PointCloud Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Scatterplot Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Path Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Polygon Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Hexagon Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Deck.gl Heatmap Layer
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Grid Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Icon Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Text Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # GeoJSON Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Contour Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Screen Grid Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Trips Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Line Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Generic Deck.gl Layer
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Column Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Bitmap Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Solid Polygon Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Grid Cell Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # LiDAR Layers (maplibre-gl-lidar)
-    # -------------------------------------------------------------------------
+        lid = str(layer_id)
+        self._remove_layer_internal(lid, "removePMTilesLayer")
+        self._pmtiles_styles.pop(lid, None)
 
     # -------------------------------------------------------------------------
     # maplibre-gl-components UI Controls
@@ -2006,7 +1939,7 @@ class MapLibreMap(
 
     def add_control_grid(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         default_controls: list[str] | None = None,
         exclude: list[str] | None = None,
         rows: int | None = None,
@@ -2096,7 +2029,7 @@ class MapLibreMap(
 
         self.call_js_method("addControlGrid", **js_kwargs)
         # Save full config for HTML export
-        control_config = {
+        control_config: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
             "collapsible": collapsible,
@@ -2167,24 +2100,12 @@ class MapLibreMap(
         self._controls = {**self._controls, colorbar_id: config}
 
     # -------------------------------------------------------------------------
-    # Search / Geocoder Control
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Measurement Tools
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Print / Export Control
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
     # GeoPhoto Control (Street-level imagery viewer)
     # -------------------------------------------------------------------------
 
     def add_geophoto_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         title: str = "GeoPhoto",
         panel_width: int = 360,
@@ -2345,11 +2266,11 @@ class MapLibreMap(
         self,
         url: str,
         name: str | None = None,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict | None = None,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a FlatGeobuf layer from a URL.
 
         Streams and renders cloud-native FlatGeobuf vector data directly
@@ -2393,6 +2314,7 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(layer_id, "Vector")
+        return self.layer(layer_id)
 
     def remove_flatgeobuf(self, name: str) -> None:
         """Remove a FlatGeobuf layer from the map.
@@ -2400,12 +2322,13 @@ class MapLibreMap(
         Args:
             name: The layer identifier to remove.
         """
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self._remove_from_layer_dict(name)
-        self.call_js_method("removeFlatGeobuf", name=name)
+        self._remove_from_layer_dict(lid)
+        self.call_js_method("removeFlatGeobuf", name=lid)
 
     # -------------------------------------------------------------------------
     # Layer Management
@@ -2414,13 +2337,13 @@ class MapLibreMap(
     def add_layer(
         self,
         layer_id: str,
-        layer_type: str,
+        layer_type: LayerType,
         source: str | dict,
         paint: dict | None = None,
         layout: dict | None = None,
         before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a generic layer to the map.
 
         Args:
@@ -2451,11 +2374,12 @@ class MapLibreMap(
         self._layers = {**self._layers, layer_id: layer_config}
         self.call_js_method("addLayer", beforeId=before_id, **layer_config)
         # Determine category based on layer type
-        layer_type = layer_config.get("type", "")
-        if layer_type == "raster":
+        resolved_type = layer_config.get("type", "")
+        if resolved_type == "raster":
             self._add_to_layer_dict(layer_id, "Raster")
         else:
             self._add_to_layer_dict(layer_id, "Vector")
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Terrain and Image Overlay Methods
@@ -2515,7 +2439,7 @@ class MapLibreMap(
         name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a georeferenced image overlay.
 
         Overlays an image on the map at specified geographic coordinates.
@@ -2559,6 +2483,9 @@ class MapLibreMap(
             **kwargs,
         )
 
+        lngs = [pt[0] for pt in coordinates]
+        lats = [pt[1] for pt in coordinates]
+        img_bounds = [min(lngs), min(lats), max(lngs), max(lats)]
         self._layers = {
             **self._layers,
             layer_id: {
@@ -2566,9 +2493,11 @@ class MapLibreMap(
                 "type": "image",
                 "url": url,
                 "coordinates": coordinates,
+                "bounds": img_bounds,
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Controls
@@ -2576,7 +2505,7 @@ class MapLibreMap(
 
     def add_geoagent_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         title: str = "GeoAgent",
         panel_width: int = 390,
@@ -2650,7 +2579,7 @@ class MapLibreMap(
             ...     default_provider="openai-responses",
             ... )
         """
-        position = self._validate_position(position)
+        self._validate_position(position)
         js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
@@ -2738,7 +2667,7 @@ class MapLibreMap(
         title: str,
         labels: list[str],
         colors: list[str],
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         opacity: float = 1.0,
         legend_id: str | None = None,
         **kwargs,
@@ -2878,7 +2807,7 @@ class MapLibreMap(
 
     def add_draw_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         draw_modes: list[str] | None = None,
         edit_modes: list[str] | None = None,
         collapsed: bool = False,
@@ -3025,7 +2954,7 @@ class MapLibreMap(
         zoom_on_click: bool = True,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a clustered point layer with automatic grouping.
 
         Creates a point layer that automatically clusters nearby points at
@@ -3108,16 +3037,19 @@ class MapLibreMap(
             **kwargs,
         )
 
+        cluster_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "cluster",
+            "source": f"{layer_id}-source",
+        }
+        if bounds is not None:
+            cluster_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "cluster",
-                "source": f"{layer_id}-source",
-            },
+            layer_id: cluster_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
-        return layer_id
+        return self.layer(layer_id)
 
     def remove_cluster_layer(self, layer_id: str) -> None:
         """Remove a cluster layer and all its sublayers.
@@ -3125,7 +3057,7 @@ class MapLibreMap(
         Args:
             layer_id: Layer identifier to remove.
         """
-        self._remove_layer_internal(layer_id, "removeClusterLayer")
+        self._remove_layer_internal(str(layer_id), "removeClusterLayer")
 
     # -------------------------------------------------------------------------
     # Choropleth Maps
@@ -3135,8 +3067,8 @@ class MapLibreMap(
         self,
         data: Any,
         column: str,
-        cmap: str = "viridis",
-        classification: str = "quantile",
+        cmap: ColormapName | str = "viridis",
+        classification: ClassificationMethod = "quantile",
         k: int = 5,
         breaks: list[float] | None = None,
         fill_opacity: float = 0.7,
@@ -3148,7 +3080,7 @@ class MapLibreMap(
         layer_id: str | None = None,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a choropleth (thematic) map layer with automatic classification.
 
         Choropleth maps use color gradients to visualize data values across
@@ -3258,14 +3190,17 @@ class MapLibreMap(
             **kwargs,
         )
 
+        choro_meta: dict[str, Any] = {
+            "id": layer_name,
+            "type": "choropleth",
+            "source": f"{layer_name}-source",
+            "column": column,
+        }
+        if bounds is not None:
+            choro_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_name: {
-                "id": layer_name,
-                "type": "choropleth",
-                "source": f"{layer_name}-source",
-                "column": column,
-            },
+            layer_name: choro_meta,
         }
         self._add_to_layer_dict(layer_name, "Vector")
 
@@ -3277,10 +3212,7 @@ class MapLibreMap(
             for i in range(len(computed_breaks) - 1):
                 low = computed_breaks[i]
                 high = computed_breaks[i + 1]
-                if i == len(computed_breaks) - 2:
-                    labels.append(f"{low:.1f} - {high:.1f}")
-                else:
-                    labels.append(f"{low:.1f} - {high:.1f}")
+                labels.append(f"{low:.1f} - {high:.1f}")
 
             self.add_legend(
                 title=title,
@@ -3288,6 +3220,7 @@ class MapLibreMap(
                 colors=colors,
                 position="bottom-right",
             )
+        return self.layer(layer_name)
 
     # -------------------------------------------------------------------------
     # 3D Buildings
@@ -3303,7 +3236,7 @@ class MapLibreMap(
         base_property: str = "render_min_height",
         layer_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add 3D building extrusions from vector tiles.
 
         Creates 3D building visualizations using fill-extrusion layers.
@@ -3369,14 +3302,7 @@ class MapLibreMap(
             },
         }
         self._add_to_layer_dict(layer_name, "Vector")
-
-    # -------------------------------------------------------------------------
-    # Route Animation
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Feature Hover Effect
-    # -------------------------------------------------------------------------
+        return self.layer(layer_name)
 
     # -------------------------------------------------------------------------
     # Sky & Fog
@@ -3439,10 +3365,6 @@ class MapLibreMap(
         self.call_js_method("removeSky")
 
     # -------------------------------------------------------------------------
-    # Feature Query/Filter
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
     # Video Layer
     # -------------------------------------------------------------------------
 
@@ -3453,7 +3375,7 @@ class MapLibreMap(
         name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
-    ) -> None:
+    ) -> VideoLayerHandle:
         """Add a georeferenced video overlay on the map.
 
         Args:
@@ -3494,15 +3416,20 @@ class MapLibreMap(
             **kwargs,
         )
 
+        lngs = [pt[0] for pt in coordinates]
+        lats = [pt[1] for pt in coordinates]
+        vid_bounds = [min(lngs), min(lats), max(lngs), max(lats)]
         self._layers = {
             **self._layers,
             layer_id: {
                 "id": layer_id,
                 "type": "video",
                 "source": f"{layer_id}-source",
+                "bounds": vid_bounds,
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return VideoLayerHandle(self, layer_id)
 
     def remove_video_layer(self, name: str) -> None:
         """Remove a video layer from the map.
@@ -3510,12 +3437,13 @@ class MapLibreMap(
         Args:
             name: The layer identifier to remove.
         """
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self._remove_from_layer_dict(name)
-        self.call_js_method("removeVideoLayer", id=name)
+        self._remove_from_layer_dict(lid)
+        self.call_js_method("removeVideoLayer", id=lid)
 
     def play_video(self, name: str) -> None:
         """Start playing a video layer.
@@ -3523,7 +3451,7 @@ class MapLibreMap(
         Args:
             name: The video layer identifier.
         """
-        self.call_js_method("playVideo", id=name)
+        self.call_js_method("playVideo", id=str(name))
 
     def pause_video(self, name: str) -> None:
         """Pause a video layer.
@@ -3531,7 +3459,7 @@ class MapLibreMap(
         Args:
             name: The video layer identifier.
         """
-        self.call_js_method("pauseVideo", id=name)
+        self.call_js_method("pauseVideo", id=str(name))
 
     def seek_video(self, name: str, time: float) -> None:
         """Seek to a specific time in a video layer.
@@ -3540,22 +3468,10 @@ class MapLibreMap(
             name: The video layer identifier.
             time: Time in seconds to seek to.
         """
-        self.call_js_method("seekVideo", id=name, time=time)
+        self.call_js_method("seekVideo", id=str(name), time=time)
 
     # -------------------------------------------------------------------------
-    # Split Map (Swipe/Compare)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Globe Projection (Section 3)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Source Data Updates (Section 3)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Custom Images & Sprites (Section 3)
+    # Custom Images & Sprites
     # -------------------------------------------------------------------------
 
     def add_image(self, name: str, url: str) -> None:
@@ -3570,34 +3486,6 @@ class MapLibreMap(
             >>> m.add_image("custom-marker", "https://example.com/marker.png")
         """
         self.call_js_method("addMapImage", name=name, url=url)
-
-    # -------------------------------------------------------------------------
-    # Tooltip on Hover (Section 3 / Section 6)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Coordinates Display Control (Section 3)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Time Slider (Section 4)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Swipe Map Comparison (Section 6)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Opacity Slider (Section 6)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Style Switcher (Section 8)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Data Export (Section 7)
-    # -------------------------------------------------------------------------
 
     # -------------------------------------------------------------------------
     # Private Plugins
@@ -3758,7 +3646,7 @@ class MapLibreMap(
         name: str | None = None,
         *,
         format: str = "auto",
-    ) -> str:
+    ) -> LayerHandle:
         """Add a 3D Gaussian Splatting (``.splat`` / ``.ply`` / ``.spz``) layer at ``(lng, lat, altitude)``."""
         layer_id = name or self._next_id("splat")
         self.call_js_method(
@@ -3778,14 +3666,15 @@ class MapLibreMap(
             **self._layers,
             layer_id: {"id": layer_id, "type": "gaussian-splat", "url": url},
         }
-        return layer_id
+        return self.layer(layer_id)
 
     def remove_gaussian_splat(self, name: str) -> None:
         """Remove a 3D Gaussian Splat layer by ID."""
-        self.call_js_method("removeGaussianSplat", name)
-        if name in self._layers:
+        lid = str(name)
+        self.call_js_method("removeGaussianSplat", lid)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
 
     def add_viewshed(

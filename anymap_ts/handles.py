@@ -8,25 +8,30 @@ if TYPE_CHECKING:
     from .base import MapWidget
 
 
-class LayerHandle:
+class LayerHandle(str):
     """Fluent handle bound to a specific layer on a :class:`MapWidget`.
 
-    Allows chaining operations on a layer without repeatedly passing string IDs::
+    Subclasses ``str`` so it works seamlessly anywhere a layer ID string is
+    expected (including ``isinstance(..., str)``, JSON serialization, and
+    dictionary lookups) while allowing fluent method chaining::
 
-        handle = m.layer("cities")
-        handle.set_opacity(0.7).set_visibility(True)
-
-    Implements ``__str__`` and ``__eq__`` against strings so it can also be
-    passed anywhere a layer ID string is expected.
+        handle = m.add_vector(gdf, name="cities")
+        handle.set_opacity(0.7).add_tooltip(template="<b>{name}</b>").show()
     """
 
-    def __init__(self, widget: MapWidget, layer_id: str) -> None:
-        self._widget = widget
-        self._layer_id = layer_id
+    _widget: MapWidget
+    _layer_id: str
+
+    def __new__(cls, widget: MapWidget, layer_id: str) -> LayerHandle:
+        lid = str(layer_id)
+        obj = super().__new__(cls, lid)
+        obj._widget = widget
+        obj._layer_id = lid
+        return obj
 
     @property
     def id(self) -> str:
-        """The underlying layer identifier."""
+        """The underlying layer identifier as a plain string."""
         return self._layer_id
 
     @property
@@ -108,12 +113,108 @@ class LayerHandle:
             )
         return self
 
+    def add_tooltip(
+        self,
+        template: str | None = None,
+        properties: list[str] | None = None,
+        **kwargs: Any,
+    ) -> LayerHandle:
+        """Attach a hover tooltip to this layer."""
+        if hasattr(self._widget, "add_tooltip"):
+            self._widget.add_tooltip(
+                self._layer_id, template=template, properties=properties, **kwargs
+            )
+        else:
+            self._widget.call_js_method(
+                "addTooltip",
+                layerId=self._layer_id,
+                template=template or "",
+                properties=properties,
+                **kwargs,
+            )
+        return self
+
+    def remove_tooltip(self) -> LayerHandle:
+        """Remove hover tooltip from this layer."""
+        if hasattr(self._widget, "remove_tooltip"):
+            self._widget.remove_tooltip(self._layer_id)
+        else:
+            self._widget.call_js_method("removeTooltip", layerId=self._layer_id)
+        return self
+
+    def add_popup(
+        self,
+        properties: list[str] | None = None,
+        template: str | None = None,
+        **kwargs: Any,
+    ) -> LayerHandle:
+        """Attach a click popup to this layer."""
+        if hasattr(self._widget, "add_popup"):
+            self._widget.add_popup(
+                self._layer_id, properties=properties, template=template, **kwargs
+            )
+        else:
+            self._widget.call_js_method(
+                "addPopup",
+                layerId=self._layer_id,
+                properties=properties,
+                template=template,
+                **kwargs,
+            )
+        return self
+
+    def remove_popup(self) -> LayerHandle:
+        """Remove click popup from this layer."""
+        if hasattr(self._widget, "remove_popup"):
+            self._widget.remove_popup(self._layer_id)
+        else:
+            self._widget.call_js_method("removePopup", layerId=self._layer_id)
+        return self
+
+    def add_hover_effect(
+        self,
+        highlight_color: str | None = None,
+        highlight_opacity: float | None = None,
+        highlight_outline_width: float = 2,
+        **kwargs: Any,
+    ) -> LayerHandle:
+        """Attach a hover highlight effect to this layer."""
+        if hasattr(self._widget, "add_hover_effect"):
+            self._widget.add_hover_effect(
+                self._layer_id,
+                highlight_color=highlight_color,
+                highlight_opacity=highlight_opacity,
+                highlight_outline_width=highlight_outline_width,
+                **kwargs,
+            )
+        else:
+            self._widget.call_js_method(
+                "addHoverEffect",
+                layerId=self._layer_id,
+                highlightColor=highlight_color,
+                highlightOpacity=highlight_opacity,
+                highlightOutlineWidth=highlight_outline_width,
+                **kwargs,
+            )
+        return self
+
+    def update_data(self, data: Any) -> LayerHandle:
+        """Update this layer's GeoJSON source data in place."""
+        if hasattr(self._widget, "update_geojson_source"):
+            self._widget.update_geojson_source(self._layer_id, data)
+        else:
+            self._widget.call_js_method(
+                "updateGeoJSONSource", sourceId=self._layer_id, data=data
+            )
+        return self
+
     def move_before(self, before_id: str | None = None) -> LayerHandle:
         """Reorder this layer before another layer (or to top if None)."""
+        target = str(before_id) if before_id is not None else None
         if hasattr(self._widget, "move_layer"):
-            self._widget.move_layer(self._layer_id, before_id)
+            self._widget.move_layer(self._layer_id, target)
         else:
-            self._widget.call_js_method("moveLayer", self._layer_id, before_id)
+            self._widget.call_js_method("moveLayer", self._layer_id, target)
         return self
 
     def zoom_to(self, padding: int = 50, duration: int = 1000) -> LayerHandle:
@@ -142,7 +243,7 @@ class LayerHandle:
         return self._layer_id
 
     def __repr__(self) -> str:
-        return f"LayerHandle(layer_id={self._layer_id!r}, widget={type(self._widget).__name__})"
+        return f"{type(self).__name__}(layer_id={self._layer_id!r}, widget={type(self._widget).__name__})"
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, LayerHandle):
@@ -151,5 +252,87 @@ class LayerHandle:
             return self._layer_id == other
         return NotImplemented
 
+    def __ne__(self, other: object) -> bool:
+        eq = self.__eq__(other)
+        if eq is NotImplemented:
+            return NotImplemented
+        return not eq
+
     def __hash__(self) -> int:
         return hash(self._layer_id)
+
+
+class VideoLayerHandle(LayerHandle):
+    """Fluent handle for georeferenced video overlay layers."""
+
+    def play(self) -> VideoLayerHandle:
+        """Start playing this video layer."""
+        if hasattr(self._widget, "play_video"):
+            self._widget.play_video(self._layer_id)
+        else:
+            self._widget.call_js_method("playVideo", id=self._layer_id)
+        return self
+
+    def pause(self) -> VideoLayerHandle:
+        """Pause this video layer."""
+        if hasattr(self._widget, "pause_video"):
+            self._widget.pause_video(self._layer_id)
+        else:
+            self._widget.call_js_method("pauseVideo", id=self._layer_id)
+        return self
+
+    def seek(self, time: float) -> VideoLayerHandle:
+        """Seek to a timestamp (in seconds) in this video layer."""
+        if hasattr(self._widget, "seek_video"):
+            self._widget.seek_video(self._layer_id, time)
+        else:
+            self._widget.call_js_method("seekVideo", id=self._layer_id, time=time)
+        return self
+
+    def __repr__(self) -> str:
+        return f"VideoLayerHandle(layer_id={self._layer_id!r}, widget={type(self._widget).__name__})"
+
+
+class AnimationHandle(LayerHandle):
+    """Fluent handle for animated route markers."""
+
+    def pause(self) -> AnimationHandle:
+        """Pause this route animation."""
+        if hasattr(self._widget, "pause_animation"):
+            self._widget.pause_animation(self._layer_id)
+        else:
+            self._widget.call_js_method("pauseAnimation", self._layer_id)
+        return self
+
+    def resume(self) -> AnimationHandle:
+        """Resume this paused route animation."""
+        if hasattr(self._widget, "resume_animation"):
+            self._widget.resume_animation(self._layer_id)
+        else:
+            self._widget.call_js_method("resumeAnimation", self._layer_id)
+        return self
+
+    def set_speed(self, speed: float) -> AnimationHandle:
+        """Adjust playback speed multiplier for this route animation."""
+        if hasattr(self._widget, "set_animation_speed"):
+            self._widget.set_animation_speed(self._layer_id, speed)
+        else:
+            self._widget.call_js_method("setAnimationSpeed", self._layer_id, speed)
+        return self
+
+    def stop(self) -> None:
+        """Stop and remove this route animation."""
+        if hasattr(self._widget, "stop_animation"):
+            self._widget.stop_animation(self._layer_id)
+        else:
+            self._widget.call_js_method("stopAnimation", self._layer_id)
+
+    def remove(self) -> None:
+        """Stop and remove this route animation."""
+        self.stop()
+
+    def __repr__(self) -> str:
+        return f"AnimationHandle(layer_id={self._layer_id!r}, widget={type(self._widget).__name__})"
+
+
+__all__ = ["AnimationHandle", "LayerHandle", "VideoLayerHandle"]

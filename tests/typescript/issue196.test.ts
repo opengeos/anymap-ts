@@ -318,6 +318,11 @@ describe('Issue #196: MapLibreRenderer lifecycle & parity fixes', () => {
     expect(fakeMap.listenerCount('click:pts')).toBe(1);
     expect(fakeMap.listenerCount('mouseenter:pts')).toBe(1);
     expect(fakeMap.listenerCount('mouseleave:pts')).toBe(1);
+
+    (renderer as any).handleRemovePopup([], { layerId: 'pts' });
+    expect(fakeMap.listenerCount('click:pts')).toBe(0);
+    expect(fakeMap.listenerCount('mouseenter:pts')).toBe(0);
+    expect(fakeMap.listenerCount('mouseleave:pts')).toBe(0);
   });
 
   it('hover effect clears feature state on previously hovered source', () => {

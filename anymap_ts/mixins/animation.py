@@ -1,15 +1,21 @@
-# mypy: disable-error-code="attr-defined,has-type"
 """Shared route animation mixin for MapLibreMap and MapboxMap."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ..handles import AnimationHandle
 from ..utils import fetch_geojson, to_geojson
 
 
 class AnimationMixin:
     """Route animation methods shared by MapLibreMap and MapboxMap."""
+
+    if TYPE_CHECKING:
+        _layers: dict[str, Any]
+
+        def _next_id(self, prefix: str, sep: str = "-") -> str: ...
+        def call_js_method(self, method: str, *args: Any, **kwargs: Any) -> None: ...
 
     def animate_along_route(
         self,
@@ -22,8 +28,8 @@ class AnimationMixin:
         trail_color: str = "#3388ff",
         trail_width: float = 3,
         animation_id: str | None = None,
-        **kwargs,
-    ) -> str:
+        **kwargs: Any,
+    ) -> AnimationHandle:
         """Animate a marker along a route.
 
         Creates an animated marker that moves along the specified route line.
@@ -125,7 +131,7 @@ class AnimationMixin:
                 "type": "animation",
             },
         }
-        return anim_id
+        return AnimationHandle(self, anim_id)  # type: ignore[arg-type]
 
     def stop_animation(self, animation_id: str) -> None:
         """Stop a running animation.
@@ -133,10 +139,11 @@ class AnimationMixin:
         Args:
             animation_id: Animation identifier to stop.
         """
-        self.call_js_method("stopAnimation", animation_id)
-        if animation_id in self._layers:
+        aid = str(animation_id)
+        self.call_js_method("stopAnimation", aid)
+        if aid in self._layers:
             layers = dict(self._layers)
-            del layers[animation_id]
+            del layers[aid]
             self._layers = layers
 
     def pause_animation(self, animation_id: str) -> None:
@@ -145,7 +152,7 @@ class AnimationMixin:
         Args:
             animation_id: Animation identifier to pause.
         """
-        self.call_js_method("pauseAnimation", animation_id)
+        self.call_js_method("pauseAnimation", str(animation_id))
 
     def resume_animation(self, animation_id: str) -> None:
         """Resume a paused animation.
@@ -153,7 +160,7 @@ class AnimationMixin:
         Args:
             animation_id: Animation identifier to resume.
         """
-        self.call_js_method("resumeAnimation", animation_id)
+        self.call_js_method("resumeAnimation", str(animation_id))
 
     def set_animation_speed(self, animation_id: str, speed: float) -> None:
         """Set animation speed multiplier.
@@ -162,4 +169,4 @@ class AnimationMixin:
             animation_id: Animation identifier.
             speed: Speed multiplier (1.0 = normal, 2.0 = double speed, etc.).
         """
-        self.call_js_method("setAnimationSpeed", animation_id, speed)
+        self.call_js_method("setAnimationSpeed", str(animation_id), speed)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..typing import ProjectionType
+
 
 class GLLayersMixin:
     """Mixin providing shared layer, styling, filter, query, and export methods for GL maps."""
@@ -100,6 +102,13 @@ class GLLayersMixin:
             )
         return position
 
+    def _update_layer_meta(self, layer_id: str, **updates: Any) -> None:
+        """Merge updated state fields into ``self._layers[layer_id]`` if tracked."""
+        lid = str(layer_id)
+        if lid in self._layers and isinstance(self._layers[lid], dict):
+            updated = {**self._layers[lid], **updates}
+            self._layers = {**self._layers, lid: updated}
+
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Set layer visibility.
 
@@ -107,7 +116,9 @@ class GLLayersMixin:
             layer_id: Layer identifier
             visible: Whether layer should be visible
         """
-        self.call_js_method("setVisibility", layer_id, visible)
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, visible)
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Set layer opacity.
@@ -116,8 +127,10 @@ class GLLayersMixin:
             layer_id: Layer identifier
             opacity: Opacity value between 0 and 1
         """
+        lid = str(layer_id)
         self._validate_opacity(opacity)
-        self.call_js_method("setOpacity", layer_id, opacity)
+        self._update_layer_meta(lid, opacity=float(opacity))
+        self.call_js_method("setOpacity", lid, opacity)
 
     def set_paint_property(self, layer_id: str, property_name: str, value: Any) -> None:
         """Set a paint property for a layer.
@@ -131,7 +144,13 @@ class GLLayersMixin:
             >>> m.set_paint_property("my-layer", "fill-color", "#ff0000")
             >>> m.set_paint_property("my-layer", "fill-opacity", 0.5)
         """
-        self.call_js_method("setPaintProperty", layer_id, property_name, value)
+        lid = str(layer_id)
+        if lid in self._layers and isinstance(self._layers[lid], dict):
+            existing_paint = self._layers[lid].get("paint")
+            paint = dict(existing_paint) if isinstance(existing_paint, dict) else {}
+            paint[property_name] = value
+            self._update_layer_meta(lid, paint=paint)
+        self.call_js_method("setPaintProperty", lid, property_name, value)
 
     def set_layout_property(
         self, layer_id: str, property_name: str, value: Any
@@ -146,7 +165,16 @@ class GLLayersMixin:
         Example:
             >>> m.set_layout_property("my-layer", "visibility", "none")
         """
-        self.call_js_method("setLayoutProperty", layer_id, property_name, value)
+        lid = str(layer_id)
+        if lid in self._layers and isinstance(self._layers[lid], dict):
+            existing_layout = self._layers[lid].get("layout")
+            layout = dict(existing_layout) if isinstance(existing_layout, dict) else {}
+            layout[property_name] = value
+            updates: dict[str, Any] = {"layout": layout}
+            if property_name == "visibility":
+                updates["visible"] = value != "none"
+            self._update_layer_meta(lid, **updates)
+        self.call_js_method("setLayoutProperty", lid, property_name, value)
 
     def set_filter(
         self,
@@ -166,9 +194,11 @@ class GLLayersMixin:
             >>> m.set_filter("states-layer", [">=", ["get", "density"], 100])
             >>> m.set_filter("states-layer", None)  # Clear filter
         """
+        lid = str(layer_id)
+        self._update_layer_meta(lid, filter=filter_expression)
         self.call_js_method(
             "setFilter",
-            layerId=layer_id,
+            layerId=lid,
             filter=filter_expression,
         )
 
@@ -207,16 +237,67 @@ class GLLayersMixin:
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer from the map.
 
-        Also removes its associated source from ``_sources`` if no other layer
-        references that source.
+        Automatically dispatches to the specialized removal handler when
+        ``layer_id`` refers to a marker, COG, WASM COG, Zarr, PMTiles,
+        cluster, FlatGeobuf, Gaussian Splat, video, LiDAR, stream, animation,
+        or Deck.gl layer. For standard MapLibre/Mapbox layers, also removes
+        its associated source from ``_sources`` if no other layer references it.
 
         Args:
             layer_id: Layer identifier to remove
         """
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
+        if isinstance(meta, dict):
+            layer_type = meta.get("type")
+            if layer_type in ("marker", "markers") and hasattr(self, "remove_marker"):
+                self.remove_marker(lid)
+                return
+            if layer_type == "cog" and hasattr(self, "remove_cog_layer"):
+                self.remove_cog_layer(lid)
+                return
+            if meta.get("backend") == "cog-tiler-wasm" and hasattr(
+                self, "remove_cog_wasm_layer"
+            ):
+                self.remove_cog_wasm_layer(lid)
+                return
+            if layer_type == "zarr" and hasattr(self, "remove_zarr_layer"):
+                self.remove_zarr_layer(lid)
+                return
+            if layer_type == "pmtiles" and hasattr(self, "remove_pmtiles_layer"):
+                self.remove_pmtiles_layer(lid)
+                return
+            if layer_type == "cluster" and hasattr(self, "remove_cluster_layer"):
+                self.remove_cluster_layer(lid)
+                return
+            if layer_type == "flatgeobuf" and hasattr(self, "remove_flatgeobuf"):
+                self.remove_flatgeobuf(lid)
+                return
+            if layer_type == "gaussian-splat" and hasattr(
+                self, "remove_gaussian_splat"
+            ):
+                self.remove_gaussian_splat(lid)
+                return
+            if layer_type == "video" and hasattr(self, "remove_video_layer"):
+                self.remove_video_layer(lid)
+                return
+            if layer_type == "lidar" and hasattr(self, "remove_lidar_layer"):
+                self.remove_lidar_layer(lid)
+                return
+            if layer_type == "stream" and hasattr(self, "remove_stream_layer"):
+                self.remove_stream_layer(lid)
+                return
+            if layer_type == "animation" and hasattr(self, "stop_animation"):
+                self.stop_animation(lid)
+                return
+            if meta.get("deck_type") and hasattr(self, "remove_deck_layer"):
+                self.remove_deck_layer(lid)
+                return
+
         source_id: str | None = None
-        if layer_id in self._layers:
+        if lid in self._layers:
             layers = dict(self._layers)
-            removed = layers.pop(layer_id)
+            removed = layers.pop(lid)
             if isinstance(removed, dict):
                 if isinstance(removed.get("source"), str):
                     source_id = removed["source"]
@@ -226,7 +307,7 @@ class GLLayersMixin:
                     unregister_local_vector_layer(removed["server_key"])
             self._layers = layers
         if source_id is None:
-            source_id = f"{layer_id}-source"
+            source_id = f"{lid}-source"
         if source_id in self._sources:
             still_used = any(
                 isinstance(cfg, dict) and cfg.get("source") == source_id
@@ -236,8 +317,8 @@ class GLLayersMixin:
                 sources = dict(self._sources)
                 del sources[source_id]
                 self._sources = sources
-        self._remove_from_layer_dict(layer_id)
-        self.call_js_method("removeLayer", layer_id)
+        self._remove_from_layer_dict(lid)
+        self.call_js_method("removeLayer", lid)
 
     def add_hover_effect(
         self,
@@ -280,6 +361,7 @@ class GLLayersMixin:
         layer_id: str,
         template: str | None = None,
         properties: list[str] | None = None,
+        **kwargs: Any,
     ) -> None:
         """Add a tooltip that shows on feature hover.
 
@@ -291,6 +373,7 @@ class GLLayersMixin:
                 Example: "Name: {name}<br>Population: {pop}".
             properties: List of property names to display. If None and no
                 template, all properties are shown.
+            **kwargs: Additional tooltip options.
 
         Example:
             >>> m = MapLibreMap()
@@ -299,9 +382,10 @@ class GLLayersMixin:
         """
         self.call_js_method(
             "addTooltip",
-            layerId=layer_id,
+            layerId=str(layer_id),
             template=template or "",
             properties=properties,
+            **kwargs,
         )
 
     def remove_tooltip(self, layer_id: str) -> None:
@@ -310,14 +394,14 @@ class GLLayersMixin:
         Args:
             layer_id: The layer identifier.
         """
-        self.call_js_method("removeTooltip", layerId=layer_id)
+        self.call_js_method("removeTooltip", layerId=str(layer_id))
 
     def add_popup(
         self,
         layer_id: str,
         properties: list[str] | None = None,
         template: str | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         """Add popup on click for a layer.
 
@@ -338,11 +422,19 @@ class GLLayersMixin:
         """
         self.call_js_method(
             "addPopup",
-            layerId=layer_id,
+            layerId=str(layer_id),
             properties=properties,
             template=template,
             **kwargs,
         )
+
+    def remove_popup(self, layer_id: str) -> None:
+        """Remove click popup handlers from a layer.
+
+        Args:
+            layer_id: The layer identifier.
+        """
+        self.call_js_method("removePopup", layerId=str(layer_id))
 
     def query_rendered_features(
         self,
@@ -489,7 +581,7 @@ class GLLayersMixin:
 
         On the first call with a ``layer_id``, the query is sent and
         ``None`` is returned. Run this method in one notebook cell,
-        then call ``_to_geojson()`` (without arguments) in the next cell
+        then call ``to_geojson()`` (without arguments) in the next cell
         to read the result.
 
         Args:
@@ -501,13 +593,13 @@ class GLLayersMixin:
             available.
 
         Example:
-            >>> # Cell 1 – trigger the query
-            >>> m._to_geojson("my-data")
-            >>> # Cell 2 – read the result
-            >>> result = m._to_geojson()
+            >>> # Cell 1 - trigger the query
+            >>> m.to_geojson("my-data")
+            >>> # Cell 2 - read the result
+            >>> result = m.to_geojson()
         """
         if layer_id:
-            self._call_js_method_ephemeral("getLayerData", sourceId=layer_id)
+            self._call_js_method_ephemeral("getLayerData", sourceId=str(layer_id))
         features = self._queried_features
         if features and "data" in features:
             result: dict[str, Any] = features["data"]
@@ -518,7 +610,7 @@ class GLLayersMixin:
         """Get layer data as a GeoDataFrame.
 
         Requires geopandas to be installed. Works the same as
-        :meth:`to_geojson` – trigger with a ``layer_id`` in one cell,
+        :meth:`to_geojson`: trigger with a ``layer_id`` in one cell,
         then call ``to_geopandas()`` in the next cell.
 
         Args:
@@ -529,9 +621,9 @@ class GLLayersMixin:
             GeoDataFrame, or ``None`` if data not available.
 
         Example:
-            >>> # Cell 1 – trigger the query
-            >>> m._to_geojson("my-data")
-            >>> # Cell 2 – read the result
+            >>> # Cell 1 - trigger the query
+            >>> m.to_geojson("my-data")
+            >>> # Cell 2 - read the result
             >>> gdf = m.to_geopandas()
         """
         geojson = self.to_geojson(layer_id)
@@ -544,7 +636,7 @@ class GLLayersMixin:
         except ImportError:
             raise ImportError("geopandas is required for to_geopandas()")
 
-    def set_projection(self, projection: str = "mercator") -> None:
+    def set_projection(self, projection: ProjectionType = "mercator") -> None:
         """Set the map projection.
 
         MapLibre GL JS v4+ supports globe projection for a 3D globe view.

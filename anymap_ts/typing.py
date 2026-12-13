@@ -108,8 +108,8 @@ class LegendItem(TypedDict):
     color: str
 
 
-class MapSpec(TypedDict, total=False):
-    """Declarative versioned map project specification."""
+class SerializedMapSpec(TypedDict, total=False):
+    """Serialized declarative versioned map project specification (from ``to_dict()``)."""
 
     schema_version: str
     backend: str
@@ -123,6 +123,8 @@ class MapSpec(TypedDict, total=False):
     layers: dict[str, Any]
     sources: dict[str, Any]
     controls: dict[str, Any]
+    traits: dict[str, Any]
+    js_calls: list[dict[str, Any]]
     metadata: dict[str, Any]
 
 
@@ -134,7 +136,7 @@ __all__ = [
     "LayerType",
     "LeafletControlPosition",
     "LegendItem",
-    "MapSpec",
     "ProjectionType",
+    "SerializedMapSpec",
     "ViewState",
 ]

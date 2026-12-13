@@ -33,7 +33,7 @@ from anymap_ts.geoarrow import (
 from anymap_ts.geolibre import GeoLibreMap
 from anymap_ts.globegl import GlobeGLMap
 from anymap_ts.googlemaps import GoogleMapsMap
-from anymap_ts.handles import LayerHandle
+from anymap_ts.handles import AnimationHandle, LayerHandle, VideoLayerHandle
 from anymap_ts.keplergl import KeplerGLMap
 from anymap_ts.leaflet import LeafletMap
 from anymap_ts.linked import GridMap, MapLink, link_maps
@@ -66,6 +66,7 @@ from anymap_ts.stac import search_stac_catalog
 from anymap_ts.storymap import StoryChapter, StoryMap
 from anymap_ts.streaming import StreamLayerHandle
 from anymap_ts.timeline import export_timeline_gif
+from anymap_ts.typing import SerializedMapSpec
 from anymap_ts.vector_tiles import (
     register_local_vector_layer,
     start_vector_tile_server,
@@ -79,11 +80,14 @@ __all__ = [
     "__version__",
     "DEFAULT_CDN_BASE_URL",
     "BACKEND_CAPABILITIES",
+    "AnimationHandle",
     "GridMap",
     "LayerHandle",
+    "VideoLayerHandle",
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "SerializedMapSpec",
     "ACTION_SCHEMAS",
     "BrushLink",
     "Encoding",
