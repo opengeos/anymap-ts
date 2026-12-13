@@ -22,7 +22,7 @@ from .base import (
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url, get_maplibre_style
-from .handles import LayerHandle, VideoLayerHandle
+from .handles import GeoPhotoControlHandle, LayerHandle, VideoLayerHandle
 from .mixins import (
     AnimationMixin,
     DataPipelineMixin,
@@ -30,6 +30,13 @@ from .mixins import (
     GLDeckOverlayMixin,
     GLLayersMixin,
     LidarMixin,
+)
+from .namespaces import (
+    AnimationNamespace,
+    ControlsNamespace,
+    DeckNamespace,
+    DrawNamespace,
+    LidarNamespace,
 )
 from .ogc import OGCMixin
 from .options import ControlGridOptions, RasterRenderOptions
@@ -376,6 +383,64 @@ class MapLibreMap(
                     self.add_control(
                         control_name, **(config if isinstance(config, dict) else {})
                     )
+
+    # -------------------------------------------------------------------------
+    # Bound Subsystem Accessor Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def deck(self) -> DeckNamespace:
+        """Bound accessor for deck.gl overlay layers (``m.deck.add_scatterplot(...)``)."""
+        ns: DeckNamespace | None = getattr(self, "_deck_ns", None)
+        if ns is None:
+            ns = DeckNamespace(self)
+            self._deck_ns = ns
+        return ns
+
+    @property
+    def controls(self) -> ControlsNamespace:
+        """Bound accessor for map controls, toolbars, legends, and UI panels."""
+        ns: ControlsNamespace | None = getattr(self, "_controls_ns", None)
+        if ns is None:
+            ns = ControlsNamespace(self)
+            self._controls_ns = ns
+        return ns
+
+    @property
+    def draw(self) -> DrawNamespace:
+        """Bound accessor for interactive drawing tools and drawn feature data."""
+        ns: DrawNamespace | None = getattr(self, "_draw_ns", None)
+        if ns is None:
+            ns = DrawNamespace(self)
+            self._draw_ns = ns
+        return ns
+
+    @property
+    def lidar(self) -> LidarNamespace:
+        """Bound accessor for LiDAR point cloud layers and controls."""
+        ns: LidarNamespace | None = getattr(self, "_lidar_ns", None)
+        if ns is None:
+            ns = LidarNamespace(self)
+            self._lidar_ns = ns
+        return ns
+
+    @property
+    def animation(self) -> AnimationNamespace:
+        """Bound accessor for route animations."""
+        ns: AnimationNamespace | None = getattr(self, "_animation_ns", None)
+        if ns is None:
+            ns = AnimationNamespace(self)
+            self._animation_ns = ns
+        return ns
+
+    @property
+    def geophoto(self) -> GeoPhotoControlHandle:
+        """Bound handle for the GeoPhoto street-level imagery control."""
+        handle: GeoPhotoControlHandle | None = getattr(self, "_geophoto_handle", None)
+        if handle is None:
+            handle = GeoPhotoControlHandle(self)
+            self._geophoto_handle = handle
+        return handle
 
     # -------------------------------------------------------------------------
     # Basemap Methods
@@ -2666,7 +2731,7 @@ class MapLibreMap(
         point_color: str = "#4a90d9",
         selected_point_color: str = "#f97316",
         **kwargs,
-    ) -> None:
+    ) -> GeoPhotoControlHandle:
         """Add a GeoPhoto control for visualizing geo-tagged photos and trajectories.
 
         The GeoPhoto control provides a UI panel for loading and viewing
@@ -2727,6 +2792,7 @@ class MapLibreMap(
                 "collapsed": collapsed,
             },
         }
+        return self.geophoto
 
     def remove_geophoto_control(self) -> None:
         """Remove the GeoPhoto control from the map."""
