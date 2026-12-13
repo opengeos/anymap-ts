@@ -183,7 +183,9 @@ def test_base_compaction_viewstate_and_remove_stream():
 
     # viewstate preserves explicit current_zoom == 0.0 once synced, including inside observers
     observed_zooms: list[float] = []
-    m.observe(lambda _chg: observed_zooms.append(m.viewstate["zoom"]), names=["current_zoom"])
+    m.observe(
+        lambda _chg: observed_zooms.append(m.viewstate["zoom"]), names=["current_zoom"]
+    )
     m.current_zoom = 3.0
     assert observed_zooms == [3.0]
     m.current_zoom = 0.0
@@ -207,7 +209,10 @@ def test_base_compaction_viewstate_and_remove_stream():
     m.call_js_method("setVisibility", layer="l2", visible=False)
     vis_calls = [c for c in m._js_calls if c["method"] == "setVisibility"]
     assert len(vis_calls) == 2
-    assert len([c for c in m._get_compacted_js_calls() if c["method"] == "setVisibility"]) == 2
+    assert (
+        len([c for c in m._get_compacted_js_calls() if c["method"] == "setVisibility"])
+        == 2
+    )
 
     # removeStreamLayer namespace + setTimeControlStep coalescing
     assert m._REMOVE_METHOD_NAMESPACES["removeStreamLayer"] == "layer"
@@ -338,7 +343,10 @@ def test_cli_duckdb_1_32_catalog_and_serve_finally(monkeypatch: pytest.MonkeyPat
         Path(__file__).resolve().parents[2] / "node_modules" / "@duckdb" / "duckdb-wasm"
     )
     pkg_json = nm_root / "package.json"
-    if pkg_json.exists() and json.loads(pkg_json.read_text(encoding="utf-8")).get("version") == "1.32.0":
+    if (
+        pkg_json.exists()
+        and json.loads(pkg_json.read_text(encoding="utf-8")).get("version") == "1.32.0"
+    ):
         mapping = {
             "duckdb/package.json": nm_root / "package.json",
             "duckdb/duckdb-mvp.wasm": nm_root / "dist" / "duckdb-mvp.wasm",
