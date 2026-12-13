@@ -584,13 +584,35 @@ class EChartsMap(MapWidget):
             "toolbox": {"type": "toolbox", "position": "bottom-right"},
         }
 
-    def add_layer_control(self, position: str = "top-right") -> None:
-        """Add a floating layer visibility toggle control."""
-        self.call_js_method("addLayerControl", position=position)
+    def add_layer_control(
+        self,
+        position: str = "top-right",
+        collapsed: bool = False,
+        layers: list[str] | None = None,
+    ) -> None:
+        """Add an interactive collapsible layer control panel."""
+        self.call_js_method(
+            "addLayerControl",
+            position=position,
+            collapsed=collapsed,
+            layers=layers,
+        )
         self._controls = {
             **self._controls,
-            "layer-control": {"type": "layer-control", "position": position},
+            "layer-control": {
+                "type": "layer-control",
+                "position": position,
+                "collapsed": collapsed,
+            },
         }
+
+    def remove_layer_control(self) -> None:
+        """Remove the layer control panel."""
+        self.call_js_method("removeLayerControl")
+        if "layer-control" in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls["layer-control"]
+            self._controls = ctrls
 
     def add_legend(
         self,

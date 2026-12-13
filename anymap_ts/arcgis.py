@@ -470,15 +470,31 @@ class ArcGISMap(MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = True,
+        layers: list[str] | None = None,
     ) -> None:
-        """Add the Esri ``LayerList`` widget."""
+        """Add an interactive collapsible layer control panel."""
         self.call_js_method(
-            "addLayerControl", position=position, collapsed=bool(collapsed)
+            "addLayerControl",
+            position=position,
+            collapsed=bool(collapsed),
+            layers=layers,
         )
         self._controls = {
             **self._controls,
-            "layer-control": {"type": "layer-control", "position": position},
+            "layer-control": {
+                "type": "layer-control",
+                "position": position,
+                "collapsed": bool(collapsed),
+            },
         }
+
+    def remove_layer_control(self) -> None:
+        """Remove the layer control panel."""
+        self.call_js_method("removeLayerControl")
+        if "layer-control" in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls["layer-control"]
+            self._controls = ctrls
 
     def add_legend(
         self,

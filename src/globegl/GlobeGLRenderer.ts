@@ -11,9 +11,13 @@ import Globe, { type GlobeInstance } from 'globe.gl';
 import type { Feature, FeatureCollection } from 'geojson';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import {
   CORNER_POSITION_STYLES,
   createErrorBanner,
-  createLayerControlPanel,
   createLegendPanel,
   normalizeCornerPosition,
 } from '../core/overlayUi';
@@ -111,6 +115,7 @@ interface LayerEntry {
 export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
   private stageEl: HTMLDivElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
   private legendElements: globalThis.Map<string, HTMLDivElement> = new globalThis.Map();
   private trackedLayers: globalThis.Map<string, LayerEntry> = new globalThis.Map();
@@ -563,6 +568,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     this.registerMethod('setVisibility', this.handleSetVisibility.bind(this));
     this.registerMethod('removeLayer', this.handleRemoveLayer.bind(this));
     this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', this.handleRemoveLayerControl.bind(this));
     this.registerMethod('addLegend', this.handleAddLegend.bind(this));
     this.registerMethod('removeLegend', this.handleRemoveLegend.bind(this));
   }
@@ -1100,34 +1106,80 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
 
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
-    if (this.layerControlEl) this.layerControlEl.remove();
+    this.handleRemoveLayerControl([], {});
     const pos = normalizeCornerPosition(kwargs.position, 'top-right');
-    const el = document.createElement('div');
-    el.className = 'anymap-globegl-layer-control';
-    el.style.cssText = CORNER_POSITION_STYLES[pos];
-    this.mapContainer.appendChild(el);
-    this.layerControlEl = el;
-    this.refreshLayerControl();
-  }
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
 
-  private refreshLayerControl(): void {
-    if (!this.layerControlEl) return;
-    const layers = Array.from(this.trackedLayers.values())
-      .filter((entry) => !entry.hiddenFromControl)
-      .map((entry) => ({ id: entry.id, visible: entry.visible }));
-    const panel = createLayerControlPanel({
+    const lc = new AnymapLayerControl({
       title: 'Layers',
-      layers,
-      className: this.layerControlEl.className,
-      styleText: this.layerControlEl.style.cssText,
-      titleClassName: 'anymap-globegl-panel-title',
-      rowClassName: 'anymap-globegl-layer-row',
+      position: pos,
+      collapsed,
+      theme: 'dark',
+      positioned: true,
+      className: 'anymap-globegl-layer-control',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
       onToggle: (id, visible) => {
         this.handleSetVisibility([id, visible], {});
       },
+      onRemove: (id) => {
+        this.handleRemoveLayer([id], {});
+      },
     });
-    this.layerControlEl.replaceWith(panel);
-    this.layerControlEl = panel;
+    this.layerControl = lc;
+    this.layerControlEl = lc.getElement();
+    this.mapContainer.appendChild(this.layerControlEl);
+    this.refreshLayerControl();
+  }
+
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlEl = null;
+    } else if (this.layerControlEl) {
+      this.layerControlEl.remove();
+      this.layerControlEl = null;
+    }
+  }
+
+  private globeLayerMeta(kind: LayerEntry['kind']): { symbol: LayerSymbolKind; badge: string; color: string } {
+    switch (kind) {
+      case 'arcs':
+        return { symbol: 'arc', badge: 'Arcs', color: '#38bdf8' };
+      case 'points':
+        return { symbol: 'point', badge: 'Points', color: '#f59e0b' };
+      case 'rings':
+        return { symbol: 'heatmap', badge: 'Rings', color: '#38bdf8' };
+      case 'polygons':
+        return { symbol: 'polygon', badge: 'Polygons', color: '#34d399' };
+      case 'hexbins':
+        return { symbol: '3d', badge: 'HexBins', color: '#a78bfa' };
+      case 'paths':
+        return { symbol: 'line', badge: 'Paths', color: '#60a5fa' };
+      default:
+        return { symbol: 'marker', badge: 'Labels', color: '#f8fafc' };
+    }
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControl) return;
+    const entries: LayerControlEntry[] = Array.from(this.trackedLayers.values())
+      .filter((entry) => !entry.hiddenFromControl)
+      .map((entry) => {
+        const meta = this.globeLayerMeta(entry.kind);
+        return {
+          id: entry.id,
+          label: entry.id,
+          visible: entry.visible,
+          hasOpacity: false,
+          badge: meta.badge,
+          symbol: meta.symbol,
+          color: meta.color,
+          group: 'layer' as const,
+          removable: true,
+        };
+      });
+    this.layerControl.update(entries);
   }
 
   private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1195,8 +1247,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     this.map = null;
     this.trackedLayers.clear();
     this.markers.clear();
-    this.layerControlEl?.remove();
-    this.layerControlEl = null;
+    this.handleRemoveLayerControl([], {});
     for (const el of this.legendElements.values()) el.remove();
     this.legendElements.clear();
     this.stageEl?.remove();

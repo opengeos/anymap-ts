@@ -401,6 +401,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       resetView: () => this.handleResetView([], {}),
       toggleLayerVisibility: (id, visible) => this.handleSetLayerVisibility([id, visible], {}),
       setLayerOpacity: (id, opacity) => this.handleSetLayerOpacity([id, opacity], {}),
+      removeLayer: (id) => this.handleRemoveLayer([id], {}),
+      reorderLayers: (orderedIds) => this.reorderDataLayers(orderedIds),
     });
 
     // Create pure DeckGL instance
@@ -1289,6 +1291,21 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     if (this.basemapEntries.delete(id)) {
       this.renderLayers();
     }
+  }
+
+  private reorderDataLayers(orderedIds: string[]): void {
+    // UI lists topmost layer first; DeckGL renders bottom-to-top
+    const renderOrder = [...orderedIds].reverse();
+    const next = new globalThis.Map<string, LayerEntry>();
+    for (const id of renderOrder) {
+      const entry = this.layerEntries.get(id);
+      if (entry) next.set(id, entry);
+    }
+    for (const [id, entry] of this.layerEntries.entries()) {
+      if (!next.has(id)) next.set(id, entry);
+    }
+    this.layerEntries = next;
+    this.renderLayers();
   }
 
   private handleUpdateDeckLayer(_args: unknown[], kwargs: Record<string, unknown>): void {

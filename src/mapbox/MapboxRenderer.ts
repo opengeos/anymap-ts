@@ -14,6 +14,11 @@ import { BaseGLRenderer } from '../gl/BaseGLRenderer';
 import { defaultOpacityPropertyForLayerType } from '../gl/layerHelpers';
 import { loadPMTiles, loadTurfRouteHelpers } from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
+import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
 import { unpackGeoArrow, binaryToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { StreamLayerInstance } from '../core/streamLayer';
@@ -50,6 +55,10 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private popupsMap: globalThis.Map<string, Popup> = new globalThis.Map();
   private controlsMap: globalThis.Map<string, mapboxgl.IControl> = new globalThis.Map();
   private legendsMap: globalThis.Map<string, HTMLElement> = new globalThis.Map();
+  private layerControl: AnymapLayerControl | null = null;
+  private layerControlStyleHandler: (() => void) | null = null;
+  private layerControlRefreshTimer: number | null = null;
+  private layerControlFilter: string[] | undefined = undefined;
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounceTimer: number | null = null;
 
@@ -376,6 +385,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.registerMethod('addControl', this.handleAddControl.bind(this));
     this.registerMethod('removeControl', this.handleRemoveControl.bind(this));
     this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', this.handleRemoveLayerControl.bind(this));
 
     // Draw control
     this.registerMethod('addDrawControl', this.handleAddDrawControl.bind(this));
@@ -669,6 +679,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       this.deckLayers.delete(layerId);
       this.updateDeckOverlay();
       this.stateManager.removeLayer(layerId);
+      this.refreshLayerControl();
       return;
     }
 
@@ -690,6 +701,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     }
 
     this.removeSourceIfUnused(sourceId);
+    this.refreshLayerControl();
   }
 
   private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -704,6 +716,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         this.map.triggerRepaint();
       }
       this.stateManager.setLayerVisibility(layerId, visible);
+      this.refreshLayerControl();
       return;
     }
 
@@ -717,6 +730,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         this.applyGLSetVisibility(streamCfg.trailId, visible);
       }
     }
+    this.refreshLayerControl();
   }
 
   private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -731,6 +745,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         this.map.triggerRepaint();
       }
       this.stateManager.setLayerOpacity(layerId, opacity);
+      this.refreshLayerControl();
       return;
     }
 
@@ -739,6 +754,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       zarrLayer.setOpacity(opacity);
       this.map.triggerRepaint();
       this.stateManager.setLayerOpacity(layerId, opacity);
+      this.refreshLayerControl();
       return;
     }
 
@@ -747,6 +763,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     } else if (this.map.getLayer(layerId)) {
       this.stateManager.setLayerOpacity(layerId, opacity);
     }
+    this.refreshLayerControl();
   }
 
   private getOpacityProperty(layerType: string): string | null {
@@ -1085,58 +1102,223 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     return typeof pos === 'string' && valid.has(pos) ? (pos as ControlPosition) : fallback;
   }
 
-  private handleAddLayerControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
+    this.handleRemoveLayerControl([], {});
+
     let layers = kwargs.layers as string[] | undefined;
     if (!layers || layers.length === 0) {
-      const modelLayers = this.model.get('_layers') || {};
-      layers = Object.keys(modelLayers);
+      layers = undefined;
     }
+    this.layerControlFilter = layers;
     const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
-    const collapsed = (kwargs.collapsed as boolean) || false;
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : true;
 
-    const container = document.createElement('div');
-    container.className = 'mapboxgl-ctrl mapboxgl-ctrl-group anymap-layer-control';
-    container.style.cssText = 'padding:8px;background:rgba(255,255,255,0.95);border-radius:4px;max-height:200px;overflow-y:auto;';
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position,
+      collapsed,
+      theme: 'light',
+      positioned: false,
+      className: 'mapboxgl-ctrl anymap-layer-control anymap-mapbox-layer-control',
+      filterLayers: layers,
+      onToggle: (id, visible) => {
+        this.handleSetVisibility([id, visible], {});
+      },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity([id, opacity], {});
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer([id], {});
+      },
+      onReorder: (orderedIds) => {
+        if (!this.map) return;
+        // orderedIds[0] is topmost in UI -> last in Mapbox style render stack
+        const reversed = [...orderedIds].reverse();
+        for (let i = 0; i < reversed.length; i++) {
+          const curId = reversed[i];
+          const aboveId = reversed[i + 1];
+          if (this.map.getLayer(curId) && aboveId && this.map.getLayer(aboveId)) {
+            try {
+              this.map.moveLayer(curId, aboveId);
+            } catch {
+              // ignore moveLayer errors for custom/virtual layers
+            }
+          }
+        }
+        this.refreshLayerControl();
+      },
+    });
+    this.layerControl = lc;
 
-    if (collapsed) {
-      container.style.display = 'none';
-      const toggle = document.createElement('button');
-      toggle.textContent = 'Layers';
-      toggle.style.cssText = 'padding:4px 8px;cursor:pointer;border:1px solid #ccc;border-radius:3px;background:#fff;';
-      toggle.addEventListener('click', () => {
-        container.style.display = container.style.display === 'none' ? 'block' : 'none';
-      });
-      const wrapper = document.createElement('div');
-      wrapper.className = 'mapboxgl-ctrl mapboxgl-ctrl-group';
-      wrapper.appendChild(toggle);
-      wrapper.appendChild(container);
-      this.map.getContainer().querySelector(`.mapboxgl-ctrl-${position}`)?.appendChild(wrapper);
-    } else {
-      this.map.getContainer().querySelector(`.mapboxgl-ctrl-${position}`)?.appendChild(container);
+    const icontrol: mapboxgl.IControl = {
+      onAdd: () => lc.getElement(),
+      onRemove: () => {
+        lc.destroy();
+      },
+    };
+    this.map.addControl(icontrol, position);
+    this.controlsMap.set('layer-control', icontrol);
+    this.stateManager.addControl('layer-control', 'layer-control', position, kwargs);
+
+    this.layerControlStyleHandler = () => {
+      if (this.layerControlRefreshTimer !== null) {
+        window.clearTimeout(this.layerControlRefreshTimer);
+      }
+      this.layerControlRefreshTimer = window.setTimeout(() => {
+        this.layerControlRefreshTimer = null;
+        this.refreshLayerControl();
+      }, 50);
+    };
+    this.map.on('styledata', this.layerControlStyleHandler);
+    this.refreshLayerControl();
+  }
+
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.layerControlRefreshTimer !== null) {
+      window.clearTimeout(this.layerControlRefreshTimer);
+      this.layerControlRefreshTimer = null;
     }
+    if (this.layerControlStyleHandler && this.map) {
+      this.map.off('styledata', this.layerControlStyleHandler);
+      this.layerControlStyleHandler = null;
+    }
+    const existing = this.controlsMap.get('layer-control');
+    if (existing && this.map) {
+      this.map.removeControl(existing);
+      this.controlsMap.delete('layer-control');
+      this.stateManager.removeControl('layer-control');
+    } else if (this.layerControl) {
+      this.layerControl.destroy();
+    }
+    this.layerControl = null;
+    this.layerControlFilter = undefined;
+  }
 
+  private mapboxLayerSymbol(layerType: string): LayerSymbolKind {
+    switch (layerType) {
+      case 'circle':
+        return 'point';
+      case 'line':
+        return 'line';
+      case 'fill':
+        return 'polygon';
+      case 'fill-extrusion':
+        return '3d';
+      case 'raster':
+        return 'raster';
+      case 'heatmap':
+        return 'heatmap';
+      case 'symbol':
+        return 'marker';
+      default:
+        return 'layer';
+    }
+  }
+
+  private mapboxLayerColor(layer: { type?: string; paint?: Record<string, unknown> }): string | undefined {
+    const paint = layer.paint;
+    if (!paint) return undefined;
+    const candidates = [
+      paint['fill-color'],
+      paint['line-color'],
+      paint['circle-color'],
+      paint['fill-extrusion-color'],
+      paint['icon-color'],
+      paint['text-color'],
+    ];
+    for (const c of candidates) {
+      if (typeof c === 'string') return c;
+    }
+    return undefined;
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControl || !this.map) return;
+
+    const entries: LayerControlEntry[] = [];
+    const seen = new Set<string>();
+    const modelLayers = (this.model.get('_layers') as Record<string, unknown>) || {};
+    const trackedIds = new Set<string>([
+      ...Object.keys(modelLayers),
+      ...this.userOverlayLayerIds,
+      ...Array.from(this.deckLayers.keys()),
+      ...Array.from(this.zarrLayers.keys()),
+    ]);
+
+    // Show user-added & custom layers in top-to-bottom UI order
     const style = this.map.getStyle();
-    const layersList = style?.layers || [];
-    for (const layer of layersList) {
-      if (layers && layers.length > 0 && !layers.includes(layer.id)) continue;
-      if (layer.id.startsWith('mapbox-') || layer.id.startsWith('maplibre-')) continue;
+    const styleLayers = style?.layers || [];
+    for (let i = styleLayers.length - 1; i >= 0; i--) {
+      const layer = styleLayers[i] as {
+        id: string;
+        type: string;
+        layout?: Record<string, unknown>;
+        paint?: Record<string, unknown>;
+      };
+      if (
+        layer.id === MapboxRenderer.DECK_SENTINEL_ID ||
+        layer.id.startsWith('gl-draw-') ||
+        layer.id.startsWith('mapbox-gl-draw-')
+      ) {
+        continue;
+      }
+      if (this.layerControlFilter) {
+        if (!this.layerControlFilter.includes(layer.id)) {
+          continue;
+        }
+      } else if (!trackedIds.has(layer.id) && !layer.id.startsWith('basemap-')) {
+        continue;
+      }
+      if (seen.has(layer.id)) continue;
+      seen.add(layer.id);
 
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;margin-bottom:4px;';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = (layer.layout as Record<string, unknown>)?.['visibility'] !== 'none';
-      cb.addEventListener('change', () => {
-        this.map?.setLayoutProperty(layer.id, 'visibility', cb.checked ? 'visible' : 'none');
+      const visible = layer.layout?.['visibility'] !== 'none';
+      const opacityProp = this.getOpacityProperty(layer.type);
+      let opacity = 1;
+      if (opacityProp && layer.paint && typeof layer.paint[opacityProp] === 'number') {
+        opacity = layer.paint[opacityProp] as number;
+      } else {
+        const st = this.stateManager.getLayer(layer.id);
+        if (st && typeof st.opacity === 'number') {
+          opacity = st.opacity;
+        }
+      }
+
+      entries.push({
+        id: layer.id,
+        label: layer.id.startsWith('basemap-') ? layer.id.replace('basemap-', '') : layer.id,
+        visible,
+        opacity,
+        hasOpacity: opacityProp !== null || this.zarrLayers.has(layer.id),
+        badge: layer.type,
+        symbol: layer.id.startsWith('basemap-') ? 'basemap' : this.mapboxLayerSymbol(layer.type),
+        color: this.mapboxLayerColor(layer),
+        group: layer.id.startsWith('basemap-') ? 'basemap' : 'layer',
+        removable: !layer.id.startsWith('basemap-'),
       });
-      const label = document.createElement('span');
-      label.textContent = layer.id;
-      label.style.marginLeft = '6px';
-      row.appendChild(cb);
-      row.appendChild(label);
-      container.appendChild(row);
     }
+
+    // Also include deck.gl overlay layers
+    for (const [id, rawLayer] of this.deckLayers.entries()) {
+      if (seen.has(id)) continue;
+      if (this.layerControlFilter && !this.layerControlFilter.includes(id)) continue;
+      seen.add(id);
+      const props = (rawLayer as { props?: Record<string, unknown> })?.props || {};
+      entries.unshift({
+        id,
+        label: id,
+        visible: props.visible !== false,
+        opacity: typeof props.opacity === 'number' ? props.opacity : 1,
+        hasOpacity: true,
+        badge: 'Deck',
+        symbol: '3d',
+        group: 'layer',
+        removable: true,
+      });
+    }
+
+    this.layerControl.update(entries);
   }
 
   private async handleAddDrawControl(args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
@@ -4966,6 +5148,16 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.markerGroupsMap.clear();
     this.popupsMap.forEach((popup) => popup.remove());
     this.popupsMap.clear();
+
+    if (this.layerControlRefreshTimer !== null) {
+      window.clearTimeout(this.layerControlRefreshTimer);
+      this.layerControlRefreshTimer = null;
+    }
+    if (this.layerControlStyleHandler && this.map) {
+      this.map.off('styledata', this.layerControlStyleHandler);
+      this.layerControlStyleHandler = null;
+    }
+    this.layerControl = null;
 
     this.controlsMap.forEach((control) => {
       if (this.map) this.map.removeControl(control);

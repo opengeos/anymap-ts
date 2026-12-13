@@ -37,12 +37,18 @@ import { defaults as defaultInteractions, DragRotateAndZoom, Select, Draw, Modif
 import { createStringXY } from 'ol/coordinate';
 import Overlay from 'ol/Overlay';
 import Graticule from 'ol/layer/Graticule';
-import { getTopLeft, getWidth } from 'ol/extent';
+import { getTopLeft, getWidth, isEmpty as isExtentEmpty } from 'ol/extent';
 import { click } from 'ol/events/condition';
 import { unByKey } from 'ol/Observable';
 import type { EventsKey } from 'ol/events';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import { normalizeCornerPosition } from '../core/overlayUi';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StateManager } from '../core/StateManager';
 import { escapeHtml, renderSafeHtml, sanitizeCssColor, sanitizeHtml } from '../utils/html';
@@ -77,7 +83,10 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private drawLayer: VectorLayer<any> | null = null;
   private measureSource: VectorSource | null = null;
   private measureLayer: VectorLayer<any> | null = null;
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlElement: HTMLDivElement | null = null;
+  private layerDisplayOrder: string[] = [];
+  private hasCustomLayerOrder: boolean = false;
   private legendsMap: globalThis.Map<string, HTMLElement> = new globalThis.Map();
   private layerPopupKeys: globalThis.Map<string, EventsKey> = new globalThis.Map();
 
@@ -1030,6 +1039,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const layer = this.layersMap.get(layerId);
     if (layer) {
       layer.setVisible(visible);
+      this.updateLayerControl();
     }
   }
 
@@ -1038,6 +1048,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const layer = this.layersMap.get(layerId);
     if (layer) {
       layer.setOpacity(opacity);
+      this.updateLayerControl();
     }
   }
 
@@ -1169,81 +1180,167 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   // Layer Control
   // =========================================================================
 
-  private handleAddLayerControl(args: unknown[], kwargs: Record<string, unknown>): void {
+  private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
 
     this.handleRemoveLayerControl([], {});
 
-    const collapsed = kwargs.collapsed as boolean ?? true;
+    const position = normalizeCornerPosition(kwargs.position, 'top-right');
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : true;
+    const filterLayers = Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined;
 
-    const container = document.createElement('div');
-    container.className = 'ol-layer-control';
-    container.style.cssText = `
-      position: absolute; top: 10px; right: 10px; background: rgba(255,255,255,0.95);
-      padding: 8px 12px; border-radius: 6px; font-size: 13px; z-index: 1000;
-      box-shadow: 0 1px 4px rgba(0,0,0,0.15); max-height: 400px; overflow-y: auto;
-      min-width: 150px; color: #333;
-    `;
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position,
+      collapsed,
+      theme: 'light',
+      positioned: true,
+      className: 'ol-layer-control anymap-openlayers-layer-control',
+      filterLayers,
+      onToggle: (id, visible) => {
+        this.handleSetVisibility([id, visible], {});
+      },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity([id, opacity], {});
+      },
+      onZoomTo: (id) => {
+        if (!this.map) return;
+        const layer = this.layersMap.get(id);
+        if (!layer) return;
+        if (layer instanceof VectorLayer) {
+          const extent = layer.getSource()?.getExtent();
+          if (extent && !isExtentEmpty(extent)) {
+            this.map.getView().fit(extent, {
+              padding: [40, 40, 40, 40],
+              duration: 500,
+            });
+          }
+        }
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer([id], {});
+      },
+      onReorder: (orderedIds) => {
+        this.hasCustomLayerOrder = true;
+        this.layerDisplayOrder = [...orderedIds];
+        this.updateLayerControl();
+      },
+    });
 
-    const header = document.createElement('div');
-    header.style.cssText = 'font-weight:bold;margin-bottom:6px;cursor:pointer;user-select:none;';
-    header.textContent = '☰ Layers';
-    container.appendChild(header);
-
-    const list = document.createElement('div');
-    list.className = 'ol-layer-list';
-    if (collapsed) {
-      list.style.display = 'none';
-    }
-    container.appendChild(list);
-
-    header.onclick = () => {
-      list.style.display = list.style.display === 'none' ? 'block' : 'none';
-    };
-
-    this.layerControlElement = container;
-    this.mapContainer.appendChild(container);
+    this.layerControl = lc;
+    this.layerControlElement = lc.getElement();
+    this.mapContainer.appendChild(this.layerControlElement);
 
     this.updateLayerControl();
   }
 
   private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (this.layerControlElement) {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlElement = null;
+    } else if (this.layerControlElement) {
       this.layerControlElement.remove();
       this.layerControlElement = null;
     }
   }
 
+  private describeOlLayer(
+    name: string,
+    layer: TileLayer<any> | VectorLayer<any> | ImageLayer<any> | HeatmapLayer | VectorTileLayer | Graticule | LayerGroup,
+  ): { symbol: LayerSymbolKind; badge: string; color?: string; zoomable: boolean } {
+    if (name.startsWith('basemap-')) {
+      return { symbol: 'basemap', badge: 'Basemap', zoomable: false };
+    }
+    if (layer instanceof HeatmapLayer) {
+      return { symbol: 'heatmap', badge: 'Heatmap', color: '#f97316', zoomable: false };
+    }
+    if (layer instanceof VectorLayer) {
+      const extent = layer.getSource()?.getExtent();
+      const hasExtent = Boolean(extent && !isExtentEmpty(extent));
+      return { symbol: 'vector', badge: 'Vector', color: '#2563eb', zoomable: hasExtent };
+    }
+    if (layer instanceof VectorTileLayer) {
+      return { symbol: 'vector', badge: 'MVT', color: '#6366f1', zoomable: false };
+    }
+    if (layer instanceof Graticule) {
+      return { symbol: 'line', badge: 'Grid', color: '#64748b', zoomable: false };
+    }
+    if (layer instanceof ImageLayer) {
+      return { symbol: 'raster', badge: 'Image', color: '#0ea5e9', zoomable: false };
+    }
+    if (layer instanceof TileLayer) {
+      return { symbol: 'raster', badge: 'Tile', color: '#0ea5e9', zoomable: false };
+    }
+    return { symbol: 'layer', badge: 'Group', zoomable: false };
+  }
+
   private updateLayerControl(): void {
-    if (!this.layerControlElement) return;
+    if (!this.layerControl) return;
 
-    const list = this.layerControlElement.querySelector('.ol-layer-list');
-    if (!list) return;
-
-    list.innerHTML = '';
-
-    this.layersMap.forEach((layer, name) => {
-      if (name.startsWith('basemap-')) return;
-
-      const item = document.createElement('div');
-      item.style.cssText = 'display:flex;align-items:center;margin:3px 0;';
-
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.checked = layer.getVisible();
-      checkbox.style.marginRight = '6px';
-      checkbox.onchange = () => {
-        layer.setVisible(checkbox.checked);
-      };
-
-      const label = document.createElement('span');
-      label.textContent = name;
-      label.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-
-      item.appendChild(checkbox);
-      item.appendChild(label);
-      list.appendChild(item);
+    const dataIds: string[] = [];
+    const basemapIds: string[] = [];
+    this.layersMap.forEach((_layer, name) => {
+      if (name.startsWith('basemap-')) {
+        basemapIds.push(name);
+      } else {
+        dataIds.push(name);
+      }
     });
+
+    const existingOrder = this.layerDisplayOrder.filter((id) => dataIds.includes(id));
+    const newlyAdded = dataIds.filter((id) => !existingOrder.includes(id)).reverse();
+    const orderedDataIds = [...newlyAdded, ...existingOrder];
+    this.layerDisplayOrder = orderedDataIds;
+
+    if (this.hasCustomLayerOrder) {
+      const total = orderedDataIds.length;
+      orderedDataIds.forEach((id, idx) => {
+        const layer = this.layersMap.get(id);
+        if (layer) {
+          layer.setZIndex(10 + (total - idx));
+        }
+      });
+    }
+
+    const entries: LayerControlEntry[] = [];
+    for (const name of orderedDataIds) {
+      const layer = this.layersMap.get(name);
+      if (!layer) continue;
+      const meta = this.describeOlLayer(name, layer);
+      entries.push({
+        id: name,
+        label: name,
+        visible: layer.getVisible(),
+        opacity: typeof layer.getOpacity === 'function' ? layer.getOpacity() : 1,
+        hasOpacity: typeof layer.setOpacity === 'function',
+        badge: meta.badge,
+        symbol: meta.symbol,
+        color: meta.color,
+        group: 'layer',
+        removable: true,
+        zoomable: meta.zoomable,
+      });
+    }
+
+    for (const name of basemapIds) {
+      const layer = this.layersMap.get(name);
+      if (!layer) continue;
+      entries.push({
+        id: name,
+        label: name.replace('basemap-', ''),
+        visible: layer.getVisible(),
+        opacity: typeof layer.getOpacity === 'function' ? layer.getOpacity() : 1,
+        hasOpacity: typeof layer.setOpacity === 'function',
+        badge: 'Basemap',
+        symbol: 'basemap',
+        group: 'basemap',
+        removable: false,
+        zoomable: false,
+      });
+    }
+
+    this.layerControl.update(entries);
   }
 
   // =========================================================================
@@ -1904,10 +2001,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     });
     this.controlsMap.clear();
 
-    if (this.layerControlElement) {
-      this.layerControlElement.remove();
-      this.layerControlElement = null;
-    }
+    this.handleRemoveLayerControl([], {});
 
     if (this.map) {
       this.map.setTarget(undefined);

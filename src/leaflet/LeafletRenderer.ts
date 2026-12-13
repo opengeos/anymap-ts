@@ -13,6 +13,12 @@ type Popup = L.Popup;
 type GeoJSON = L.GeoJSON;
 type Control = L.Control;
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import type { CornerPosition } from '../core/overlayUi';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StateManager } from '../core/StateManager';
 import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
@@ -29,7 +35,11 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
   private markersMap: globalThis.Map<string, Marker> = new globalThis.Map();
   private popupsMap: globalThis.Map<string, Popup> = new globalThis.Map();
   private controlsMap: globalThis.Map<string, Control> = new globalThis.Map();
-  private layerControl: L.Control.Layers | null = null;
+  private layerControl: AnymapLayerControl | null = null;
+  private layerMeta: globalThis.Map<
+    string,
+    { symbol: LayerSymbolKind; badge: string; color?: string; opacity: number }
+  > = new globalThis.Map();
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounceTimer: number | null = null;
 
@@ -162,6 +172,8 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     // Controls
     this.registerMethod('addControl', this.handleAddControl.bind(this));
     this.registerMethod('removeControl', this.handleRemoveControl.bind(this));
+    this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', this.handleRemoveLayerControl.bind(this));
 
     // Markers
     this.registerMethod('addMarker', this.handleAddMarker.bind(this));
@@ -263,20 +275,11 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const tileLayer = L.tileLayer(url, { attribution, minZoom, maxZoom, opacity });
     tileLayer.addTo(this.map);
     this.layersMap.set(name, tileLayer);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(tileLayer, name);
-    }
+    this.registerLayerMeta(name, 'raster', 'Tile', undefined, opacity);
   }
 
   private handleRemoveTileLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [name] = args as [string];
-    const layer = this.layersMap.get(name);
-    if (layer) {
-      this.map.removeLayer(layer);
-      this.layersMap.delete(name);
-    }
+    this.handleRemoveLayer(args, _kwargs);
   }
 
   // -------------------------------------------------------------------------
@@ -322,10 +325,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const wmsLayer = L.tileLayer.wms(url, wmsOptions as any);
     wmsLayer.addTo(this.map);
     this.layersMap.set(name, wmsLayer);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(wmsLayer, name);
-    }
+    this.registerLayerMeta(name, 'raster', 'WMS', undefined, opacity);
   }
 
   private handleRemoveWMSLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -342,19 +342,19 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const name = (kwargs.name as string) || 'basemap';
     const attribution = (kwargs.attribution as string) || '';
 
-    const existingLayer = this.layersMap.get(`basemap-${name}`);
-    if (existingLayer) {
-      this.map.removeLayer(existingLayer);
-    }
+    const basemapId = `basemap-${name}`;
+    // Keep previously added basemaps registered for radio switching, but show only the newest basemap
+    this.layersMap.forEach((layer, id) => {
+      if (id.startsWith('basemap-') && this.map!.hasLayer(layer)) {
+        this.map!.removeLayer(layer);
+      }
+    });
 
     const tileLayer = L.tileLayer(url, { attribution, maxZoom: 22 });
     tileLayer.addTo(this.map);
     tileLayer.bringToBack();
-    this.layersMap.set(`basemap-${name}`, tileLayer);
-
-    if (this.layerControl) {
-      this.layerControl.addBaseLayer(tileLayer, name);
-    }
+    this.layersMap.set(basemapId, tileLayer);
+    this.registerLayerMeta(basemapId, 'basemap', 'Basemap', undefined, 1);
   }
 
   // -------------------------------------------------------------------------
@@ -404,10 +404,12 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     geoJsonLayer.addTo(this.map);
     this.layersMap.set(name, geoJsonLayer);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(geoJsonLayer, name);
-    }
+    const styleObj = kwargs.style as Record<string, unknown> | undefined;
+    const accent =
+      (typeof styleObj?.fillColor === 'string' && styleObj.fillColor) ||
+      (typeof styleObj?.color === 'string' && styleObj.color) ||
+      '#3388ff';
+    this.registerLayerMeta?.(name, 'vector', 'GeoJSON', accent, 1);
 
     if (fitBounds && kwargs.bounds) {
       const bounds = kwargs.bounds as [number, number, number, number];
@@ -424,14 +426,8 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveGeoJSON(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [name] = args as [string];
-    const layer = this.layersMap.get(name);
-    if (layer) {
-      this.map.removeLayer(layer);
-      this.layersMap.delete(name);
-    }
+  private handleRemoveGeoJSON(args: unknown[], kwargs: Record<string, unknown>): void {
+    this.handleRemoveLayer(args, kwargs);
   }
 
   private getDefaultStyle(geometryType: string): Record<string, unknown> {
@@ -462,13 +458,12 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     const layer = this.layersMap.get(layerId);
     if (layer) {
-      if (this.layerControl) {
-        this.layerControl.removeLayer(layer);
-      }
       this.map.removeLayer(layer);
       this.layersMap.delete(layerId);
     }
+    this.layerMeta.delete(layerId);
     this.stateManager.removeLayer(layerId);
+    this.refreshLayerControl();
   }
 
   private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -483,18 +478,120 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
         this.map.removeLayer(layer);
       }
     }
+    this.refreshLayerControl();
+  }
+
+  private applyLeafletOpacity(layer: L.Layer, opacity: number): void {
+    if ('setOpacity' in layer && typeof (layer as TileLayer).setOpacity === 'function') {
+      (layer as TileLayer).setOpacity(opacity);
+    } else if ('setStyle' in layer && typeof (layer as GeoJSON).setStyle === 'function') {
+      (layer as GeoJSON).setStyle({ opacity, fillOpacity: opacity * 0.6 });
+    } else if ('eachLayer' in layer && typeof (layer as L.LayerGroup).eachLayer === 'function') {
+      (layer as L.LayerGroup).eachLayer((child) => {
+        this.applyLeafletOpacity(child, opacity);
+      });
+    }
   }
 
   private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [layerId, opacity] = args as [string, number];
+    const clamped = Math.max(0, Math.min(1, opacity));
 
     const layer = this.layersMap.get(layerId);
-    if (layer && 'setOpacity' in layer) {
-      (layer as TileLayer).setOpacity(opacity);
-    } else if (layer && 'setStyle' in layer) {
-      (layer as GeoJSON).setStyle({ opacity, fillOpacity: opacity * 0.6 });
+    if (layer) {
+      this.applyLeafletOpacity(layer, clamped);
     }
+    const meta = this.layerMeta.get(layerId);
+    if (meta) {
+      meta.opacity = clamped;
+    }
+    this.refreshLayerControl();
+  }
+
+  private registerLayerMeta(
+    id: string,
+    symbol: LayerSymbolKind,
+    badge: string,
+    color?: string,
+    opacity: number = 1,
+  ): void {
+    this.layerMeta.set(id, { symbol, badge, color, opacity });
+    this.refreshLayerControl();
+  }
+
+  private leafletPositionToCorner(pos: ControlPosition): CornerPosition {
+    switch (pos) {
+      case 'topleft':
+        return 'top-left';
+      case 'bottomleft':
+        return 'bottom-left';
+      case 'bottomright':
+        return 'bottom-right';
+      default:
+        return 'top-right';
+    }
+  }
+
+  private getLayerBounds(layer: L.Layer): L.LatLngBounds | null {
+    if ('getBounds' in layer && typeof (layer as L.FeatureGroup).getBounds === 'function') {
+      try {
+        const b = (layer as L.FeatureGroup).getBounds();
+        if (b && b.isValid()) return b;
+      } catch {
+        // ignore invalid bounds
+      }
+    }
+    return null;
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControl || !this.map) return;
+    const entries: LayerControlEntry[] = [];
+
+    const overlayEntries: LayerControlEntry[] = [];
+    const basemapEntries: LayerControlEntry[] = [];
+
+    this.layersMap.forEach((layer, id) => {
+      const meta = this.layerMeta.get(id);
+      const isBasemap = id.startsWith('basemap-');
+      const visible = this.map!.hasLayer(layer);
+      const canZoom =
+        !isBasemap &&
+        (this.getLayerBounds(layer) !== null ||
+          ('getLatLng' in layer && typeof (layer as Marker).getLatLng === 'function'));
+
+      const entry: LayerControlEntry = {
+        id,
+        label: isBasemap ? id.replace('basemap-', '') : id,
+        visible,
+        opacity: meta?.opacity ?? 1,
+        hasOpacity: true,
+        badge: meta?.badge ?? (isBasemap ? 'Basemap' : 'Layer'),
+        symbol: meta?.symbol ?? (isBasemap ? 'basemap' : 'layer'),
+        color: meta?.color,
+        group: isBasemap ? 'basemap' : 'layer',
+        exclusive: isBasemap,
+        removable: !isBasemap,
+        zoomable: canZoom,
+      };
+      if (isBasemap) {
+        basemapEntries.push(entry);
+      } else {
+        overlayEntries.push(entry);
+      }
+    });
+
+    entries.push(...overlayEntries.reverse(), ...basemapEntries);
+    this.layerControl.update(entries);
+  }
+
+  private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
+    this.handleAddControl(['layers'], kwargs);
+  }
+
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    this.handleRemoveControl(['layers'], {});
   }
 
   // -------------------------------------------------------------------------
@@ -520,20 +617,68 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
         control = L.control.attribution({ position });
         break;
       case 'layers': {
-        const baseLayers: Record<string, TileLayer> = {};
-        const overlays: Record<string, L.Layer> = {};
-        this.layersMap.forEach((layer, name) => {
-          if (name.startsWith('basemap-')) {
-            baseLayers[name.replace('basemap-', '')] = layer as TileLayer;
-          } else {
-            overlays[name] = layer;
-          }
+        this.handleRemoveControl(['layers'], {});
+        const cornerPos = this.leafletPositionToCorner(position);
+        const lc = new AnymapLayerControl({
+          title: 'Layers',
+          position: cornerPos,
+          collapsed: kwargs.collapsed !== false,
+          theme: 'light',
+          positioned: false,
+          className: 'leaflet-control anymap-leaflet-layer-control',
+          filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
+          onToggle: (id, visible) => {
+            this.handleSetVisibility([id, visible], {});
+          },
+          onSelectBasemap: (selectedId) => {
+            if (!this.map) return;
+            this.layersMap.forEach((layer, id) => {
+              if (!id.startsWith('basemap-')) return;
+              if (id === selectedId) {
+                if (!this.map!.hasLayer(layer)) {
+                  this.map!.addLayer(layer);
+                }
+                if ('bringToBack' in layer && typeof (layer as TileLayer).bringToBack === 'function') {
+                  (layer as TileLayer).bringToBack();
+                }
+              } else if (this.map!.hasLayer(layer)) {
+                this.map!.removeLayer(layer);
+              }
+            });
+            this.refreshLayerControl();
+          },
+          onOpacityChange: (id, opacity) => {
+            this.handleSetOpacity([id, opacity], {});
+          },
+          onZoomTo: (id) => {
+            if (!this.map) return;
+            const layer = this.layersMap.get(id);
+            if (!layer) return;
+            const bounds = this.getLayerBounds(layer);
+            if (bounds) {
+              this.map.fitBounds(bounds, { padding: [30, 30] });
+            } else if ('getLatLng' in layer && typeof (layer as Marker).getLatLng === 'function') {
+              this.map.panTo((layer as Marker).getLatLng());
+            }
+          },
+          onRemove: (id) => {
+            this.handleRemoveLayer([id], {});
+          },
         });
-        const layersControl = L.control.layers(baseLayers, overlays, {
-          position, collapsed: kwargs.collapsed !== false,
+        this.layerControl = lc;
+
+        const CustomLayersControl = L.Control.extend({
+          onAdd: () => {
+            const el = lc.getElement();
+            L.DomEvent.disableClickPropagation(el);
+            L.DomEvent.disableScrollPropagation(el);
+            return el;
+          },
+          onRemove: () => {
+            lc.destroy();
+          },
         });
-        this.layerControl = layersControl;
-        control = layersControl;
+        control = new CustomLayersControl({ position });
         break;
       }
     }
@@ -542,6 +687,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       control.addTo(this.map);
       this.controlsMap.set(controlType, control);
       this.stateManager.addControl(controlType, controlType, position, kwargs);
+      if (controlType === 'layers') {
+        this.refreshLayerControl();
+      }
     }
   }
 
@@ -655,10 +803,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     markerGroup.addTo(this.map);
     this.layersMap.set(name, markerGroup);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(markerGroup, name);
-    }
+    this.registerLayerMeta(name, 'marker', 'Markers', '#2563eb', 1);
   }
 
   private handleRemoveMarker(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -699,10 +844,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     cm.addTo(this.map);
     this.layersMap.set(name, cm);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(cm, name);
-    }
+    this.registerLayerMeta(name, 'point', 'Circle', (kwargs.fillColor as string) || (kwargs.color as string) || '#3388ff', 1);
   }
 
   private handleAddCircle(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -728,10 +870,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     circle.addTo(this.map);
     this.layersMap.set(name, circle);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(circle, name);
-    }
+    this.registerLayerMeta(name, 'point', 'Circle', (kwargs.fillColor as string) || (kwargs.color as string) || '#3388ff', 1);
   }
 
   private handleAddPolyline(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -763,9 +902,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       this.map.fitBounds(polyline.getBounds(), { padding: [50, 50] });
     }
 
-    if (this.layerControl) {
-      this.layerControl.addOverlay(polyline, name);
-    }
+    this.registerLayerMeta(name, 'line', 'Line', (kwargs.color as string) || '#3388ff', 1);
   }
 
   private handleAddPolygon(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -796,9 +933,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       this.map.fitBounds(polygon.getBounds(), { padding: [50, 50] });
     }
 
-    if (this.layerControl) {
-      this.layerControl.addOverlay(polygon, name);
-    }
+    this.registerLayerMeta(name, 'polygon', 'Polygon', (kwargs.fillColor as string) || (kwargs.color as string) || '#3388ff', 1);
   }
 
   private handleAddRectangle(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -826,10 +961,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     rect.addTo(this.map);
     this.layersMap.set(name, rect);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(rect, name);
-    }
+    this.registerLayerMeta(name, 'polygon', 'Rect', (kwargs.fillColor as string) || (kwargs.color as string) || '#3388ff', 1);
   }
 
   // -------------------------------------------------------------------------
@@ -856,10 +988,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     imageOverlay.addTo(this.map);
     this.layersMap.set(name, imageOverlay);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(imageOverlay, name);
-    }
+    this.registerLayerMeta(name, 'raster', 'Image', undefined, (kwargs.opacity as number) ?? 1);
   }
 
   private handleAddVideoOverlay(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -886,10 +1015,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
 
     videoOverlay.addTo(this.map);
     this.layersMap.set(name, videoOverlay);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(videoOverlay, name);
-    }
+    this.registerLayerMeta(name, 'raster', 'Video', undefined, (kwargs.opacity as number) ?? 1);
   }
 
   // -------------------------------------------------------------------------
@@ -928,10 +1054,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const heatLayer = new HeatLayer(heatData as HeatLatLng[], options) as unknown as L.Layer;
     heatLayer.addTo(this.map);
     this.layersMap.set(name, heatLayer);
-
-    if (this.layerControl) {
-      this.layerControl.addOverlay(heatLayer, name);
-    }
+    this.registerLayerMeta(name, 'heatmap', 'Heatmap', '#f97316', 1);
   }
 
   private handleRemoveHeatmap(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1024,9 +1147,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       }
     }
 
-    if (this.layerControl) {
-      this.layerControl.addOverlay(choroplethLayer, name);
-    }
+    this.registerLayerMeta(name, 'polygon', 'Choropleth', colors?.[Math.floor(colors.length / 2)] || '#3388ff', 1);
 
     if (legendTitle && colors && thresholds) {
       this.createChoroplethLegend(name, legendTitle, colors, thresholds, legendPosition || 'bottomright');
@@ -1247,9 +1368,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     renderClusters();
     this.map.on('zoomend moveend', renderClusters);
     this.clusterHandlers.set(name, () => this.map?.off('zoomend moveend', renderClusters));
-    if (this.layerControl) {
-      this.layerControl.addOverlay(group, name);
-    }
+    this.registerLayerMeta(name, 'point', 'Cluster', '#2563eb', 1);
     if (kwargs.fitBounds && features.length > 0) {
       const latLngs = features.map((f) => {
         const c = (f.geometry as GeoJSON.Point).coordinates;

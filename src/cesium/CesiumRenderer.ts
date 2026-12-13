@@ -6,8 +6,9 @@
 import * as Cesium from 'cesium';
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { AnymapLayerControl, type LayerControlEntry } from '../core/LayerControl';
+import { normalizeCornerPosition } from '../core/overlayUi';
 import { buildLegendElement, type LegendEntry } from '../gl/legendHelpers';
-import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 
 /**
@@ -20,6 +21,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private dataSources: Map<string, Cesium.DataSource> = new Map();
   private entities: Map<string, Cesium.Entity> = new Map();
   private legends: Map<string, HTMLDivElement> = new Map();
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
   private fallbackIdCounter: number = 0;
   private asyncOpSeq: number = 0;
@@ -253,6 +255,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const imageryProvider = new Cesium.UrlTemplateImageryProvider({ url });
     const layer = this.viewer.imageryLayers.addImageryProvider(imageryProvider);
     this.imageryLayers.set(name, layer);
+    this.refreshLayerControl();
   }
 
   private async handleAddImageryLayer(_args: unknown[], kwargs: Record<string, unknown>): Promise<void> {
@@ -315,6 +318,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         layer.show = pending.show;
       }
       this.imageryLayers.set(name, layer);
+      this.refreshLayerControl();
     } catch (error) {
       if (this.pendingAsyncOps.get(opKey) === token) {
         this.pendingAsyncOps.delete(opKey);
@@ -417,6 +421,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
 
       this.viewer.scene.primitives.add(tileset);
       this.tilesets.set(name, tileset);
+      this.refreshLayerControl();
       const pendingClip = this.pendingClippingPlanes.get(name);
       if (pendingClip) {
         tileset.clippingPlanes = pendingClip;
@@ -481,6 +486,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       }
 
       this.dataSources.set(name, dataSource);
+      this.refreshLayerControl();
 
       if (kwargs.flyTo !== false) {
         this.viewer.zoomTo(dataSource);
@@ -611,18 +617,28 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       this.pendingImageryState.set(name, pending);
     }
     if (imageryLayer || hasPendingImagery) {
+      this.refreshLayerControl();
       return;
     }
 
     const tileset = this.tilesets.get(name);
     if (tileset) {
       tileset.show = visible;
+      this.refreshLayerControl();
       return;
     }
 
     const dataSource = this.dataSources.get(name);
     if (dataSource) {
       dataSource.show = visible;
+      this.refreshLayerControl();
+      return;
+    }
+
+    const entity = this.entities.get(name);
+    if (entity) {
+      entity.show = visible;
+      this.refreshLayerControl();
     }
   }
 
@@ -641,6 +657,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       pending.alpha = opacity;
       this.pendingImageryState.set(name, pending);
     }
+    this.refreshLayerControl();
   }
 
   // -------------------------------------------------------------------------
@@ -891,66 +908,153 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
     this.handleRemoveLayerControl([], {});
-    const position = String(kwargs.position || 'top-right');
-    const panel = document.createElement('div');
-    panel.className = 'anymap-cesium-layer-control';
-    panel.style.cssText =
-      'background:rgba(15,23,42,0.88);color:#f8fafc;padding:10px 12px;border-radius:6px;' +
-      'font-size:12px;font-family:system-ui,sans-serif;min-width:170px;max-height:280px;' +
-      'overflow-y:auto;box-shadow:0 2px 8px rgba(0,0,0,0.35);';
-    this.positionOverlay(panel, position);
-    this.mapContainer.appendChild(panel);
-    this.layerControlEl = panel;
+    const position = normalizeCornerPosition(kwargs.position, 'top-right');
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
+
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position,
+      collapsed,
+      theme: 'dark',
+      positioned: true,
+      className: 'anymap-cesium-layer-control',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
+      onToggle: (id, visible) => {
+        this.handleSetVisibility([id, visible], {});
+      },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity([id, opacity], {});
+      },
+      onZoomTo: (id) => {
+        if (!this.viewer) return;
+        const ts = this.tilesets.get(id);
+        if (ts) {
+          this.viewer.zoomTo(ts);
+          return;
+        }
+        const ds = this.dataSources.get(id);
+        if (ds) {
+          this.viewer.zoomTo(ds);
+          return;
+        }
+        const ent = this.entities.get(id);
+        if (ent) {
+          this.viewer.zoomTo(ent);
+        }
+      },
+      onRemove: (id) => {
+        if (!this.viewer) return;
+        const img = this.imageryLayers.get(id);
+        if (img) {
+          this.viewer.imageryLayers.remove(img);
+          this.imageryLayers.delete(id);
+          this.refreshLayerControl();
+          return;
+        }
+        const ts = this.tilesets.get(id);
+        if (ts) {
+          this.viewer.scene.primitives.remove(ts);
+          this.tilesets.delete(id);
+          this.refreshLayerControl();
+          return;
+        }
+        const ds = this.dataSources.get(id);
+        if (ds) {
+          this.viewer.dataSources.remove(ds);
+          this.dataSources.delete(id);
+          this.refreshLayerControl();
+          return;
+        }
+        const ent = this.entities.get(id);
+        if (ent) {
+          this.viewer.entities.remove(ent);
+          this.entities.delete(id);
+          this.refreshLayerControl();
+        }
+      },
+    });
+
+    this.layerControl = lc;
+    this.layerControlEl = lc.getElement();
+    this.mapContainer.appendChild(this.layerControlEl);
     this.refreshLayerControl();
   }
 
   private refreshLayerControl(): void {
-    if (!this.layerControlEl) return;
-    const panel = this.layerControlEl;
-    panel.innerHTML = '';
-    const title = document.createElement('div');
-    title.style.cssText = 'font-weight:700;margin-bottom:6px;';
-    title.textContent = 'Layers';
-    panel.appendChild(title);
+    if (!this.layerControl) return;
+    const entries: LayerControlEntry[] = [];
 
-    const addRow = (label: string, checked: boolean, onToggle: (v: boolean) => void) => {
-      const row = document.createElement('label');
-      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin:3px 0;cursor:pointer;';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = checked;
-      cb.addEventListener('change', () => onToggle(cb.checked));
-      const span = document.createElement('span');
-      span.innerHTML = escapeHtml(label);
-      row.appendChild(cb);
-      row.appendChild(span);
-      panel.appendChild(row);
-    };
+    this.tilesets.forEach((ts, id) => {
+      entries.push({
+        id,
+        label: id,
+        visible: ts.show,
+        hasOpacity: false,
+        badge: '3D Tiles',
+        symbol: '3d',
+        color: '#38bdf8',
+        group: 'layer',
+        zoomable: true,
+        removable: true,
+      });
+    });
 
-    this.imageryLayers.forEach((layer, id) =>
-      addRow(id, layer.show, (v) => {
-        layer.show = v;
-      }),
-    );
-    this.tilesets.forEach((ts, id) =>
-      addRow(id, ts.show, (v) => {
-        ts.show = v;
-      }),
-    );
-    this.dataSources.forEach((ds, id) =>
-      addRow(id, ds.show, (v) => {
-        ds.show = v;
-      }),
-    );
-    this.entities.forEach((ent, id) =>
-      addRow(id, ent.show, (v) => {
-        ent.show = v;
-      }),
-    );
+    this.dataSources.forEach((ds, id) => {
+      entries.push({
+        id,
+        label: id,
+        visible: ds.show,
+        hasOpacity: false,
+        badge: 'Data',
+        symbol: 'vector',
+        color: '#60a5fa',
+        group: 'layer',
+        zoomable: true,
+        removable: true,
+      });
+    });
+
+    this.entities.forEach((ent, id) => {
+      entries.push({
+        id,
+        label: id,
+        visible: ent.show,
+        hasOpacity: false,
+        badge: 'Entity',
+        symbol: '3d',
+        color: '#a78bfa',
+        group: 'layer',
+        zoomable: true,
+        removable: true,
+      });
+    });
+
+    this.imageryLayers.forEach((layer, id) => {
+      const isBasemap = id.startsWith('basemap-');
+      entries.push({
+        id,
+        label: isBasemap ? id.replace('basemap-', '') : id,
+        visible: layer.show,
+        opacity: typeof layer.alpha === 'number' ? layer.alpha : 1,
+        hasOpacity: true,
+        badge: isBasemap ? 'Basemap' : 'Imagery',
+        symbol: isBasemap ? 'basemap' : 'raster',
+        color: '#38bdf8',
+        group: isBasemap ? 'basemap' : 'layer',
+        zoomable: false,
+        removable: !isBasemap,
+      });
+    });
+
+    this.layerControl.update(entries);
   }
 
   private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (this.layerControlEl) {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlEl = null;
+    } else if (this.layerControlEl) {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }

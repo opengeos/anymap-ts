@@ -83,6 +83,15 @@
   right: 12px;
 }
 
+.anymap-lc.anymap-azuremaps-panel {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  max-width: none;
+  backdrop-filter: none;
+}
+
 .anymap-azuremaps-panel-title {
   font-weight: 600;
   margin-bottom: 6px;

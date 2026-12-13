@@ -27,13 +27,3 @@
 .ol-legend * {
   color: #333 !important;
 }
-
-/* Layer control styling */
-.ol-layer-control {
-  background: rgba(255, 255, 255, 0.95) !important;
-  color: #333 !important;
-}
-
-.ol-layer-control * {
-  color: #333 !important;
-}
