@@ -81,13 +81,24 @@ def spatial_join(
     right_fc = to_geojson(right)
     left_features = _extract_features(left_fc)
     right_features = _extract_features(right_fc)
-    if not left_features or not right_features:
+    if not left_features and not right_features:
         return {"type": "FeatureCollection", "features": []}
-    left_gdf = gpd.GeoDataFrame.from_features(left_features, crs="EPSG:4326")
-    right_gdf = gpd.GeoDataFrame.from_features(right_features, crs="EPSG:4326")
+    if how == "inner" and (not left_features or not right_features):
+        return {"type": "FeatureCollection", "features": []}
+    left_gdf = (
+        gpd.GeoDataFrame.from_features(left_features, crs="EPSG:4326")
+        if left_features
+        else gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+    )
+    right_gdf = (
+        gpd.GeoDataFrame.from_features(right_features, crs="EPSG:4326")
+        if right_features
+        else gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
+    )
     joined = gpd.sjoin(left_gdf, right_gdf, how=how, predicate=predicate)
-    if "index_right" in joined.columns:
-        joined = joined.drop(columns=["index_right"])
+    drop_cols = [c for c in ("index_right", "index_left") if c in joined.columns]
+    if drop_cols:
+        joined = joined.drop(columns=drop_cols)
     return gdf_to_geojson(joined)
 
 

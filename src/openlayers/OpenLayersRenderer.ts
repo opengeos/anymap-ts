@@ -235,9 +235,14 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.map.getView().on('change:center', () => {
       if (this.map && !this.isSyncingFromView) {
         this.isSyncingFromView = true;
-        const center = toLonLat(this.map.getView().getCenter() || [0, 0]);
+        const view = this.map.getView();
+        const center = toLonLat(view.getCenter() || [0, 0]);
         this.model.set('center', center);
         this.model.set('current_center', center);
+        const zoom = view.getZoom();
+        if (typeof zoom === 'number' && Number.isFinite(zoom)) {
+          this.model.set('current_zoom', zoom);
+        }
         this.model.save_changes();
         this.isSyncingFromView = false;
       }
@@ -507,7 +512,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       this.layerPopupKeys.delete(layerName);
     }
 
-    const key = this.map.on('singleclick', (evt) => {
+    const key = this.map.on('click', (evt) => {
       let featureFound = false;
       this.map!.forEachFeatureAtPixel(evt.pixel, (feature, layer) => {
         if (featureFound) return;
@@ -519,11 +524,11 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
 
           let content = '';
           if (popup) {
-            content = popup;
-            for (const [key, value] of Object.entries(props)) {
-              // Function replacer: a string replacement would expand `$&` etc.
-              content = content.replaceAll(`{${key}}`, () => escapeHtml(value));
-            }
+            content = popup.replace(/\{([^{}]+)\}/g, (match, propKey: string) =>
+              Object.prototype.hasOwnProperty.call(props, propKey)
+                ? escapeHtml(props[propKey])
+                : match,
+            );
             content = sanitizeHtml(content, { allowSafeStyle: true });
           } else if (popupProperties) {
             content = '<table style="border-collapse:collapse;">';

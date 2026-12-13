@@ -75,6 +75,19 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     Array<{ event: string; layer?: string; handler: (...args: unknown[]) => void }>
   > = new globalThis.Map();
   private streamLayers: globalThis.Map<string, StreamLayerInstance> = new globalThis.Map();
+  private streamLayerConfigs: globalThis.Map<
+    string,
+    {
+      id: string;
+      trailId: string;
+      color: string;
+      radius: number;
+      opacity: number;
+      trailLength: number;
+      trailColor: string;
+      trailWidth: number;
+    }
+  > = new globalThis.Map();
 
   // maplibre-gl-components controls
   protected pmtilesLayerControl: PMTilesLayerControl | null = null;
@@ -645,6 +658,11 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
 
     this.cancelAsyncLayerOp(layerId);
     this.removeLayerPopupHandlers(layerId);
+
+    if (this.streamLayers.has(layerId)) {
+      this.handleRemoveStreamLayer([], { id: layerId });
+      return;
+    }
 
     if (this.deckLayers.has(layerId)) {
       this.deckLayers.delete(layerId);
@@ -4371,6 +4389,20 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       }
     }
 
+    for (const [id, instance] of this.streamLayers.entries()) {
+      const cfg = this.streamLayerConfigs.get(id);
+      if (!cfg) continue;
+      try {
+        this.ensureStreamMapLayers(
+          cfg,
+          instance.getFeatureCollection(),
+          instance.getTrailsCollection(),
+        );
+      } catch (err) {
+        console.warn(`Failed to restore stream layer '${id}' after style change:`, err);
+      }
+    }
+
     if (this.deckOverlay && this.deckLayers.size > 0) {
       this.updateDeckOverlay();
     }
@@ -4575,6 +4607,75 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     return executeDuckDBSpatialSql(sql);
   }
 
+  protected override onWorkbenchResultLayer(layerId: string, fc: FeatureCollection): void {
+    if (!this.map) return;
+    this.handleAddGeoJSON([], {
+      name: layerId,
+      data: fc,
+      fitBounds: fc.features.length > 0,
+    });
+  }
+
+  private ensureStreamMapLayers(
+    cfg: {
+      id: string;
+      trailId: string;
+      color: string;
+      radius: number;
+      opacity: number;
+      trailLength: number;
+      trailColor: string;
+      trailWidth: number;
+    },
+    featuresFc: FeatureCollection,
+    trailsFc: FeatureCollection,
+  ): void {
+    if (!this.map) return;
+    if (!this.map.getSource(cfg.id)) {
+      this.map.addSource(cfg.id, { type: 'geojson', data: featuresFc });
+    } else {
+      const src = this.map.getSource(cfg.id) as mapboxgl.GeoJSONSource | undefined;
+      src?.setData(featuresFc);
+    }
+    if (!this.map.getLayer(cfg.id)) {
+      this.map.addLayer({
+        id: cfg.id,
+        type: 'circle',
+        source: cfg.id,
+        paint: {
+          'circle-color': cfg.color,
+          'circle-radius': cfg.radius,
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': cfg.opacity,
+        },
+      });
+    }
+    if (cfg.trailLength > 1) {
+      if (!this.map.getSource(cfg.trailId)) {
+        this.map.addSource(cfg.trailId, { type: 'geojson', data: trailsFc });
+      } else {
+        const tSrc = this.map.getSource(cfg.trailId) as mapboxgl.GeoJSONSource | undefined;
+        tSrc?.setData(trailsFc);
+      }
+      if (!this.map.getLayer(cfg.trailId)) {
+        this.map.addLayer(
+          {
+            id: cfg.trailId,
+            type: 'line',
+            source: cfg.trailId,
+            paint: {
+              'line-color': cfg.trailColor,
+              'line-width': cfg.trailWidth,
+              'line-opacity': 0.65,
+            },
+          },
+          cfg.id,
+        );
+      }
+    }
+  }
+
   private handleAddStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const id = (kwargs.id as string) || `stream-${++this.fallbackIdCounter}`;
@@ -4583,46 +4684,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const trailId = `${id}-trails`;
     const color = (kwargs.color as string) || '#22d3ee';
     const radius = typeof kwargs.radius === 'number' ? kwargs.radius : 6;
+    const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9;
     const trailLength = typeof kwargs.trailLength === 'number' ? kwargs.trailLength : 0;
+    const trailColor = (kwargs.trailColor as string) || color;
+    const trailWidth = typeof kwargs.trailWidth === 'number' ? kwargs.trailWidth : 2.5;
+    const cfg = { id, trailId, color, radius, opacity, trailLength, trailColor, trailWidth };
 
     const emptyFc: FeatureCollection = { type: 'FeatureCollection', features: [] };
-    if (!this.map.getSource(id)) {
-      this.map.addSource(id, { type: 'geojson', data: emptyFc });
-    }
-    if (!this.map.getLayer(id)) {
-      this.map.addLayer({
-        id,
-        type: 'circle',
-        source: id,
-        paint: {
-          'circle-color': color,
-          'circle-radius': radius,
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#ffffff',
-          'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9,
-        },
-      });
-    }
-    if (trailLength > 1) {
-      if (!this.map.getSource(trailId)) {
-        this.map.addSource(trailId, { type: 'geojson', data: emptyFc });
-      }
-      if (!this.map.getLayer(trailId)) {
-        this.map.addLayer(
-          {
-            id: trailId,
-            type: 'line',
-            source: trailId,
-            paint: {
-              'line-color': (kwargs.trailColor as string) || color,
-              'line-width': typeof kwargs.trailWidth === 'number' ? kwargs.trailWidth : 2.5,
-              'line-opacity': 0.65,
-            },
-          },
-          id,
-        );
-      }
-    }
+    this.ensureStreamMapLayers(cfg, emptyFc, emptyFc);
 
     const instance = new StreamLayerInstance({
       id,
@@ -4642,6 +4711,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       },
     });
     this.streamLayers.set(id, instance);
+    this.streamLayerConfigs.set(id, cfg);
 
     if (kwargs.initialFeatures) {
       instance.push(kwargs.initialFeatures);
@@ -4668,6 +4738,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       inst.dispose();
       this.streamLayers.delete(id);
     }
+    this.streamLayerConfigs.delete(id);
     const trailId = `${id}-trails`;
     if (this.map) {
       if (this.map.getLayer(trailId)) this.map.removeLayer(trailId);
@@ -4685,6 +4756,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       stream.dispose();
     }
     this.streamLayers.clear();
+    this.streamLayerConfigs.clear();
     for (const layerId of Array.from(this.popupLayerHandlers.keys())) {
       this.removeLayerPopupHandlers(layerId);
     }

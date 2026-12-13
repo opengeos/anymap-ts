@@ -230,6 +230,7 @@ class MapWidget(anywidget.AnyWidget):
                     _css=traitlets.Unicode("").tag(sync=True),
                 )
 
+        object.__setattr__(self, "_has_current_zoom", False)
         super().__init__(**kwargs)
         self._auto_compact: bool = auto_compact
         self._event_handlers: dict[str, list[Callable]] = {}
@@ -1036,12 +1037,28 @@ class MapWidget(anywidget.AnyWidget):
         """
         self.call_js_method("fitBounds", bounds, padding=padding, duration=duration)
 
+    def set_state(self, sync_data: dict[str, Any]) -> None:
+        super().set_state(sync_data)
+        if "current_zoom" in sync_data:
+            object.__setattr__(self, "_has_current_zoom", True)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "current_zoom":
+            object.__setattr__(self, "_has_current_zoom", True)
+
+    def _resolved_zoom(self) -> float:
+        """Return observed ``current_zoom`` once synced, else initial ``zoom``."""
+        if getattr(self, "_has_current_zoom", False):
+            return float(self.current_zoom)
+        return float(self.zoom)
+
     @property
     def viewstate(self) -> dict[str, Any]:
         """Get current view state."""
         return {
             "center": self.current_center or self.center,
-            "zoom": self.current_zoom if self.current_center else self.zoom,
+            "zoom": self._resolved_zoom(),
             "bounds": self.current_bounds,
         }
 
@@ -1371,9 +1388,7 @@ class MapWidget(anywidget.AnyWidget):
         Returns:
             Dictionary conforming to ``schema_version == "1.0"``.
         """
-        resolved_zoom = (
-            float(self.current_zoom) if self.current_center else float(self.zoom)
-        )
+        resolved_zoom = self._resolved_zoom()
         spec: dict[str, Any] = {
             "schema_version": "1.0",
             "backend": self._backend_name(),
@@ -1585,7 +1600,7 @@ class MapWidget(anywidget.AnyWidget):
     def to_geolibre_project(self, name: str = "anymap-ts project") -> dict[str, Any]:
         """Export map view and layers as a ``.geolibre.json`` project dictionary."""
         center = list(self.current_center or self.center)
-        zoom = float(self.current_zoom) if self.current_center else float(self.zoom)
+        zoom = self._resolved_zoom()
         # Index inline GeoJSON payloads captured in replay calls by layer/source ID
         inline_geojson: dict[str, Any] = {}
         for call in self._get_compacted_js_calls():

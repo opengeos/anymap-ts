@@ -14,9 +14,21 @@ def normalize_stream_feature(item: Any) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
     if item.get("type") == "Feature" and isinstance(item.get("geometry"), dict):
+        geom = item["geometry"]
+        if geom.get("type") == "Point":
+            coords = geom.get("coordinates")
+            if not isinstance(coords, (list, tuple)) or len(coords) < 2:
+                return None
+            try:
+                fx, fy = float(coords[0]), float(coords[1])
+            except (TypeError, ValueError):
+                return None
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                return None
+            geom = {**geom, "coordinates": [fx, fy, *coords[2:]]}
         feat: dict[str, Any] = {
             "type": "Feature",
-            "geometry": item["geometry"],
+            "geometry": geom,
             "properties": dict(item.get("properties") or {}),
         }
         if item.get("id") is not None:

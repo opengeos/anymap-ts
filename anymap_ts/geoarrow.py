@@ -1092,16 +1092,21 @@ def table_to_arrow_ipc(data: Any) -> bytes:
     import pyarrow as pa
     import pyarrow.ipc as ipc
 
+    try:
+        geom = getattr(data, "geometry", None)
+    except AttributeError:
+        geom = None
+
     if isinstance(data, pa.Table):
         tbl = data
     elif isinstance(data, pa.RecordBatch):
         tbl = pa.Table.from_batches([data])
-    elif is_geodataframe(data) or hasattr(data, "to_wkb") or hasattr(data, "geometry"):
+    elif geom is not None and callable(getattr(geom, "to_wkb", None)):
         import pandas as pd
 
         df = pd.DataFrame(data.copy())
-        geom_col = getattr(data.geometry, "name", "geometry") or "geometry"
-        df[geom_col] = data.geometry.to_wkb()
+        geom_col = getattr(geom, "name", "geometry") or "geometry"
+        df[geom_col] = geom.to_wkb()
         tbl = pa.Table.from_pandas(df, preserve_index=False)
     elif hasattr(data, "__arrow_c_stream__"):
         tbl = pa.RecordBatchReader.from_stream(data).read_all()

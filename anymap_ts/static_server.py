@@ -14,7 +14,10 @@ import re
 import socket
 import socketserver
 import threading
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 from ._http_security import (
     LOOPBACK_HOSTS,
@@ -40,7 +43,8 @@ _ALLOWED_ASSET_EXTENSIONS: frozenset[str] = frozenset(
         ".json",
     }
 )
-_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
+_MAX_RANGE_DIGITS = 20
 
 
 class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
@@ -62,7 +66,12 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(403, "Forbidden Host header")
             return False
         req_path = self.path.split("?", 1)[0].split("#", 1)[0]
-        ext = Path(req_path).suffix.lower()
+        decoded_path = unquote(req_path)
+        segments = [seg for seg in decoded_path.replace("\\", "/").split("/") if seg]
+        if any(seg.startswith(".") for seg in segments):
+            self.send_error(403, "Forbidden path")
+            return False
+        ext = Path(decoded_path).suffix.lower()
         if ext not in _ALLOWED_ASSET_EXTENSIONS:
             self.send_error(403, "Forbidden file type")
             return False
@@ -74,6 +83,9 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(403, "Forbidden path")
             return False
         if not resolved.is_relative_to(root):
+            self.send_error(403, "Forbidden path")
+            return False
+        if any(part.startswith(".") for part in resolved.relative_to(root).parts):
             self.send_error(403, "Forbidden path")
             return False
         return True
@@ -94,42 +106,64 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
             return False
         file_size = fs.st_size
 
+        # RFC 9110 section 13.1.5: evaluate If-Range before honoring Range.
+        if_range = (self.headers.get("If-Range") or "").strip()
+        if if_range:
+            if if_range.startswith(('"', "W/", "w/")):
+                return False
+            try:
+                if_range_dt = parsedate_to_datetime(if_range)
+            except (TypeError, ValueError):
+                return False
+            if if_range_dt is None:
+                return False
+            if if_range_dt.tzinfo is None:
+                if_range_dt = if_range_dt.replace(tzinfo=timezone.utc)
+            if int(if_range_dt.timestamp()) != int(fs.st_mtime):
+                return False
+
+        # RFC 9110 section 14.1.2 / 14.2: ignore unsupported, malformed, or
+        # multi-range Range headers and fall through to a full 200 response.
         match = _BYTE_RANGE_RE.match(range_header)
         if not match:
-            self.send_response(416, "Range Not Satisfiable")
-            self.send_header("Content-Range", f"bytes */{file_size}")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return True
+            return False
 
         start_str, end_str = match.group(1), match.group(2)
-        if not start_str and not end_str:
-            self.send_response(416, "Range Not Satisfiable")
-            self.send_header("Content-Range", f"bytes */{file_size}")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return True
+        if (
+            (not start_str and not end_str)
+            or len(start_str) > _MAX_RANGE_DIGITS
+            or len(end_str) > _MAX_RANGE_DIGITS
+        ):
+            return False
 
-        if not start_str:
-            suffix = int(end_str)
-            if suffix <= 0 or file_size == 0:
-                self.send_response(416, "Range Not Satisfiable")
-                self.send_header("Content-Range", f"bytes */{file_size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return True
-            start = max(0, file_size - suffix)
-            end = file_size - 1
-        else:
-            start = int(start_str)
-            end = int(end_str) if end_str else file_size - 1
-            if start >= file_size or end < start:
-                self.send_response(416, "Range Not Satisfiable")
-                self.send_header("Content-Range", f"bytes */{file_size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return True
-            end = min(end, file_size - 1)
+        try:
+            if not start_str:
+                suffix = int(end_str)
+                if suffix <= 0 or file_size == 0:
+                    self.send_response(416, "Range Not Satisfiable")
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return True
+                start = max(0, file_size - suffix)
+                end = file_size - 1
+            else:
+                start = int(start_str)
+                if end_str:
+                    end = int(end_str)
+                    if end < start:
+                        return False
+                else:
+                    end = file_size - 1
+                if start >= file_size:
+                    self.send_response(416, "Range Not Satisfiable")
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return True
+                end = min(end, file_size - 1)
+        except ValueError:
+            return False
 
         length = end - start + 1
         ctype = self.guess_type(path)
@@ -230,7 +264,10 @@ def start_static_server(
         machine as the Python kernel (not remote or hosted JupyterHub/Colab).
         Because responses include permissive CORS headers so browser ES modules
         can load bundles, serving arbitrary directories outside ``STATIC_DIR``
-        requires passing ``allow_custom_dir=True`` explicitly.
+        requires passing ``allow_custom_dir=True`` explicitly. Allowed static
+        asset extensions include ``.json`` and ``.pmtiles`` (for style/manifest
+        metadata and local tile archives); hidden dot-segments and paths
+        resolving outside ``static_dir`` are rejected with 403.
 
     Args:
         static_dir: Directory to serve (defaults to ``anymap_ts/static``).

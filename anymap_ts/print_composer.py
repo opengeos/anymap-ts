@@ -618,24 +618,29 @@ class PrintLayout:
 
         playwright_err: Exception | None = None
         if not vector_only:
-            from .export import _render_via_playwright_python
+            try:
+                from .export import _render_via_playwright_python
 
-            html_doc = self.to_html()
-            with tempfile.TemporaryDirectory(prefix="anymap_print_") as tmpdir:
-                tmp_path = Path(tmpdir) / "layout.html"
-                tmp_path.write_text(html_doc, encoding="utf-8")
-                ok, err_detail = _render_via_playwright_python(
-                    tmp_path,
-                    out,
-                    width=self.width,
-                    height=self.height,
-                    device_scale_factor=1.0,
-                    wait_ms=wait_ms,
-                    as_pdf=True,
+                html_doc = self.to_html()
+                with tempfile.TemporaryDirectory(prefix="anymap_print_") as tmpdir:
+                    tmp_path = Path(tmpdir) / "layout.html"
+                    tmp_path.write_text(html_doc, encoding="utf-8")
+                    ok, err_detail = _render_via_playwright_python(
+                        tmp_path,
+                        out,
+                        width=self.width,
+                        height=self.height,
+                        device_scale_factor=1.0,
+                        wait_ms=wait_ms,
+                        as_pdf=True,
+                    )
+                if ok:
+                    return out
+                playwright_err = RuntimeError(
+                    err_detail or "Playwright PDF export failed"
                 )
-            if ok:
-                return out
-            playwright_err = RuntimeError(err_detail or "Playwright PDF export failed")
+            except Exception as exc:
+                playwright_err = exc
 
         try:
             import weasyprint  # type: ignore[import-untyped]

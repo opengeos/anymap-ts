@@ -237,10 +237,27 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
       expect(renderer.getIsMapReady()).toBe(false);
       expect(addedLayers.length).toBe(0);
 
+      // A live call arriving during view.when() must execute AFTER initial id 1
+      model.set('_js_calls', [
+        {
+          id: 1,
+          method: 'addTileLayer',
+          args: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+          kwargs: { name: 'osm' },
+        },
+        {
+          id: 2,
+          method: 'setVisibility',
+          args: ['osm', false],
+          kwargs: {},
+        },
+      ]);
+
       resolveWhen();
       await initPromise;
       expect(renderer.getIsMapReady()).toBe(true);
       expect(addedLayers.length).toBe(1);
+      expect((addedLayers[0] as { visible?: boolean }).visible).toBe(false);
 
       renderer.destroy();
     } finally {
@@ -507,13 +524,30 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     expect(firstPath.points[0][1]).toBe(-74);
     expect(capturedPoints.length).toBe(2);
 
+    // Overwriting with LineString-only must clean up previous companion points layer
+    renderer.invokeMethod('addGeoJSON', [], {
+      name: 'geo-lines-pts',
+      data: {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: [[0, 0], [10, 10]] },
+            properties: { name: 'replacement' },
+          },
+        ],
+      },
+    });
+    expect(capturedPaths.length).toBe(1);
+    expect(capturedPoints.length).toBe(0);
+
     renderer.invokeMethod('removeLayer', ['geo-lines-pts'], {});
     expect(capturedPaths.length).toBe(0);
     expect(capturedPoints.length).toBe(0);
     renderer.destroy();
   });
 
-  it('OpenLayersRenderer uses legendsMap, replaceAll in popups, and cleans up singleclick keys', () => {
+  it('OpenLayersRenderer uses legendsMap, single-pass popup templates, and cleans up click keys', () => {
     const el = document.createElement('div');
     const { model } = createMockModel();
     const renderer = new OpenLayersRenderer(model, el);
@@ -521,21 +555,22 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     const container = document.createElement('div');
     const popupContent = document.createElement('div');
     const popupOverlay = { setPosition: vi.fn() };
-    const singleclickHandlers: Array<(evt: unknown) => void> = [];
+    const clickHandlers: Array<(evt: unknown) => void> = [];
 
     const fakeLayer = { id: 'lyr' };
+    let currentProps: Record<string, unknown> = { name: 'Paris' };
     const fakeMap = {
       addLayer: vi.fn(),
       removeLayer: vi.fn(),
       on: vi.fn((ev: string, fn: (evt: unknown) => void) => {
-        if (ev === 'singleclick') singleclickHandlers.push(fn);
+        if (ev === 'click') clickHandlers.push(fn);
         return { type: ev, listener: fn, target: { removeEventListener: vi.fn() } };
       }),
       forEachFeatureAtPixel: (
         _px: unknown,
         cb: (feat: { getProperties: () => Record<string, unknown> }, lyr: unknown) => void,
       ) => {
-        cb({ getProperties: () => ({ name: 'Paris' }) }, fakeLayer);
+        cb({ getProperties: () => ({ ...currentProps }) }, fakeLayer);
       },
       setTarget: vi.fn(),
     };
@@ -555,15 +590,25 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     ).addChoroplethLegend('layer.with:special[0]', 'pop', [0, 10], ['#fff']);
     expect(container.querySelectorAll('.ol-legend').length).toBe(1);
 
-    // Popup replaces ALL occurrences of {name}
+    // Popup replaces ALL occurrences of {name} in a single pass
     (
       renderer as unknown as {
         setupFeaturePopup: (n: string, p?: string) => void;
       }
     ).setupFeaturePopup('layer.with:special[0]', '{name} / {name}');
-    expect(singleclickHandlers.length).toBe(1);
-    singleclickHandlers[0]({ pixel: [0, 0], coordinate: [0, 0] });
+    expect(clickHandlers.length).toBe(1);
+    clickHandlers[0]({ pixel: [0, 0], coordinate: [0, 0] });
     expect(popupContent.innerHTML).toBe('Paris / Paris');
+
+    // Single-pass scan must not re-expand placeholders inside property values
+    currentProps = { k0: '{k1}{k1}', k1: 'expanded' };
+    (
+      renderer as unknown as {
+        setupFeaturePopup: (n: string, p?: string) => void;
+      }
+    ).setupFeaturePopup('layer.with:special[0]', '{k0}');
+    clickHandlers[clickHandlers.length - 1]({ pixel: [0, 0], coordinate: [0, 0] });
+    expect(popupContent.innerHTML).toBe('{k1}{k1}');
 
     // removeLayer removes legend from Map without querySelector error & cleans up listener key
     (
@@ -644,8 +689,9 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     tr.className = 'mapboxgl-ctrl-top-right';
     mapDom.appendChild(tr);
 
-    const sources = new Map<string, { setData: ReturnType<typeof vi.fn> }>();
+    const sources = new Map<string, { data: unknown; setData: ReturnType<typeof vi.fn> }>();
     const layers = new Set<string>();
+    const onceCallbacks = new Map<string, () => void>();
     const offCalls: Array<unknown[]> = [];
     const popupRemove = vi.fn();
     const popupHtmlCalls: string[] = [];
@@ -654,13 +700,22 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
       getContainer: () => mapDom,
       getCanvas: () => ({ style: { cursor: '' } }),
       getSource: (id: string) => sources.get(id),
-      addSource: (id: string) => sources.set(id, { setData: vi.fn() }),
+      addSource: (id: string, cfg?: { data?: unknown }) =>
+        sources.set(id, { data: cfg?.data, setData: vi.fn() }),
       removeSource: (id: string) => sources.delete(id),
       getLayer: (id: string) => (layers.has(id) ? { id, type: 'circle' } : undefined),
       addLayer: (cfg: { id: string }) => layers.add(cfg.id),
       removeLayer: (id: string) => layers.delete(id),
       on: vi.fn(),
+      once: vi.fn((ev: string, cb: () => void) => {
+        onceCallbacks.set(ev, cb);
+      }),
       off: vi.fn((...args: unknown[]) => offCalls.push(args)),
+      setStyle: vi.fn(() => {
+        layers.clear();
+        sources.clear();
+      }),
+      fitBounds: vi.fn(),
       removeControl: vi.fn(),
       remove: vi.fn(),
       queryRenderedFeatures: vi.fn(() => []),
@@ -685,17 +740,40 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
       },
     };
 
-    // Stream layer add, push, clear, remove
-    renderer.invokeMethod('addStreamLayer', [], { id: 'mb-stream' });
+    // Stream layer add, push, style-change restore, clear, and generic removeLayer delegation
+    renderer.invokeMethod('addStreamLayer', [], {
+      id: 'mb-stream',
+      idField: 'unit',
+      trailLength: 5,
+    });
     expect(layers.has('mb-stream')).toBe(true);
+    expect(layers.has('mb-stream-trails')).toBe(true);
     renderer.invokeMethod('pushStreamFeatures', [], {
       id: 'mb-stream',
-      features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [1, 2] }, properties: {} }],
+      features: [
+        { type: 'Feature', geometry: { type: 'Point', coordinates: [1, 2] }, properties: { unit: 'a' } },
+        { type: 'Feature', geometry: { type: 'Point', coordinates: [3, 4] }, properties: { unit: 'a' } },
+      ],
     });
     expect(sources.get('mb-stream')!.setData).toHaveBeenCalled();
-    renderer.invokeMethod('clearStreamLayer', [], { id: 'mb-stream' });
-    renderer.invokeMethod('removeStreamLayer', [], { id: 'mb-stream' });
+
+    // Style change wipes sources/layers; style.load restores stream + trail with latest data
+    (renderer as unknown as { applyStyleChange: (s: string) => void }).applyStyleChange(
+      'mapbox://styles/mapbox/dark-v11',
+    );
     expect(layers.has('mb-stream')).toBe(false);
+    onceCallbacks.get('style.load')?.();
+    expect(layers.has('mb-stream')).toBe(true);
+    expect(layers.has('mb-stream-trails')).toBe(true);
+    expect((sources.get('mb-stream')!.data as { features: unknown[] }).features.length).toBe(1);
+    expect((sources.get('mb-stream-trails')!.data as { features: unknown[] }).features.length).toBe(1);
+
+    renderer.invokeMethod('clearStreamLayer', [], { id: 'mb-stream' });
+    // Generic removeLayer routes stream layers through handleRemoveStreamLayer
+    renderer.invokeMethod('removeLayer', ['mb-stream'], {});
+    expect(layers.has('mb-stream')).toBe(false);
+    expect(layers.has('mb-stream-trails')).toBe(false);
+    expect((r.streamLayers as Map<string, unknown>).has('mb-stream')).toBe(false);
 
     // Tooltip honors kwargs.properties and cleans up mouseleave + popup.remove()
     let moveCb: ((e: unknown) => void) | undefined;
@@ -738,10 +816,22 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     expect(offCalls.some((c) => c[0] === 'mouseenter' && c[1] === 'pm1')).toBe(true);
     expect(offCalls.some((c) => c[0] === 'mouseleave' && c[1] === 'pm1')).toBe(true);
 
-    // MapboxRenderer overrides executeWorkbenchSql instead of throwing MapLibre-only error
+    // MapboxRenderer overrides executeWorkbenchSql and onWorkbenchResultLayer
     expect(MapboxRenderer.prototype['executeWorkbenchSql']).not.toBe(
       BaseMapRenderer.prototype['executeWorkbenchSql'],
     );
+    (
+      renderer as unknown as {
+        onWorkbenchResultLayer: (id: string, fc: GeoJSON.FeatureCollection) => void;
+      }
+    ).onWorkbenchResultLayer('sql-res', {
+      type: 'FeatureCollection',
+      features: [
+        { type: 'Feature', geometry: { type: 'Point', coordinates: [0, 0] }, properties: {} },
+      ],
+    });
+    expect(layers.has('sql-res')).toBe(true);
+    expect(sources.has('sql-res-source')).toBe(true);
 
     renderer.destroy();
   });

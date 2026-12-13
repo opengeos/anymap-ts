@@ -757,20 +757,23 @@ class DataPipelineMixin:
             altitude=float(altitude),
             cellSize=float(cell_size),
         )
-        layers = getattr(self, "_layers", {})
-        if isinstance(layers, dict):
-            self._layers = {  # type: ignore[attr-defined]
-                **layers,
-                layer_id: {
-                    "id": layer_id,
-                    "type": "raster",
-                    "source": f"{layer_id}-source",
-                    "bounds": norm_bounds,
-                },
-            }
-        add_dict_fn = getattr(self, "_add_to_layer_dict", None)
-        if callable(add_dict_fn):
-            add_dict_fn(layer_id, "Raster")
+        backend_fn = getattr(self, "_backend_name", None)
+        backend_name = backend_fn() if callable(backend_fn) else ""
+        if backend_name == "maplibre":
+            layers = getattr(self, "_layers", {})
+            if isinstance(layers, dict):
+                self._layers = {  # type: ignore[attr-defined]
+                    **layers,
+                    layer_id: {
+                        "id": layer_id,
+                        "type": "raster",
+                        "source": f"{layer_id}-source",
+                        "bounds": norm_bounds,
+                    },
+                }
+            add_dict_fn = getattr(self, "_add_to_layer_dict", None)
+            if callable(add_dict_fn):
+                add_dict_fn(layer_id, "Raster")
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
         return layer_id

@@ -747,6 +747,9 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
 
   private handleAddGeoJSON(_args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(kwargs.name || kwargs.id || `geojson-${Date.now()}`);
+    if (this.trackedLayers.has(id)) {
+      this.handleRemoveLayer([id], {});
+    }
     const features = this.normalizeFeatures(kwargs.data);
     const polys = features.filter(
       (f) => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'),

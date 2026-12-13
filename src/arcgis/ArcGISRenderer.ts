@@ -123,6 +123,9 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
 
     this.map = this.createMap();
     this.setupViewEvents();
+    // Queue initial trait calls before subscribing to live updates so updates
+    // arriving during view.when() cannot overtake initial layer creation.
+    this.processJsCalls();
     this.setupModelListeners();
 
     try {
@@ -137,8 +140,8 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     if (this.isDestroyed || !this.map) return;
 
     this.isMapReady = true;
-    this.processJsCalls();
     this.processPendingCalls();
+    this.processJsCalls();
     await this.flushCallQueue();
     if (this.isDestroyed || !this.map) return;
 

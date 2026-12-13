@@ -50,7 +50,6 @@ from anymap_ts.utils import (
 from anymap_ts.vector_tiles import (
     _layers_registry,
     _SpatialLayerIndex,
-    register_local_vector_layer,
     should_auto_vector_tile,
     stop_vector_tile_server,
 )
@@ -178,10 +177,19 @@ def test_base_compaction_viewstate_and_remove_stream():
     m2.compact_js_calls()
     assert cid2 not in m2._no_html_fallback_call_ids
 
-    # viewstate preserves current_zoom == 0.0 when current_center is set
+    # Panning updates current_center alone; zoom stays initial until current_zoom syncs
     m.current_center = [12.0, 34.0]
+    assert m.viewstate["zoom"] == 8.0
+
+    # viewstate preserves explicit current_zoom == 0.0 once synced
     m.current_zoom = 0.0
     assert m.viewstate["zoom"] == 0.0
+
+    m_sync = MapLibreMap(center=[10.0, 20.0], zoom=8.0, controls={})
+    m_sync.current_center = [12.0, 34.0]
+    assert m_sync.viewstate["zoom"] == 8.0
+    m_sync.set_state({"current_zoom": 0.0})
+    assert m_sync.viewstate["zoom"] == 0.0
 
     # removeStreamLayer namespace + setTimeControlStep coalescing
     assert m._REMOVE_METHOD_NAMESPACES["removeStreamLayer"] == "layer"
@@ -233,6 +241,35 @@ def test_print_layout_bounds_and_pdf_in_running_event_loop(tmp_path: Path):
     assert res == out_pdf.resolve()
     assert out_pdf.read_bytes().startswith(b"%PDF-1.4")
     assert captured_args == {"as_pdf": True, "width": 1000, "height": 700}
+
+    # If self.to_html() raises, to_pdf falls back to WeasyPrint vector rendering
+    fallback_pdf = tmp_path / "fallback.pdf"
+    fake_weasy = type(
+        "_FakeWeasy",
+        (),
+        {
+            "HTML": staticmethod(
+                lambda string: type(
+                    "_Doc",
+                    (),
+                    {
+                        "write_pdf": lambda _self, p: Path(p).write_bytes(
+                            b"%PDF-1.4\n%weasy\n"
+                        )
+                    },
+                )()
+            )
+        },
+    )
+    import sys
+
+    with (
+        patch.object(layout, "to_html", side_effect=OSError("missing bundle")),
+        patch.dict(sys.modules, {"weasyprint": fake_weasy}),
+    ):
+        res_fb = layout.to_pdf(fallback_pdf)
+    assert res_fb == fallback_pdf.resolve()
+    assert fallback_pdf.read_bytes().startswith(b"%PDF-1.4\n%weasy")
 
 
 def test_export_build_html_last_body_and_real_webp(tmp_path: Path):
@@ -354,6 +391,63 @@ def test_static_server_pmtiles_json_and_http_range(tmp_path: Path):
             urllib.request.urlopen(req_oob)
         assert exc_info.value.code == 416
         assert exc_info.value.headers.get("Content-Range") == "bytes */16"
+
+        # Multi-range, malformed, and overlong ranges are ignored per RFC 9110 -> 200
+        for bad_range in ("bytes=0-1,3-4", "bytes=-", f"bytes=0-{'9' * 5000}"):
+            req_bad = urllib.request.Request(
+                f"{base}/sample.pmtiles", headers={"Range": bad_range}
+            )
+            with urllib.request.urlopen(req_bad) as resp:
+                assert resp.status == 200
+                assert resp.read() == b"0123456789abcdef"
+
+        # If-Range with stale date ignores Range -> 200; matching Last-Modified -> 206
+        with urllib.request.urlopen(f"{base}/sample.pmtiles") as full_resp:
+            last_mod = full_resp.headers.get("Last-Modified")
+        assert last_mod is not None
+        req_stale = urllib.request.Request(
+            f"{base}/sample.pmtiles",
+            headers={
+                "Range": "bytes=2-5",
+                "If-Range": "Wed, 21 Oct 2015 07:28:00 GMT",
+            },
+        )
+        with urllib.request.urlopen(req_stale) as resp:
+            assert resp.status == 200
+            assert resp.read() == b"0123456789abcdef"
+        req_match = urllib.request.Request(
+            f"{base}/sample.pmtiles",
+            headers={"Range": "bytes=2-5", "If-Range": last_mod},
+        )
+        with urllib.request.urlopen(req_match) as resp:
+            assert resp.status == 206
+            assert resp.read() == b"2345"
+
+        # Hidden dot-segments are rejected with 403
+        hidden_dir = tmp_path / ".vscode"
+        hidden_dir.mkdir()
+        (hidden_dir / "settings.json").write_text('{"secret": 1}', encoding="utf-8")
+        with pytest.raises(urllib.error.HTTPError) as hidden_exc:
+            urllib.request.urlopen(f"{base}/.vscode/settings.json")
+        assert hidden_exc.value.code == 403
+
+        # Symlink escaping serving directory is rejected on normal GET and Range GET
+        outside = tmp_path.parent / f"outside_{tmp_path.name}.json"
+        outside.write_text('{"cred": "no"}', encoding="utf-8")
+        link = tmp_path / "escape.json"
+        link.symlink_to(outside)
+        try:
+            with pytest.raises(urllib.error.HTTPError) as sym_exc:
+                urllib.request.urlopen(f"{base}/escape.json")
+            assert sym_exc.value.code == 403
+            req_sym_range = urllib.request.Request(
+                f"{base}/escape.json", headers={"Range": "bytes=0-4"}
+            )
+            with pytest.raises(urllib.error.HTTPError) as sym_range_exc:
+                urllib.request.urlopen(req_sym_range)
+            assert sym_range_exc.value.code == 403
+        finally:
+            outside.unlink(missing_ok=True)
     finally:
         stop_static_server()
 
@@ -445,6 +539,13 @@ def test_geoarrow_isfinite_rgba_clamping_and_custom_geom_col():
     ipc_bytes = table_to_arrow_ipc(gdf)
     assert len(ipc_bytes) > 0
 
+    # Ordinary pandas DataFrame with a 'geometry' column stays on Arrow/pandas path
+    import pandas as pd
+
+    plain_df = pd.DataFrame({"geometry": [b"abc"], "value": [1]})
+    plain_ipc = table_to_arrow_ipc(plain_df)
+    assert len(plain_ipc) > 0
+
 
 def test_analysis_edge_cases():
     # Antipodal points must not raise math domain error
@@ -472,6 +573,15 @@ def test_analysis_edge_cases():
     joined = spatial_join(pt_feat, poly_feat)
     assert len(joined["features"]) == 1
     assert joined["features"][0]["properties"]["zone"] == "bay"
+
+    empty_fc: dict[str, Any] = {"type": "FeatureCollection", "features": []}
+    assert spatial_join(pt_feat, empty_fc, how="inner")["features"] == []
+    left_joined = spatial_join(pt_feat, empty_fc, how="left")
+    assert len(left_joined["features"]) == 1
+    assert left_joined["features"][0]["properties"]["id"] == 1
+    right_joined = spatial_join(empty_fc, poly_feat, how="right")
+    assert len(right_joined["features"]) == 1
+    assert right_joined["features"][0]["properties"]["zone"] == "bay"
 
     with pytest.raises(ValueError, match="radius_m"):
         viewshed_analysis(0.0, 0.0, 10.0, lambda x, y: 0.0, radius_m=0.0)
@@ -525,14 +635,29 @@ def test_streaming_omits_null_id_and_guards_nonfinite_trails():
 
     m = MapLibreMap(controls={})
     handle = StreamLayerHandle(m, "s1", trail_length=5, id_field="unit")
-    handle.push(
-        {
-            "type": "Feature",
-            "geometry": {"type": "Point", "coordinates": [float("nan"), 1.0]},
-            "properties": {"unit": "u1"},
-        }
+    accepted = handle.push(
+        [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [float("nan"), 1.0]},
+                "properties": {"unit": "u1"},
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": ["bad", 1.0]},
+                "properties": {"unit": "u2"},
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [10.0, 20.0]},
+                "properties": {"unit": "u3"},
+            },
+        ]
     )
-    assert "u1" not in handle._trails
+    assert accepted == 1
+    assert "u1" not in handle._by_id and "u1" not in handle._trails
+    assert "u2" not in handle._by_id and "u2" not in handle._trails
+    assert "u3" in handle._by_id and handle._trails["u3"][0] == [10.0, 20.0]
 
 
 def test_styling_guards():
@@ -629,7 +754,7 @@ def test_mixins_and_backends_state_tracking_and_stac_choropleth():
     handle.remove()
     assert "stream-x" not in m._layers
 
-    # GPU band math tracks layer in _layers and _layer_dict
+    # GPU band math tracks layer in _layers and _layer_dict on MapLibre only
     lid = m.add_gpu_band_math(
         {
             "nir": np.ones((4, 4), dtype=np.float32),
@@ -643,6 +768,16 @@ def test_mixins_and_backends_state_tracking_and_stac_choropleth():
     assert lid == "gpu-ndvi"
     assert "gpu-ndvi" in m._layers
     assert "gpu-ndvi" in m._layer_dict.get("Raster", [])
+
+    mb_gpu = MapboxMap(controls={})
+    mb_gpu.add_gpu_band_math(
+        {"nir": np.ones((4, 4), dtype=np.float32)},
+        bounds=[-1, -1, 1, 1],
+        name="gpu-mb",
+        fit_bounds=False,
+    )
+    assert "gpu-mb" not in mb_gpu._layers
+    assert "gpu-mb" not in mb_gpu._layer_dict.get("Raster", [])
 
     # remove_lidar_layer clears _layer_dict
     m.add_lidar_layer("https://example.com/a.copc.laz", name="lid1")
@@ -661,17 +796,31 @@ def test_mixins_and_backends_state_tracking_and_stac_choropleth():
     m.remove_legend()
     assert "my-leg" not in m._controls
 
-    # DeckGLMap.remove_deck_layer unregisters local vector tile layer
+    # DeckGLMap.remove_deck_layer and clear_layers unregister stored server_key
     stop_vector_tile_server()
     try:
-        register_local_vector_layer(
-            "deck-local-1",
-            {"type": "FeatureCollection", "features": []},
-        )
-        assert "deck-local-1" in _layers_registry
         dm = DeckGLMap(controls={})
-        dm.remove_deck_layer("deck-local-1")
-        assert "deck-local-1" not in _layers_registry
+        fc_small = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                    "properties": {},
+                }
+            ],
+        }
+        dm.add_local_vector_tiles(fc_small, name="roads", fit_bounds=False)
+        roads_key = dm._layers["roads"]["server_key"]
+        assert roads_key in _layers_registry
+        dm.remove_deck_layer("roads")
+        assert roads_key not in _layers_registry
+
+        dm.add_local_vector_tiles(fc_small, name="rivers", fit_bounds=False)
+        rivers_key = dm._layers["rivers"]["server_key"]
+        assert rivers_key in _layers_registry
+        dm.clear_layers()
+        assert rivers_key not in _layers_registry
     finally:
         stop_vector_tile_server()
 
