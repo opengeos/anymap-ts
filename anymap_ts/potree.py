@@ -404,6 +404,22 @@ class PotreeViewer(MapWidget):
     # ESM module for frontend
     _esm = STATIC_DIR / "potree.js"
 
+    _serialized_traits = (
+        "point_clouds",
+        "annotations",
+        "clip_boxes",
+        "clip_mode",
+        "camera_position",
+        "camera_target",
+        "edl_enabled",
+        "edl_radius",
+        "edl_strength",
+        "fov",
+        "background",
+        "point_budget",
+        "point_size",
+    )
+
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split Potree CDN entry with flat-bundle fallback."""

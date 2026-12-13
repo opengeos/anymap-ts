@@ -36,6 +36,9 @@ class OpenLayersMap(OGCMixin, MapWidget):
     _esm = STATIC_DIR / "openlayers.js"
     _css = STATIC_DIR / "openlayers.css"
 
+    _serialized_traits = ("projection", "rotation")
+    _from_dict_disable_default_controls = True
+
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split OpenLayers CDN entry with flat-bundle fallback."""

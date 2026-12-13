@@ -9,7 +9,13 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
-import { escapeHtml, sanitizeCssColor } from '../utils/html';
+import {
+  createErrorBanner,
+  createLegendPanel,
+  normalizeCornerPosition,
+} from '../core/overlayUi';
+import { mercatorToLngLat } from '../utils/geo';
+import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   ArcGISExtent,
@@ -21,9 +27,6 @@ import type {
   ArcGISViewInstance,
 } from '../types/arcgis';
 import { loadArcGIS } from './arcgisLoader';
-
-const WEB_MERCATOR_HALF_WORLD = 20037508.342789244;
-const EARTH_RADIUS_M = 6378137.0;
 
 /**
  * Convert an ArcGIS Extent (Web Mercator meters or WGS84 degrees) to `[west, south, east, north]` degrees.
@@ -42,14 +45,9 @@ export function extentToLngLatBounds(ext: ArcGISExtent): [number, number, number
   if (!isWebMercator) {
     return [ext.xmin, ext.ymin, ext.xmax, ext.ymax];
   }
-  const toLng = (x: number): number =>
-    Math.max(-180, Math.min(180, (x / WEB_MERCATOR_HALF_WORLD) * 180.0));
-  const toLat = (y: number): number =>
-    Math.max(
-      -85.05112878,
-      Math.min(85.05112878, (2.0 * Math.atan(Math.exp(y / EARTH_RADIUS_M)) - Math.PI / 2.0) * (180.0 / Math.PI)),
-    );
-  return [toLng(ext.xmin), toLat(ext.ymin), toLng(ext.xmax), toLat(ext.ymax)];
+  const [west, south] = mercatorToLngLat(ext.xmin, ext.ymin, true);
+  const [east, north] = mercatorToLngLat(ext.xmax, ext.ymax, true);
+  return [west, south, east, north];
 }
 
 /**
@@ -67,9 +65,7 @@ export function xyzToArcGISTemplate(url: string): string {
  * Convert anymap-ts corner names (`top-right`, etc.) to Esri UI positions.
  */
 function normalizeUiPosition(pos: unknown, fallback = 'top-right'): string {
-  const s = String(pos || fallback).trim().toLowerCase();
-  const valid = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right', 'manual']);
-  return valid.has(s) ? s : fallback;
+  return normalizeCornerPosition(pos, fallback, ['manual']);
 }
 
 /**
@@ -678,29 +674,18 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     title: string,
     entries: Array<{ label: string; color: string }>,
   ): HTMLDivElement {
-    const panel = document.createElement('div');
-    panel.className = 'anymap-legend anymap-arcgis-custom-legend';
-    panel.style.cssText =
-      'background:rgba(255,255,255,0.94);color:#111827;padding:8px 12px;border-radius:6px;' +
-      'box-shadow:0 2px 8px rgba(0,0,0,0.18);font:12px/1.4 system-ui,-apple-system,sans-serif;min-width:120px;';
-    if (title) {
-      const heading = document.createElement('div');
-      heading.style.cssText = 'font-weight:600;margin-bottom:6px;';
-      heading.textContent = title;
-      panel.appendChild(heading);
-    }
-    for (const item of entries) {
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin:2px 0;';
-      const swatch = document.createElement('span');
-      swatch.style.cssText = `display:inline-block;width:12px;height:12px;border-radius:2px;background:${sanitizeCssColor(item.color)};flex-shrink:0;`;
-      const text = document.createElement('span');
-      text.textContent = item.label;
-      row.appendChild(swatch);
-      row.appendChild(text);
-      panel.appendChild(row);
-    }
-    return panel;
+    return createLegendPanel({
+      title,
+      items: entries,
+      className: 'anymap-legend anymap-arcgis-custom-legend',
+      styleText:
+        'background:rgba(255,255,255,0.94);color:#111827;padding:8px 12px;border-radius:6px;' +
+        'box-shadow:0 2px 8px rgba(0,0,0,0.18);font:12px/1.4 system-ui,-apple-system,sans-serif;min-width:120px;',
+      titleStyleText: 'font-weight:600;margin-bottom:6px;',
+      rowStyleText: 'display:flex;align-items:center;gap:6px;margin:2px 0;',
+      swatchStyleText: 'display:inline-block;width:12px;height:12px;border-radius:2px;flex-shrink:0;',
+      defaultColor: '#888888',
+    });
   }
 
   private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
@@ -797,14 +782,11 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
 
   private renderErrorBanner(message: string): void {
     if (!this.mapContainer) return;
-    const banner = document.createElement('div');
-    banner.className = 'anymap-arcgis-error';
-    const title = document.createElement('h3');
-    title.textContent = 'ArcGIS Maps SDK could not load';
-    const body = document.createElement('p');
-    body.textContent = message;
-    banner.appendChild(title);
-    banner.appendChild(body);
+    const banner = createErrorBanner({
+      title: 'ArcGIS Maps SDK could not load',
+      message,
+      className: 'anymap-arcgis-error',
+    });
     this.mapContainer.appendChild(banner);
   }
 

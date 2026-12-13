@@ -831,4 +831,37 @@ describe('DeckGLRenderer standalone integration', () => {
 
     renderer.destroy();
   });
+
+  it('removes arc and point cloud layers via removeArcLayer and removePointCloudLayer', async () => {
+    const model = createMockModel();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const renderer = new DeckGLRenderer(model, container);
+    await renderer.initialize();
+
+    const deck = deckInstances[deckInstances.length - 1];
+    const getLayerIds = () =>
+      ((deck.props.layers as Array<{ id: string }>) || []).map((l) => l.id);
+
+    sendCall(model, 1, 'addArcLayer', [], {
+      id: 'arc-1',
+      data: [{ source: [-122.4, 37.8], target: [-122.3, 37.7] }],
+    });
+    sendCall(model, 2, 'addPointCloudLayer', [], {
+      id: 'pc-1',
+      data: [{ position: [-122.4, 37.8, 10] }],
+    });
+    expect(getLayerIds()).toContain('arc-1');
+    expect(getLayerIds()).toContain('pc-1');
+
+    sendCall(model, 3, 'removeArcLayer', ['arc-1']);
+    expect(getLayerIds()).not.toContain('arc-1');
+    expect(getLayerIds()).toContain('pc-1');
+
+    sendCall(model, 4, 'removePointCloudLayer', ['pc-1']);
+    expect(getLayerIds()).not.toContain('pc-1');
+
+    renderer.destroy();
+    container.remove();
+  });
 });

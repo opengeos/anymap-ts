@@ -279,6 +279,7 @@ def dot_density_data(
 ) -> dict[str, Any]:
     """Generate a dot-density Point FeatureCollection inside polygon features."""
     import shapely.geometry
+    import shapely.prepared
 
     if value_per_dot <= 0:
         raise ValueError("value_per_dot must be positive")
@@ -301,6 +302,7 @@ def dot_density_data(
         poly = shapely.geometry.shape(geom_dict)
         if poly.is_empty:
             continue
+        prepared = shapely.prepared.prep(poly)
         minx, miny, maxx, maxy = poly.bounds
         placed = 0
         attempts = 0
@@ -310,7 +312,7 @@ def dot_density_data(
             px = rng.uniform(minx, maxx)
             py = rng.uniform(miny, maxy)
             pt = shapely.geometry.Point(px, py)
-            if poly.contains(pt):
+            if prepared.contains(pt):
                 dots.append(
                     {
                         "type": "Feature",

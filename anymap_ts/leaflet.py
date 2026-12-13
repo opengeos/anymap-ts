@@ -106,6 +106,9 @@ class LeafletMap(OGCMixin, MapWidget):
     _esm = STATIC_DIR / "leaflet.js"
     _css = STATIC_DIR / "leaflet.css"
 
+    _serialized_traits = ("_draw_data",)
+    _from_dict_disable_default_controls = True
+
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split Leaflet CDN entry with flat-bundle fallback."""

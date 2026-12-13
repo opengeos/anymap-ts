@@ -85,6 +85,7 @@ vi.mock('echarts/renderers', () => ({
 }));
 
 import { EChartsRenderer, ECHARTS_COLOR_SCALES } from '../../src/echarts/EChartsRenderer';
+import { COLOR_RAMPS } from '../../src/utils/colors';
 
 describe('EChartsRenderer', () => {
   beforeEach(() => {
@@ -368,6 +369,142 @@ describe('EChartsRenderer', () => {
         call[0]?.geo?.zoom === 1
     );
     expect(fitCall).toBeDefined();
+    renderer.destroy();
+  });
+
+  it('preserves exact ECharts color scale palettes, ordering, fallback, and isolation', async () => {
+    expect(ECHARTS_COLOR_SCALES).not.toBe(COLOR_RAMPS);
+    expect(Object.keys(ECHARTS_COLOR_SCALES).sort()).toEqual([
+      'blues',
+      'greens',
+      'plasma',
+      'reds',
+      'spectral',
+      'teal',
+      'viridis',
+      'ylorrd',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.viridis).toEqual([
+      '#440154',
+      '#3b528b',
+      '#21918c',
+      '#5ec962',
+      '#fde725',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.plasma).toEqual([
+      '#0d0887',
+      '#7e03a8',
+      '#cc4778',
+      '#f89540',
+      '#f0f921',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.blues).toEqual([
+      '#eff6ff',
+      '#bfdbfe',
+      '#60a5fa',
+      '#2563eb',
+      '#1e3a8a',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.reds).toEqual([
+      '#fef2f2',
+      '#fecaca',
+      '#f87171',
+      '#dc2626',
+      '#7f1d1d',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.greens).toEqual([
+      '#f0fdf4',
+      '#bbf7d0',
+      '#4ade80',
+      '#16a34a',
+      '#14532d',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.ylorrd).toEqual([
+      '#ffffcc',
+      '#fed976',
+      '#fd8d3c',
+      '#e31a1c',
+      '#800026',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.spectral).toEqual([
+      '#3288bd',
+      '#66c2a5',
+      '#fee08b',
+      '#f46d43',
+      '#d53e4f',
+    ]);
+    expect(ECHARTS_COLOR_SCALES.teal).toEqual([
+      '#0f172a',
+      '#155e75',
+      '#0891b2',
+      '#22d3ee',
+      '#cffafe',
+    ]);
+
+    // Verify unknown ECharts palette (e.g. 'oranges') falls back to ECharts viridis,
+    // while 'spectral' uses the preserved blue-to-red ECharts ordering.
+    const model = createMockModel({
+      _js_calls: [
+        {
+          id: 1,
+          method: 'addChoropleth',
+          args: [],
+          kwargs: {
+            name: 'spectral-layer',
+            mapName: 'm_spec',
+            valueColumn: 'v',
+            cmap: 'spectral',
+            geoJson: {
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: { name: 'A', v: 10 },
+                  geometry: {
+                    type: 'Polygon',
+                    coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                  },
+                },
+              ],
+            },
+          },
+        },
+        {
+          id: 2,
+          method: 'addChoropleth',
+          args: [],
+          kwargs: {
+            name: 'fallback-layer',
+            mapName: 'm_spec',
+            valueColumn: 'v',
+            cmap: 'oranges',
+            geoJson: {
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: { name: 'A', v: 10 },
+                  geometry: {
+                    type: 'Polygon',
+                    coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    const el = createMockContainer();
+    const renderer = new EChartsRenderer(model, el);
+    await renderer.initialize();
+
+    const lastOpt = mockSetOption.mock.calls[mockSetOption.mock.calls.length - 1][0];
+    const visualMaps = Array.isArray(lastOpt.visualMap)
+      ? lastOpt.visualMap
+      : [lastOpt.visualMap];
+    expect(visualMaps[0].inRange.color).toEqual(ECHARTS_COLOR_SCALES.spectral);
+    expect(visualMaps[1].inRange.color).toEqual(ECHARTS_COLOR_SCALES.viridis);
     renderer.destroy();
   });
 });

@@ -17,6 +17,7 @@ import threading
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 from ._http_security import (
@@ -49,6 +50,24 @@ _MAX_RANGE_DIGITS = 20
 
 class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
     """HTTP handler serving static JS/CSS bundles with loopback protections."""
+
+    def __init__(
+        self,
+        *args: Any,
+        directory: str | None = None,
+        is_bundled: bool | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._is_bundled = (
+            bool(is_bundled)
+            if is_bundled is not None
+            else (
+                Path(directory).resolve() == STATIC_DIR.resolve()
+                if directory is not None
+                else False
+            )
+        )
+        super().__init__(*args, directory=directory, **kwargs)
 
     def translate_path(self, path: str) -> str:
         translated = super().translate_path(path)
@@ -225,8 +244,7 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
         return None
 
     def end_headers(self) -> None:
-        is_bundled = Path(self.directory).resolve() == STATIC_DIR.resolve()
-        if is_bundled:
+        if self._is_bundled:
             self.send_header("Access-Control-Allow-Origin", "*")
         else:
             origin = (self.headers.get("Origin") or "").strip()
@@ -343,7 +361,10 @@ def start_static_server(
             _server_url = None
             _server_config = None
 
-        handler = functools.partial(_CORSStaticHandler, directory=directory)
+        is_bundled = resolved_dir == resolved_default
+        handler = functools.partial(
+            _CORSStaticHandler, directory=directory, is_bundled=is_bundled
+        )
         server_cls = _ThreadingTCPServerV6 if ":" in bind_host else _ThreadingTCPServer
         server = server_cls((bind_host, port), handler)
         bound_port = server.server_address[1]

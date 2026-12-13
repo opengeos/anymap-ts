@@ -236,6 +236,9 @@ class MapLibreMap(
     _css = STATIC_DIR / "maplibre.css"
     _supports_gpu_band_math: bool = True
 
+    _serialized_traits = ("projection", "antialias", "double_click_zoom")
+    _from_dict_disable_default_controls = True
+
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split MapLibre CDN entry with flat-bundle fallback."""

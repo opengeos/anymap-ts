@@ -21,6 +21,13 @@ import {
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  createLayerControlPanel,
+  createLegendPanel,
+  normalizeCornerPosition,
+} from '../core/overlayUi';
+import { getColorRamp } from '../utils/colors';
+import { escapeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import './echarts.css';
 
@@ -174,39 +181,11 @@ const FALLBACK_WORLD_BOUNDS_GEOJSON: GeoJsonCollectionLike = {
   ],
 };
 
-function escapeHtml(value: unknown): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function sanitizeCssColor(color: unknown, fallback: string): string {
-  if (typeof color !== 'string') return fallback;
-  const trimmed = color.trim();
-  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
-  if (/^(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/+-]+\)$/.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z]{2,24}$/.test(trimmed)) return trimmed;
-  return fallback;
-}
-
-function normalizePosition(pos: unknown, fallback: string): string {
-  const allowed = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right']);
-  const p = typeof pos === 'string' ? pos : fallback;
-  return allowed.has(p) ? p : fallback;
-}
-
 function resolveColorScale(cmap: unknown, colors: unknown): string[] {
   if (Array.isArray(colors) && colors.length >= 2) {
     return colors.map((c) => sanitizeCssColor(c, '#38bdf8'));
   }
-  const key = typeof cmap === 'string' ? cmap.toLowerCase() : 'viridis';
-  if (Object.prototype.hasOwnProperty.call(ECHARTS_COLOR_SCALES, key)) {
-    return ECHARTS_COLOR_SCALES[key];
-  }
-  return ECHARTS_COLOR_SCALES.viridis;
+  return getColorRamp(cmap, 'viridis', ECHARTS_COLOR_SCALES);
 }
 
 function toStrictFiniteNumber(value: unknown): number {
@@ -1278,14 +1257,14 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   }
 
   private handleAddLayerControl(position: string): void {
-    this.layerControlPosition = normalizePosition(position, 'top-right');
+    this.layerControlPosition = normalizeCornerPosition(position, 'top-right');
     this.renderLayerControl();
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
     const id = String(kwargs.id || 'legend');
     const title = String(kwargs.title || 'Legend');
-    const position = normalizePosition(kwargs.position, 'bottom-right');
+    const position = normalizeCornerPosition(kwargs.position, 'bottom-right');
     const rawItems = Array.isArray(kwargs.items) ? (kwargs.items as Array<Record<string, unknown>>) : [];
     const items: LegendItem[] = rawItems.map((it) => ({
       label: String(it.label ?? ''),
@@ -1570,30 +1549,21 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }
-    const panel = document.createElement('div');
-    panel.className = `anymap-echarts-panel anymap-echarts-pos-${this.layerControlPosition}`;
-    const header = document.createElement('div');
-    header.className = 'anymap-echarts-panel-title';
-    header.textContent = 'Layers';
-    panel.appendChild(header);
+    const items = this.layerOrder
+      .map((id) => this.layers.get(id))
+      .filter((rec): rec is LayerRecord => Boolean(rec && !rec.hiddenFromControl))
+      .map((rec) => ({ id: rec.id, visible: rec.visible }));
 
-    for (const id of this.layerOrder) {
-      const rec = this.layers.get(id);
-      if (!rec || rec.hiddenFromControl) continue;
-      const row = document.createElement('label');
-      row.className = 'anymap-echarts-layer-row';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = rec.visible;
-      cb.addEventListener('change', () => {
-        this.handleSetVisibility(rec.id, cb.checked);
-      });
-      const span = document.createElement('span');
-      span.textContent = rec.id;
-      row.appendChild(cb);
-      row.appendChild(span);
-      panel.appendChild(row);
-    }
+    const panel = createLayerControlPanel({
+      title: 'Layers',
+      layers: items,
+      className: `anymap-echarts-panel anymap-echarts-pos-${this.layerControlPosition}`,
+      titleClassName: 'anymap-echarts-panel-title',
+      rowClassName: 'anymap-echarts-layer-row',
+      onToggle: (id, visible) => {
+        this.handleSetVisibility(id, visible);
+      },
+    });
 
     this.rootEl.appendChild(panel);
     this.layerControlEl = panel;
@@ -1607,26 +1577,15 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.legendEls.clear();
 
     for (const cfg of this.legends.values()) {
-      const panel = document.createElement('div');
-      panel.className = `anymap-echarts-panel anymap-echarts-pos-${cfg.position}`;
-      const title = document.createElement('div');
-      title.className = 'anymap-echarts-panel-title';
-      title.textContent = cfg.title;
-      panel.appendChild(title);
-
-      for (const item of cfg.items) {
-        const row = document.createElement('div');
-        row.className = 'anymap-echarts-legend-row';
-        const swatch = document.createElement('span');
-        swatch.className = 'anymap-echarts-legend-swatch';
-        swatch.style.backgroundColor = item.color;
-        const label = document.createElement('span');
-        label.textContent = item.label;
-        row.appendChild(swatch);
-        row.appendChild(label);
-        panel.appendChild(row);
-      }
-
+      const panel = createLegendPanel({
+        title: cfg.title,
+        items: cfg.items,
+        className: `anymap-echarts-panel anymap-echarts-pos-${cfg.position}`,
+        titleClassName: 'anymap-echarts-panel-title',
+        rowClassName: 'anymap-echarts-legend-row',
+        swatchClassName: 'anymap-echarts-legend-swatch',
+        defaultColor: '#38bdf8',
+      });
       this.rootEl.appendChild(panel);
       this.legendEls.set(cfg.id, panel);
     }

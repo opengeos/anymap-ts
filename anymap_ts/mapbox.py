@@ -77,6 +77,10 @@ class MapboxMap(
     _esm = STATIC_DIR / "mapbox.js"
     _css = STATIC_DIR / "mapbox.css"
 
+    _serialized_traits = ("antialias", "double_click_zoom")
+    _secret_traits = ("access_token",)
+    _from_dict_disable_default_controls = True
+
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
         """Use the code-split Mapbox CDN entry with flat-bundle fallback."""

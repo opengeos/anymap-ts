@@ -49,6 +49,9 @@ class CesiumMap(MapWidget):
     _esm = STATIC_DIR / "cesium.js"
     _css = STATIC_DIR / "cesium.css"
 
+    _serialized_traits = ("terrain_enabled", "camera_height", "heading", "roll")
+    _secret_traits = ("access_token",)
+
     # Cesium-specific traits
     access_token = traitlets.Unicode("").tag(sync=True)
 

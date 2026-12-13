@@ -156,8 +156,12 @@ def compute_viewshed(
     target_height: float = 0.0,
     max_distance_m: float | None = None,
     earth_curvature: bool = True,
+    include_geojson: bool = True,
 ) -> dict[str, Any]:
     """Compute a 3D line-of-sight viewshed over a 2D elevation grid (DEM).
+
+    Uses vectorized ring-by-ring exact line-of-sight horizon elevation angle
+    comparisons from the observer to every in-range DEM cell.
 
     Args:
         elevations: 2D array-like of elevation values in meters (row 0 = north,
@@ -170,11 +174,15 @@ def compute_viewshed(
         max_distance_m: Optional maximum viewing radius in meters.
         earth_curvature: Account for standard Earth curvature + atmospheric refraction
             drop (default True).
+        include_geojson: Whether to build the per-pixel GeoJSON FeatureCollection
+            (default True). Set to False for large DEMs when only ``visible_mask``
+            is needed.
 
     Returns:
         Dictionary with ``visible_mask`` (2D bool list), ``visible_count``,
         ``total_count``, ``visible_fraction``, ``observer`` metadata, and
-        ``geojson`` (FeatureCollection of visible cells).
+        ``geojson`` (FeatureCollection of visible cells, or ``None`` when
+        ``include_geojson=False``).
     """
     import numpy as np
 
@@ -212,90 +220,117 @@ def compute_viewshed(
             f"Observer cell ({obs_row}, {obs_col}) has non-finite DEM elevation: {obs_ground}"
         )
     obs_z = float(obs_ground) + float(observer_height)
+    tgt_h = float(target_height)
 
     # Effective Earth radius with standard atmospheric refraction (k ≈ 0.13)
     eff_earth_r = 6_371_008.8 / (1.0 - 0.13)
 
-    # Precompute cell-center geographic coordinates and exact distances from observer
+    # Precompute cell-center geographic coordinates, distances, and elevation slopes
     col_lngs = west + (np.arange(cols, dtype=np.float64) + 0.5) * dx_deg
     row_lats = north - (np.arange(rows, dtype=np.float64) + 0.5) * dy_deg
     dx_m_grid = (col_lngs[None, :] - obs_lng) * m_per_deg_lng
     dy_m_grid = (row_lats[:, None] - obs_lat) * m_per_deg_lat
     dist_grid = np.hypot(dx_m_grid, dy_m_grid)
 
+    finite_grid = np.isfinite(dem)
+    in_range_grid = (
+        (dist_grid <= float(max_distance_m))
+        if max_distance_m is not None
+        else np.ones((rows, cols), dtype=bool)
+    )
+    curv_grid = (
+        (dist_grid * dist_grid) / (2.0 * eff_earth_r)
+        if earth_curvature
+        else np.zeros((rows, cols), dtype=np.float64)
+    )
+    safe_dist = np.where(dist_grid > 1e-6, dist_grid, 1.0)
+    target_slope_grid = np.where(
+        finite_grid & (dist_grid > 1e-6),
+        (dem + tgt_h - curv_grid - obs_z) / safe_dist,
+        -np.inf,
+    )
+
     visible = np.zeros((rows, cols), dtype=bool)
     visible[obs_row, obs_col] = True
+    # Any finite, in-range cell essentially co-located with the observer is visible
+    visible |= finite_grid & in_range_grid & (dist_grid <= 1e-6)
 
-    for r in range(rows):
-        for c in range(cols):
-            if r == obs_row and c == obs_col:
-                continue
-            target_ground = dem[r, c]
-            if not math.isfinite(target_ground):
-                continue
-            dist_m = float(dist_grid[r, c])
-            if max_distance_m is not None and dist_m > float(max_distance_m):
-                continue
-            if dist_m <= 1e-6:
-                visible[r, c] = True
-                continue
+    # Chebyshev ring distance from observer; ring 1 has no intervening cells
+    rr_idx, cc_idx = np.ogrid[:rows, :cols]
+    cheb_grid = np.maximum(np.abs(rr_idx - obs_row), np.abs(cc_idx - obs_col))
+    visible |= (cheb_grid == 1) & finite_grid & in_range_grid
 
-            curv_target = (
-                (dist_m * dist_m) / (2.0 * eff_earth_r) if earth_curvature else 0.0
+    # Vectorized exact line-of-sight evaluation grouped by Chebyshev ring (steps >= 2)
+    cand_mask = (cheb_grid >= 2) & finite_grid & in_range_grid & (dist_grid > 1e-6)
+    cand_r, cand_c = np.nonzero(cand_mask)
+    if len(cand_r) > 0:
+        cand_steps = cheb_grid[cand_r, cand_c]
+        order = np.argsort(cand_steps, kind="mergesort")
+        cand_r = cand_r[order]
+        cand_c = cand_c[order]
+        cand_steps = cand_steps[order]
+        unique_steps, starts, counts = np.unique(
+            cand_steps, return_index=True, return_counts=True
+        )
+        inv_2r = (1.0 / (2.0 * eff_earth_r)) if earth_curvature else 0.0
+        max_batch_elems = 2_000_000
+
+        for s, start, count in zip(
+            unique_steps.tolist(), starts.tolist(), counts.tolist()
+        ):
+            fracs = np.arange(1, s, dtype=np.float64)[None, :] / s
+            chunk_rows = max(1, max_batch_elems // max(1, s - 1))
+            for offset in range(0, count, chunk_rows):
+                end = min(count, offset + chunk_rows)
+                rr_s = cand_r[start + offset : start + end]
+                cc_s = cand_c[start + offset : start + end]
+                dr = (rr_s - obs_row).astype(np.float64)[:, None]
+                dc = (cc_s - obs_col).astype(np.float64)[:, None]
+                sr = np.rint(obs_row + dr * fracs).astype(np.intp)
+                sc = np.rint(obs_col + dc * fracs).astype(np.intp)
+                samples = dem[sr, sc]
+                fin = np.isfinite(samples)
+                s_dist = dist_grid[rr_s, cc_s][:, None] * fracs
+                if earth_curvature:
+                    s_slopes = (samples - (s_dist * s_dist) * inv_2r - obs_z) / s_dist
+                else:
+                    s_slopes = (samples - obs_z) / s_dist
+                s_slopes = np.where(fin, s_slopes, -np.inf)
+                max_intervening = np.max(s_slopes, axis=1)
+                t_slopes = target_slope_grid[rr_s, cc_s]
+                vis_s = ~(max_intervening > t_slopes)
+                if bool(np.any(vis_s)):
+                    visible[rr_s[vis_s], cc_s[vis_s]] = True
+
+    geojson_out: dict[str, Any] | None = None
+    if include_geojson:
+        vis_rows, vis_cols = np.nonzero(visible)
+        y1_arr = north - vis_rows * dy_deg
+        y0_arr = y1_arr - dy_deg
+        x0_arr = west + vis_cols * dx_deg
+        x1_arr = x0_arr + dx_deg
+        elev_vals = dem[vis_rows, vis_cols]
+        features: list[dict[str, Any]] = [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+                },
+                "properties": {
+                    "visible": True,
+                    "elevation": elev if math.isfinite(elev) else None,
+                },
+            }
+            for x0, x1, y0, y1, elev in zip(
+                x0_arr.tolist(),
+                x1_arr.tolist(),
+                y0_arr.tolist(),
+                y1_arr.tolist(),
+                elev_vals.tolist(),
             )
-            target_z = float(target_ground) + float(target_height) - curv_target
-            target_slope = (target_z - obs_z) / dist_m
-
-            dr = r - obs_row
-            dc = c - obs_col
-            steps = max(abs(dr), abs(dc))
-            if steps <= 1:
-                visible[r, c] = True
-                continue
-            fracs = np.arange(1, steps, dtype=np.float64) / steps
-            sr = np.rint(obs_row + dr * fracs).astype(np.intp)
-            sc = np.rint(obs_col + dc * fracs).astype(np.intp)
-            samples = dem[sr, sc]
-            finite = np.isfinite(samples)
-            if not np.any(finite):
-                visible[r, c] = True
-                continue
-            sample_dists = dist_m * fracs[finite]
-            curv_samples = (
-                (sample_dists * sample_dists) / (2.0 * eff_earth_r)
-                if earth_curvature
-                else 0.0
-            )
-            sample_slopes = (samples[finite] - curv_samples - obs_z) / sample_dists
-            if not bool(np.any(sample_slopes > target_slope)):
-                visible[r, c] = True
-
-    features: list[dict[str, Any]] = []
-    for r in range(rows):
-        y1 = north - r * dy_deg
-        y0 = y1 - dy_deg
-        for c in range(cols):
-            if not visible[r, c]:
-                continue
-            x0 = west + c * dx_deg
-            x1 = x0 + dx_deg
-            features.append(
-                {
-                    "type": "Feature",
-                    "geometry": {
-                        "type": "Polygon",
-                        "coordinates": [
-                            [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
-                        ],
-                    },
-                    "properties": {
-                        "visible": True,
-                        "elevation": (
-                            float(dem[r, c]) if math.isfinite(dem[r, c]) else None
-                        ),
-                    },
-                }
-            )
+        ]
+        geojson_out = {"type": "FeatureCollection", "features": features}
 
     vis_count = int(np.sum(visible))
     total_count = int(rows * cols)
@@ -311,7 +346,7 @@ def compute_viewshed(
             "col": obs_col,
             "elevation_m": round(obs_z, 3),
         },
-        "geojson": {"type": "FeatureCollection", "features": features},
+        "geojson": geojson_out,
     }
 
 

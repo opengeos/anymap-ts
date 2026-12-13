@@ -3360,14 +3360,41 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       className: 'anymap-tooltip',
     });
 
+    let lastHoverKey: string | null = null;
+    let lastHoverProps: Record<string, unknown> | null = null;
+
+    const shallowPropsEqual = (
+      a: Record<string, unknown> | null,
+      b: Record<string, unknown> | null,
+    ): boolean => {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      const keysA = Object.keys(a);
+      const keysB = Object.keys(b);
+      if (keysA.length !== keysB.length) return false;
+      for (const k of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     const handler = (e: any) => {
       if (!e.features || e.features.length === 0) {
         popup.remove();
+        if (lastHoverKey !== null) {
+          lastHoverKey = null;
+          lastHoverProps = null;
+          if (typeof this.setHoveredFeature === 'function' && this.model) {
+            this.setHoveredFeature(null);
+          }
+        }
         return;
       }
 
       const feature = e.features[0];
-      const props = feature.properties || {};
+      const props = (feature.properties || {}) as Record<string, unknown>;
       let html = template;
 
       if (template) {
@@ -3393,16 +3420,28 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
       popup.setLngLat(e.lngLat).setHTML(html).addTo(this.map!);
       if (typeof this.setHoveredFeature === 'function' && this.model) {
-        this.setHoveredFeature({
-          layerId,
-          id: feature.id ?? null,
-          properties: props,
-        });
+        const hoverKey = `${layerId}:${feature.id ?? ''}`;
+        if (hoverKey !== lastHoverKey || !shallowPropsEqual(lastHoverProps, props)) {
+          lastHoverKey = hoverKey;
+          lastHoverProps = { ...props };
+          this.setHoveredFeature({
+            layerId,
+            id: feature.id ?? null,
+            properties: props,
+          });
+        }
       }
     };
 
     const leaveHandler = () => {
       popup.remove();
+      if (lastHoverKey !== null) {
+        lastHoverKey = null;
+        lastHoverProps = null;
+        if (typeof this.setHoveredFeature === 'function' && this.model) {
+          this.setHoveredFeature(null);
+        }
+      }
     };
 
     this.map.on('mousemove', layerId, handler);
