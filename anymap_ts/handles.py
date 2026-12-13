@@ -356,8 +356,16 @@ class GeoPhotoControlHandle:
         controls = getattr(self._widget, "_controls", {})
         return isinstance(controls, dict) and "geophoto-control" in controls
 
+    def _ensure_active(self) -> None:
+        if not self.exists:
+            raise RuntimeError(
+                "GeoPhoto control is not registered on this map. "
+                "Call add_geophoto_control() or controls.add_geophoto() first."
+            )
+
     def load_zip(self, url: str) -> GeoPhotoControlHandle:
         """Load GeoPhoto data from a remote ZIP archive URL."""
+        self._ensure_active()
         self._widget.load_geophoto_zip(url)
         return self
 
@@ -369,6 +377,7 @@ class GeoPhotoControlHandle:
         image_base_path: str | None = None,
     ) -> GeoPhotoControlHandle:
         """Load GeoPhoto data from individual dataset URLs."""
+        self._ensure_active()
         self._widget.load_geophoto_urls(
             trajectory_geojson_url=trajectory_geojson_url,
             trajectory_json_url=trajectory_json_url,
@@ -379,31 +388,37 @@ class GeoPhotoControlHandle:
 
     def select_camera(self, index: int) -> GeoPhotoControlHandle:
         """Select a specific camera by zero-based index."""
+        self._ensure_active()
         self._widget.geophoto_select_camera(index)
         return self
 
     def next_camera(self) -> GeoPhotoControlHandle:
         """Advance to the next camera."""
+        self._ensure_active()
         self._widget.geophoto_next_camera()
         return self
 
     def prev_camera(self) -> GeoPhotoControlHandle:
         """Step back to the previous camera."""
+        self._ensure_active()
         self._widget.geophoto_prev_camera()
         return self
 
     def play(self) -> GeoPhotoControlHandle:
         """Start auto-playing through cameras."""
+        self._ensure_active()
         self._widget.geophoto_play()
         return self
 
     def stop(self) -> GeoPhotoControlHandle:
         """Stop auto-playing."""
+        self._ensure_active()
         self._widget.geophoto_stop()
         return self
 
     def clear(self) -> GeoPhotoControlHandle:
         """Clear loaded GeoPhoto trajectory and imagery data."""
+        self._ensure_active()
         self._widget.geophoto_clear_data()
         return self
 
@@ -412,7 +427,10 @@ class GeoPhotoControlHandle:
         self._widget.remove_geophoto_control()
 
     def __repr__(self) -> str:
-        return f"GeoPhotoControlHandle(widget={type(self._widget).__name__}, exists={self.exists})"
+        return (
+            f"GeoPhotoControlHandle(widget={type(self._widget).__name__}, "
+            f"exists={self.exists})"
+        )
 
 
 __all__ = [

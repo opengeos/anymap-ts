@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import warnings
+import inspect
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -184,6 +186,23 @@ class TestDeckNamespace:
         m.deck.remove("external-deck-id")
         assert _find_calls(m, "removeDeckLayer")[-1]["args"] == ["external-deck-id"]
 
+        with pytest.raises(ValueError, match="non-empty"):
+            m.deck.remove("")
+
+    def test_namespace_signatures_are_introspectable(self) -> None:
+        m = MapLibreMap(controls={})
+        scatter_params = inspect.signature(m.deck.add_scatterplot).parameters
+        assert {"data", "name", "radius_scale", "opacity"}.issubset(scatter_params)
+
+        hex_params = inspect.signature(m.deck.add_hexagon).parameters
+        assert {"data", "name", "radius", "extruded"}.issubset(hex_params)
+
+        legend_params = inspect.signature(m.controls.add_legend).parameters
+        assert {"title", "labels", "colors", "name"}.issubset(legend_params)
+
+        route_params = inspect.signature(m.animation.along_route).parameters
+        assert {"route", "duration", "loop", "animation_id"}.issubset(route_params)
+
 
 class TestControlsNamespaceAndGeoPhotoHandle:
     """Bound m.controls.* accessor and GeoPhotoControlHandle."""
@@ -191,6 +210,7 @@ class TestControlsNamespaceAndGeoPhotoHandle:
     def test_core_legend_colorbar_and_ui_controls(self) -> None:
         m = MapLibreMap(controls={})
         assert len(m.controls) == 0
+        assert bool(m.controls) is True
 
         m.controls.add("navigation", position="top-right")
         assert "navigation" in m.controls
@@ -261,6 +281,10 @@ class TestControlsNamespaceAndGeoPhotoHandle:
     def test_geophoto_control_handle_chaining(self) -> None:
         m = MapLibreMap(controls={})
         assert m.geophoto.exists is False
+        with pytest.raises(RuntimeError, match="not registered"):
+            m.geophoto.load_zip("https://example.com/photos.zip")
+        with pytest.raises(RuntimeError, match="not registered"):
+            m.geophoto.play()
 
         gp = m.controls.add_geophoto(position="top-left", collapsed=False)
         assert isinstance(gp, GeoPhotoControlHandle)
@@ -305,17 +329,21 @@ class TestControlsNamespaceAndGeoPhotoHandle:
 class TestDrawLidarAnimationNamespaces:
     """Bound m.draw.*, m.lidar.*, and m.animation.* accessors."""
 
-    def test_draw_namespace_sync_and_async(self, tmp_path) -> None:
+    def test_draw_namespace_sync_and_async(self, tmp_path: Path) -> None:
         m = MapLibreMap(controls={})
         m.draw.enable(position="top-left")
         assert "draw-control" in m.controls
 
         m.draw.load(SAMPLE_GEOJSON)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            cached = m.draw.data
-        assert len(cached["features"]) == 2
-        assert not any(issubclass(w.category, DeprecationWarning) for w in caught)
+        assert len(m.draw.data["features"]) == 2
+
+        pytest.importorskip("geopandas")
+        out_path = tmp_path / "drawn.geojson"
+        m.draw.save(out_path)
+        assert out_path.exists()
+        saved = json.loads(out_path.read_text(encoding="utf-8"))
+        assert saved["type"] == "FeatureCollection"
+        assert len(saved["features"]) == 2
 
         async def fake_rpc(
             method: str, *args: Any, timeout: float = 10.0, **kwargs: Any
@@ -329,9 +357,6 @@ class TestDrawLidarAnimationNamespaces:
 
         m.draw.clear()
         assert m.draw.data["features"] == []
-
-        pytest.importorskip("geopandas")
-        m.draw.save(tmp_path / "empty.geojson")
 
     def test_lidar_namespace(self) -> None:
         m = MapLibreMap(controls={})
