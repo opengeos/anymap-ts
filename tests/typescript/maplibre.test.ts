@@ -244,4 +244,58 @@ describe('MapLibreRenderer and anywidget render', () => {
 
     renderer.destroy();
   });
+
+  it('forwards beforeId to map.addLayer in addGeoJSON, addTileLayer, and addChoropleth', async () => {
+    const renderer = new MapLibreRenderer(model as any, el);
+    await renderer.initialize();
+
+    const mapInstance = (maplibregl.Map as any).mock.results[0].value;
+    const layers = new Map<string, any>([['labels', { id: 'labels', type: 'symbol' }]]);
+    const sources = new Map<string, any>();
+    mapInstance.getLayer.mockImplementation((id: string) => layers.get(id) ?? null);
+    mapInstance.getSource.mockImplementation((id: string) => sources.get(id) ?? null);
+    mapInstance.addSource.mockImplementation((id: string, cfg: any) => sources.set(id, cfg));
+    mapInstance.addLayer.mockImplementation((cfg: any) => layers.set(cfg.id, cfg));
+
+    model.set('_js_calls', [
+      {
+        id: 1,
+        method: 'addGeoJSON',
+        args: [],
+        kwargs: {
+          name: 'pts',
+          data: { type: 'FeatureCollection', features: [] },
+          layerType: 'circle',
+          beforeId: 'labels',
+        },
+      },
+      {
+        id: 2,
+        method: 'addTileLayer',
+        args: ['https://tile.example.com/{z}/{x}/{y}.png'],
+        kwargs: { name: 'tiles', beforeId: 'labels' },
+      },
+      {
+        id: 3,
+        method: 'addChoropleth',
+        args: [],
+        kwargs: {
+          name: 'choro',
+          data: { type: 'FeatureCollection', features: [] },
+          stepExpression: ['step', ['get', 'v'], '#fff'],
+          hover: false,
+          beforeId: 'labels',
+        },
+      },
+    ]);
+    model.trigger('change:_js_calls');
+
+    const calls = mapInstance.addLayer.mock.calls;
+    expect(calls).toContainEqual([expect.objectContaining({ id: 'pts' }), 'labels']);
+    expect(calls).toContainEqual([expect.objectContaining({ id: 'tiles' }), 'labels']);
+    expect(calls).toContainEqual([expect.objectContaining({ id: 'choro' }), 'labels']);
+    expect(calls).toContainEqual([expect.objectContaining({ id: 'choro-outline' }), 'labels']);
+
+    renderer.destroy();
+  });
 });

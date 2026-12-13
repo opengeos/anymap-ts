@@ -891,6 +891,8 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         Accepts either ``bounds`` (``[west, south, east, north]``) or 4-corner
         ``coordinates`` (``[[lng, lat], ...]``).
         """
+        if bounds is not None and coordinates is not None:
+            raise ValueError("Provide either 'bounds' or 'coordinates', not both")
         if bounds is None:
             if coordinates is None or len(coordinates) != 4:
                 raise ValueError(

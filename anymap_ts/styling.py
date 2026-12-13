@@ -401,7 +401,9 @@ def normalize_colormap_stops(
             stop = round((idx + 1) / count, 4)
             stops.append([stop, col])
         return stops
-    if colormap and all(isinstance(item, str) for item in colormap):
+    if not colormap:
+        raise ValueError("colormap must be a non-empty list of colors or stops")
+    if all(isinstance(item, str) for item in colormap):
         count = len(colormap)
         if count == 1:
             return [[1.0, colormap[0]]]
@@ -465,7 +467,7 @@ def resolve_vector_style(
     *,
     paint: dict[str, Any] | None = None,
     color: str | None = None,
-    colormap: str = "viridis",
+    colormap: str | None = None,
     classification: str = "quantile",
     k: int = 5,
     opacity: float | None = None,
@@ -512,7 +514,7 @@ def resolve_vector_style(
                     column=color,
                     k=k,
                     classification=classification,
-                    cmap=colormap,
+                    cmap=colormap or "viridis",
                     geometry_type=geom_kind,
                     opacity=eff_opacity,
                 )
@@ -520,7 +522,7 @@ def resolve_vector_style(
                 gen_paint, legend_items = categorical_style(
                     geojson,
                     column=color,
-                    palette=colormap if colormap != "viridis" else "tab10",
+                    palette=colormap or "tab10",
                     geometry_type=geom_kind,
                     opacity=eff_opacity,
                 )

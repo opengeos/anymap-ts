@@ -538,13 +538,37 @@ class MapLibreMap(
         ``encoding``, ``colormap``, ``classification``, ``k``, ``opacity``,
         ``tooltip``, ``popup``, ``hover``, ``legend``).
 
-        For ``tooltip`` and ``popup``, pass ``True`` for all properties, a list
-        of property names, a single property name string (e.g. ``"name"``), or
-        a template string containing ``"{"`` (e.g. ``"{name}: {pop}"``).
-
         When ``auto_vector_tile=True`` and a local dataset exceeds
         ``vector_tile_threshold_mb`` (default 50 MB), the layer is automatically
         indexed and served via :meth:`add_local_vector_tiles`.
+
+        Args:
+            data: GeoJSON dict, GeoDataFrame, URL, local file path, or
+                :class:`~anymap_ts.explore.Layer`.
+            layer_type: MapLibre layer type (``'circle'``, ``'line'``, ``'fill'``,
+                ``'fill-extrusion'``, ``'symbol'``, ``'heatmap'``). Inferred from
+                geometry when omitted.
+            paint: Explicit MapLibre GL paint dict (overrides declarative defaults).
+            name: Layer identifier. Auto-generated when omitted.
+            fit_bounds: Whether to fit the viewport to the data bounds.
+            auto_vector_tile: Serve large local files as dynamic vector tiles.
+            vector_tile_threshold_mb: File-size threshold (MB) for auto tiling.
+            before_id: Optional existing layer ID to insert this layer before.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            encoding: Optional :class:`~anymap_ts.explore.Encoding` specification.
+            color: Property name (graduated/categorical) or flat CSS color string.
+            colormap: Colormap/palette name for data-driven ``color`` styling.
+            classification: Break method for numeric columns (default ``'quantile'``).
+            k: Number of classes for numeric classification (default 5).
+            legend: Whether to automatically add a legend for data-driven styling.
+            legend_title: Optional title for the auto-generated legend.
+            tooltip: ``True`` (all properties), list of property names, single
+                property name string, or format template containing ``'{'``.
+            popup: Same accepted formats as ``tooltip``.
+            hover: Whether to attach a hover highlight effect.
+            **kwargs: Additional options forwarded to ``addGeoJSON`` or
+                ``add_local_vector_tiles``.
         """
         from .explore import Encoding as ExploreEncoding
         from .explore import Layer as ExploreLayer
@@ -574,7 +598,6 @@ class MapLibreMap(
             if k is None and encoding.k:
                 k = encoding.k
 
-        resolved_colormap: str = colormap if colormap is not None else "viridis"
         resolved_k: int = k if k is not None else 5
 
         if opacity is not None:
@@ -630,7 +653,7 @@ class MapLibreMap(
                 resolved_layer_type,
                 paint=paint,
                 color=color,
-                colormap=resolved_colormap,
+                colormap=colormap,
                 classification=classification,
                 k=resolved_k,
                 opacity=opacity,
@@ -710,6 +733,22 @@ class MapLibreMap(
         """Add GeoJSON data to the map.
 
         Delegates to :meth:`add_vector` with full declarative styling support.
+
+        Args:
+            data: GeoJSON dict, file path, or URL.
+            layer_type: MapLibre layer type. Inferred from geometry when omitted.
+            paint: Explicit MapLibre GL paint dict.
+            name: Layer identifier.
+            fit_bounds: Whether to fit the map to the data bounds.
+            before_id: Optional existing layer ID to insert this layer before.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            color: Property name (graduated/categorical) or flat CSS color string.
+            colormap: Colormap/palette name for data-driven ``color`` styling.
+            tooltip: Tooltip spec (bool, property list, property name, or template).
+            popup: Popup spec (bool, property list, property name, or template).
+            hover: Whether to attach a hover highlight effect.
+            **kwargs: Additional options forwarded to :meth:`add_vector`.
         """
         return self.add_vector(
             data,
@@ -1363,9 +1402,9 @@ class MapLibreMap(
             maxZoom=max_zoom,
             **kwargs,
         )
-        if opacity != 1.0 and "opacity" not in tile_kwargs:
+        if opacity != 1.0:
             tile_kwargs["opacity"] = opacity
-        if before_id is not None and "beforeId" not in tile_kwargs:
+        if before_id is not None:
             tile_kwargs["beforeId"] = str(before_id)
 
         self.call_js_method("addTileLayer", url, **tile_kwargs)
@@ -2974,6 +3013,8 @@ class MapLibreMap(
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("image")
 
+        if coordinates is not None and bounds is not None:
+            raise ValueError("Provide either 'coordinates' or 'bounds', not both")
         if coordinates is None:
             if bounds is None:
                 raise ValueError("Either 'coordinates' or 'bounds' must be provided")

@@ -815,6 +815,25 @@ class TestReviewRegressions:
         assert one[0].startswith("#")
         with pytest.raises(ValueError, match="n must be >= 1"):
             normalize_colormap_colors("viridis", n=0)
+        with pytest.raises(ValueError, match="non-empty"):
+            normalize_colormap_stops([])
+
+    def test_image_layer_rejects_both_coordinates_and_bounds(self) -> None:
+        coords4 = [[0, 1], [1, 1], [1, 0], [0, 0]]
+        m = MapLibreMap()
+        with pytest.raises(ValueError, match="not both"):
+            m.add_image_layer(
+                "https://example.com/a.png",
+                coordinates=coords4,
+                bounds=[0, 0, 1, 1],
+            )
+        lf = LeafletMap()
+        with pytest.raises(ValueError, match="not both"):
+            lf.add_image_layer(
+                "https://example.com/a.png",
+                bounds=[0, 0, 1, 1],
+                coordinates=coords4,
+            )
 
     def test_add_raster_deckgl_rejects_local_file(self, tmp_path) -> None:
         m = MapLibreMap()

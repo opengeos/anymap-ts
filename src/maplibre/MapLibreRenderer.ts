@@ -1009,6 +1009,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   // Vector data handlers
   // -------------------------------------------------------------------------
 
+  private resolveBeforeId(beforeId: unknown): string | undefined {
+    if (typeof beforeId === 'string' && beforeId && this.map?.getLayer(beforeId)) {
+      return beforeId;
+    }
+    return undefined;
+  }
+
   private handleAddGeoJSON(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
 
@@ -1064,7 +1071,8 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       source: sourceId,
       paint: layerPaint,
     };
-    this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
+    const beforeId = this.resolveBeforeId(kwargs.beforeId);
+    this.map.addLayer(layerConfig as maplibregl.AddLayerObject, beforeId);
     this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig);
     this.userOverlayLayerIds.push(layerId);
 
@@ -1174,7 +1182,8 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
         maxzoom: maxZoom,
         ...(opacity !== undefined ? { paint: { 'raster-opacity': opacity } } : {}),
       };
-      this.map.addLayer(layerConfig);
+      const beforeId = this.resolveBeforeId(kwargs.beforeId);
+      this.map.addLayer(layerConfig, beforeId);
       // Persist layer state for multi-cell rendering
       this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig);
     }
@@ -4708,12 +4717,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       const hasLayersArray = Array.isArray(style.layers);
 
       const popupConfig = kwargs.popup as Record<string, unknown> | null;
+      const beforeId = this.resolveBeforeId(kwargs.beforeId);
 
       if (sourceType === 'vector' && !hasUserStyle) {
         // Auto-discovery mode: fetch metadata and add layers for each source layer
         const prefix = (kwargs.prefix as string) ?? '';
         const opToken = this.beginAsyncLayerOp(layerId);
-        await this.autoDiscoverPMTilesLayers(archiveUrl, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig, opToken);
+        await this.autoDiscoverPMTilesLayers(archiveUrl, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig, opToken, beforeId);
       } else if (hasLayersArray && sourceType === 'vector') {
         // MapLibre-native style with a "layers" array
         const layerDefs = style.layers as Array<Record<string, unknown>>;
@@ -4738,7 +4748,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
           const existingLayout = (layerDef.layout as Record<string, unknown>) || {};
           subConfig.layout = { ...existingLayout, visibility: visible ? 'visible' : 'none' };
 
-          this.map.addLayer(subConfig as maplibregl.AddLayerObject);
+          this.map.addLayer(subConfig as maplibregl.AddLayerObject, beforeId);
           this.stateManager.addLayer(subId, subConfig as unknown as LayerConfig);
           this.userOverlayLayerIds.push(subId);
           addedLayerIds.push(subId);
@@ -4855,7 +4865,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
             layerConfig['filter'] = style['filter'];
           }
 
-          this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
+          this.map.addLayer(layerConfig as maplibregl.AddLayerObject, beforeId);
 
           if (style['filter'] && (this as any).stateManager) {
             ((this as any).stateManager as StateManager).setLayerFilter(
@@ -4876,7 +4886,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
               visibility: visible ? 'visible' : 'none',
             },
           };
-          this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
+          this.map.addLayer(layerConfig as maplibregl.AddLayerObject, beforeId);
         }
 
         // Persist layer state for multi-cell rendering
@@ -4974,6 +4984,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     prefix: string,
     popupConfig?: Record<string, unknown> | null,
     opToken?: number,
+    beforeId?: string,
   ): Promise<void> {
     if (!this.map) return;
 
@@ -5037,7 +5048,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       };
 
       if (!this.map.getLayer(subLayerId)) {
-        this.map.addLayer(layerConfig as maplibregl.AddLayerObject);
+        this.map.addLayer(layerConfig as maplibregl.AddLayerObject, this.resolveBeforeId(beforeId));
         this.stateManager.addLayer(subLayerId, layerConfig as unknown as LayerConfig);
         this.userOverlayLayerIds.push(subLayerId);
         subLayerIds.push(subLayerId);
@@ -5531,6 +5542,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     const sourceId = `${name}-source`;
     const fillLayerId = name;
     const lineLayerId = `${name}-outline`;
+    const beforeId = this.resolveBeforeId(kwargs.beforeId);
 
     // Add source
     if (!this.map.getSource(sourceId)) {
@@ -5558,12 +5570,15 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
         ],
       };
 
-      this.map.addLayer({
-        id: fillLayerId,
-        type: 'fill',
-        source: sourceId,
-        paint: fillPaint,
-      });
+      this.map.addLayer(
+        {
+          id: fillLayerId,
+          type: 'fill',
+          source: sourceId,
+          paint: fillPaint,
+        },
+        beforeId,
+      );
       this.stateManager.addLayer(fillLayerId, {
         id: fillLayerId,
         type: 'fill',
@@ -5573,20 +5588,23 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     // Add outline layer
     if (!this.map.getLayer(lineLayerId)) {
-      this.map.addLayer({
-        id: lineLayerId,
-        type: 'line',
-        source: sourceId,
-        paint: {
-          'line-color': lineColor,
-          'line-width': [
-            'case',
-            ['boolean', ['feature-state', 'hover'], false],
-            lineWidth * 2,
-            lineWidth,
-          ],
+      this.map.addLayer(
+        {
+          id: lineLayerId,
+          type: 'line',
+          source: sourceId,
+          paint: {
+            'line-color': lineColor,
+            'line-width': [
+              'case',
+              ['boolean', ['feature-state', 'hover'], false],
+              lineWidth * 2,
+              lineWidth,
+            ],
+          },
         },
-      });
+        beforeId,
+      );
       this.stateManager.addLayer(lineLayerId, {
         id: lineLayerId,
         type: 'line',
