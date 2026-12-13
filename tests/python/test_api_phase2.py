@@ -401,15 +401,19 @@ class TestParameterStandardization:
         assert wasm_kw["nodata"] == -9999.0
         assert wasm_kw["fitBounds"] is False
 
-        # add_raster(..., backend="deckgl") delegates to add_cog_layer
+        # add_raster(..., backend="deckgl") delegates to add_cog_layer with deckgl options
+        deck_opts = RasterRenderOptions(opacity=0.8, fit_bounds=False)
         h_deck = m.add_raster(
             "https://example.com/dem.tif",
             name="r_deck",
             backend="deckgl",
-            options=opts,
+            options=deck_opts,
         )
         assert h_deck == "r_deck"
-        assert _find_calls(m, "addCOGLayer")[-1]["kwargs"]["id"] == "r_deck"
+        deck_cog_kw = _find_calls(m, "addCOGLayer")[-1]["kwargs"]
+        assert deck_cog_kw["id"] == "r_deck"
+        assert deck_cog_kw["opacity"] == 0.8
+        assert deck_cog_kw["fitBounds"] is False
 
         grid_opts = ControlGridOptions(
             exclude=["minimap"],
@@ -641,34 +645,84 @@ class TestAsyncRpcParity:
 class TestReviewRegressions:
     """Regression tests for Phase 2 code review findings."""
 
-    def test_add_raster_deckgl_forwards_styling_and_rejects_bytes(self) -> None:
+    def test_add_raster_deckgl_validates_options_and_emits_add_cog_layer(self) -> None:
         m = MapLibreMap()
         with pytest.raises(ValueError, match="raw bytes"):
             m.add_raster(b"II*\x00fake", backend="deckgl")
 
-        # Local file path with backend="deckgl" falls through to WASM inside add_cog_layer
-        # and preserves forwarded colormap/vmin/vmax.
-        captured: dict[str, Any] = {}
-        orig_add_cog = m.add_cog_layer
+        with pytest.raises(ValueError, match="colormap"):
+            m.add_raster(
+                "https://example.com/dem.tif",
+                name="dem-styled",
+                backend="deckgl",
+                colormap="viridis",
+                vmin=0.0,
+                vmax=100.0,
+            )
 
-        def spy_add_cog(*args: Any, **kwargs: Any) -> LayerHandle:
-            captured.update(kwargs)
-            return orig_add_cog(*args, **kwargs)
-
-        m.add_cog_layer = spy_add_cog  # type: ignore[method-assign]
-        m.add_raster(
-            "https://example.com/dem.tif",
-            name="dem-styled",
+        handle = m.add_raster(
+            "https://example.com/rgb.tif",
+            name="rgb-deck",
             backend="deckgl",
-            colormap="viridis",
-            vmin=0.0,
-            vmax=100.0,
-            indexes=[1],
+            opacity=0.75,
+            fit_bounds=False,
         )
-        assert captured["colormap"] == "viridis"
-        assert captured["vmin"] == 0.0
-        assert captured["vmax"] == 100.0
-        assert captured["bidx"] == [1]
+        assert handle == "rgb-deck"
+        cog_kw = _find_calls(m, "addCOGLayer")[-1]["kwargs"]
+        assert cog_kw["id"] == "rgb-deck"
+        assert cog_kw["opacity"] == 0.75
+        assert cog_kw["fitBounds"] is False
+
+    def test_all_null_column_raises_clear_error(self) -> None:
+        null_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [0, 0]},
+                    "properties": {"empty_col": None},
+                }
+            ],
+        }
+        with pytest.raises(ValueError, match="only null values"):
+            resolve_vector_style(null_fc, layer_type="circle", color="empty_col")
+
+    def test_explicit_colormap_and_k_override_encoding(self) -> None:
+        m = MapLibreMap()
+        m.add_vector(
+            SAMPLE_POLYGONS,
+            name="enc-override",
+            encoding=Encoding(color="value", cmap="plasma", k=2),
+            colormap="viridis",
+            k=3,
+        )
+        paint = _find_calls(m, "addGeoJSON")[-1]["kwargs"]["paint"]
+        # viridis starts with #440154 (plasma starts with #0d0887)
+        assert "#440154" in str(paint["fill-color"])
+
+    def test_tooltip_string_property_vs_template(self) -> None:
+        m = MapLibreMap()
+        m.add_vector(SAMPLE_POINTS, name="p1", tooltip="name")
+        t1 = _find_calls(m, "addTooltip")[-1]["kwargs"]
+        assert t1["properties"] == ["name"]
+        assert t1["template"] == ""
+
+        m.add_vector(SAMPLE_POINTS, name="p2", tooltip="{name}: {pop}")
+        t2 = _find_calls(m, "addTooltip")[-1]["kwargs"]
+        assert t2["template"] == "{name}: {pop}"
+
+    def test_async_layer_rpcs_scoped_to_maplibre_and_validate_reply(self) -> None:
+        assert not hasattr(LeafletMap, "to_geojson_async")
+        assert not hasattr(LeafletMap, "get_visible_features_async")
+
+        m = MapLibreMap()
+
+        async def bad_rpc(*args: Any, **kwargs: Any) -> Any:
+            return {"error": "unknown"}
+
+        m._call_js_rpc_async = bad_rpc  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="Unexpected RPC response"):
+            asyncio.run(m.to_geojson_async("missing"))
 
     def test_resolve_vector_style_layer_types(self) -> None:
         paint_ext, legend_ext = resolve_vector_style(

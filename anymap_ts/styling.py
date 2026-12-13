@@ -490,6 +490,16 @@ def resolve_vector_style(
             )
         color_prop = _COLOR_PROP_BY_LAYER_TYPE[layer_type]
         if _has_feature_property(geojson, color):
+            has_non_null = any(
+                isinstance(f, dict)
+                and isinstance(f.get("properties"), dict)
+                and f["properties"].get(color) is not None
+                for f in (geojson.get("features") or [])
+            )
+            if not has_non_null:
+                raise ValueError(
+                    f"Column {color!r} has only null values and cannot be styled."
+                )
             eff_opacity = opacity if opacity is not None else 0.85
             geom_kind = (
                 "circle"

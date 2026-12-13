@@ -1063,52 +1063,6 @@ class MapWidget(anywidget.AnyWidget):
             return {"type": "FeatureCollection", "features": features}
         return features
 
-    async def get_visible_features_async(
-        self,
-        layers: list[str] | None = None,
-        timeout: float = 15.0,
-    ) -> dict[str, Any]:
-        """Asynchronously retrieve all rendered features visible in the viewport."""
-        result = await self._call_js_rpc_async(
-            "rpcGetVisibleFeatures",
-            layers=layers,
-            timeout=timeout,
-        )
-        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
-            return result
-        if isinstance(result, list):
-            return {"type": "FeatureCollection", "features": result}
-        return {"type": "FeatureCollection", "features": []}
-
-    async def to_geojson_async(
-        self,
-        layer_id: str,
-        timeout: float = 15.0,
-    ) -> dict[str, Any]:
-        """Asynchronously retrieve a layer/source's GeoJSON FeatureCollection via RPC."""
-        result = await self._call_js_rpc_async(
-            "rpcGetLayerData",
-            sourceId=str(layer_id),
-            timeout=timeout,
-        )
-        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
-            return result
-        return {"type": "FeatureCollection", "features": []}
-
-    async def to_geopandas_async(
-        self,
-        layer_id: str,
-        timeout: float = 15.0,
-    ) -> Any:
-        """Asynchronously retrieve a layer/source's features as a GeoDataFrame."""
-        geojson = await self.to_geojson_async(layer_id, timeout=timeout)
-        try:
-            import geopandas as gpd
-
-            return gpd.GeoDataFrame.from_features(geojson.get("features", []))
-        except ImportError as exc:
-            raise ImportError("geopandas is required for to_geopandas_async()") from exc
-
     async def get_draw_data_async(self, timeout: float = 15.0) -> dict[str, Any]:
         """Asynchronously retrieve current drawn GeoJSON features."""
         result = await self._call_js_rpc_async("rpcGetDrawData", timeout=timeout)

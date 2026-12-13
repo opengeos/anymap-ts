@@ -464,6 +464,47 @@ class MapLibreMap(
     # Vector Data Methods
     # -------------------------------------------------------------------------
 
+    def _apply_vector_interactivity(
+        self,
+        layer_id: str,
+        tooltip: bool | list[str] | str | None,
+        popup: bool | list[str] | str | None,
+        hover: bool,
+    ) -> None:
+        """Apply tooltip, popup, and hover interactions consistently to a vector layer.
+
+        For ``tooltip`` and ``popup``:
+        - ``True`` enables all feature properties.
+        - ``list[str]`` displays the specified property names.
+        - ``str`` containing ``"{"`` is treated as an HTML/format ``template``
+          (e.g. ``"{name}: {value}"``); otherwise it is treated as a single
+          property name (equivalent to ``[value]``).
+        """
+        if tooltip:
+            if isinstance(tooltip, str):
+                if "{" in tooltip:
+                    self.add_tooltip(layer_id, template=tooltip)
+                else:
+                    self.add_tooltip(layer_id, properties=[tooltip])
+            elif isinstance(tooltip, list):
+                self.add_tooltip(layer_id, properties=tooltip)
+            else:
+                self.add_tooltip(layer_id)
+
+        if popup:
+            if isinstance(popup, str):
+                if "{" in popup:
+                    self.add_popup(layer_id, template=popup)
+                else:
+                    self.add_popup(layer_id, properties=[popup])
+            elif isinstance(popup, list):
+                self.add_popup(layer_id, properties=popup)
+            else:
+                self.add_popup(layer_id)
+
+        if hover:
+            self.add_hover_effect(layer_id)
+
     def add_vector(
         self,
         data: Any,
@@ -479,9 +520,9 @@ class MapLibreMap(
         visible: bool = True,
         encoding: Any | None = None,
         color: str | None = None,
-        colormap: ColormapName | str = "viridis",
+        colormap: ColormapName | str | None = None,
         classification: ClassificationMethod = "quantile",
-        k: int = 5,
+        k: int | None = None,
         legend: bool = False,
         legend_title: str | None = None,
         tooltip: bool | list[str] | str | None = None,
@@ -496,6 +537,10 @@ class MapLibreMap(
         MapLibre ``paint`` dict or declarative styling shorthands (``color``,
         ``encoding``, ``colormap``, ``classification``, ``k``, ``opacity``,
         ``tooltip``, ``popup``, ``hover``, ``legend``).
+
+        For ``tooltip`` and ``popup``, pass ``True`` for all properties, a list
+        of property names, a single property name string (e.g. ``"name"``), or
+        a template string containing ``"{"`` (e.g. ``"{name}: {pop}"``).
 
         When ``auto_vector_tile=True`` and a local dataset exceeds
         ``vector_tile_threshold_mb`` (default 50 MB), the layer is automatically
@@ -522,12 +567,15 @@ class MapLibreMap(
         if isinstance(encoding, ExploreEncoding):
             if color is None and encoding.color is not None:
                 color = encoding.color
-            if colormap == "viridis" and encoding.cmap:
+            if colormap is None and encoding.cmap:
                 colormap = encoding.cmap
             if opacity is None:
                 opacity = encoding.opacity
-            if k == 5 and encoding.k:
+            if k is None and encoding.k:
                 k = encoding.k
+
+        resolved_colormap: str = colormap if colormap is not None else "viridis"
+        resolved_k: int = k if k is not None else 5
 
         if opacity is not None:
             self._validate_opacity(opacity)
@@ -557,20 +605,7 @@ class MapLibreMap(
                 self.set_opacity(tile_id, opacity)
             if not visible:
                 self.set_visibility(tile_id, False)
-            if tooltip is True:
-                self.add_tooltip(tile_id)
-            elif isinstance(tooltip, str):
-                self.add_tooltip(tile_id, properties=[tooltip])
-            elif isinstance(tooltip, list):
-                self.add_tooltip(tile_id, properties=tooltip)
-            if popup is True:
-                self.add_popup(tile_id)
-            elif isinstance(popup, str):
-                self.add_popup(tile_id, properties=[popup])
-            elif isinstance(popup, list):
-                self.add_popup(tile_id, properties=popup)
-            if hover:
-                self.add_hover_effect(tile_id)
+            self._apply_vector_interactivity(tile_id, tooltip, popup, hover)
             return handle
 
         geojson = to_geojson(data)
@@ -595,9 +630,9 @@ class MapLibreMap(
                 resolved_layer_type,
                 paint=paint,
                 color=color,
-                colormap=colormap,
+                colormap=resolved_colormap,
                 classification=classification,
-                k=k,
+                k=resolved_k,
                 opacity=opacity,
             )
         elif paint is None:
@@ -642,24 +677,7 @@ class MapLibreMap(
         if not visible:
             self.set_visibility(layer_id, False)
 
-        if tooltip:
-            if isinstance(tooltip, str):
-                self.add_tooltip(layer_id, template=tooltip)
-            elif isinstance(tooltip, list):
-                self.add_tooltip(layer_id, properties=tooltip)
-            else:
-                self.add_tooltip(layer_id)
-
-        if popup:
-            if isinstance(popup, str):
-                self.add_popup(layer_id, template=popup)
-            elif isinstance(popup, list):
-                self.add_popup(layer_id, properties=popup)
-            else:
-                self.add_popup(layer_id)
-
-        if hover:
-            self.add_hover_effect(layer_id)
+        self._apply_vector_interactivity(layer_id, tooltip, popup, hover)
 
         if legend and legend_items:
             self.add_legend(
@@ -683,7 +701,7 @@ class MapLibreMap(
         opacity: float | None = None,
         visible: bool = True,
         color: str | None = None,
-        colormap: ColormapName | str = "viridis",
+        colormap: ColormapName | str | None = None,
         tooltip: bool | list[str] | str | None = None,
         popup: bool | list[str] | str | None = None,
         hover: bool = False,
@@ -1179,6 +1197,28 @@ class MapLibreMap(
                     "backend='deckgl' requires a remote COG URL, not raw bytes or a "
                     "local file path; use backend='wasm' or backend='auto'."
                 )
+            unsupported_deckgl = [
+                opt_name
+                for opt_name, opt_val in (
+                    ("indexes", indexes),
+                    ("colormap", colormap),
+                    ("vmin", vmin),
+                    ("vmax", vmax),
+                    ("rescale", rescale),
+                    ("nodata", nodata),
+                    ("stretch", stretch),
+                    ("gamma", gamma),
+                    ("reversed", True if resolved_reversed else None),
+                    ("cog_tiler_url", cog_tiler_url),
+                )
+                if opt_val is not None
+            ]
+            if unsupported_deckgl:
+                raise ValueError(
+                    "backend='deckgl' does not support server/WASM raster styling "
+                    f"options ({', '.join(unsupported_deckgl)}); use backend='wasm' "
+                    "or backend='localtileserver'."
+                )
             return self.add_cog_layer(
                 url=source,
                 name=name,
@@ -1190,16 +1230,6 @@ class MapLibreMap(
                 fit_bounds=resolved_fit_bounds,
                 before_id=before_id,
                 backend="deckgl",
-                bidx=indexes,
-                colormap=colormap,
-                vmin=vmin,
-                vmax=vmax,
-                rescale=rescale,
-                nodata=nodata,
-                stretch=stretch,
-                gamma=gamma,
-                reversed=resolved_reversed,
-                cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
 
@@ -1965,6 +1995,56 @@ class MapLibreMap(
         if bidx is not None:
             call_kwargs["bidx"] = list(bidx)
         self.call_js_method("queryCogWasmPoint", **call_kwargs)
+
+    async def get_visible_features_async(
+        self,
+        layers: list[str] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve all rendered features visible in the viewport."""
+        result = await self._call_js_rpc_async(
+            "rpcGetVisibleFeatures",
+            layers=layers,
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        if isinstance(result, list):
+            return {"type": "FeatureCollection", "features": result}
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetVisibleFeatures: {result!r}"
+        )
+
+    async def to_geojson_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve a layer/source's GeoJSON FeatureCollection via RPC."""
+        result = await self._call_js_rpc_async(
+            "rpcGetLayerData",
+            sourceId=str(layer_id),
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetLayerData for {layer_id!r}: {result!r}"
+        )
+
+    async def to_geopandas_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> Any:
+        """Asynchronously retrieve a layer/source's features as a GeoDataFrame."""
+        geojson = await self.to_geojson_async(layer_id, timeout=timeout)
+        try:
+            import geopandas as gpd
+
+            return gpd.GeoDataFrame.from_features(geojson.get("features", []))
+        except ImportError as exc:
+            raise ImportError("geopandas is required for to_geopandas_async()") from exc
 
     async def query_cog_wasm_point_async(
         self,
