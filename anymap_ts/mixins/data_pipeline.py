@@ -522,6 +522,14 @@ class DataPipelineMixin:
 
     def remove_stream_layer(self, name: str) -> None:
         """Remove a streaming layer by ID."""
+        layers = getattr(self, "_layers", None)
+        if isinstance(layers, dict) and name in layers:
+            updated = dict(layers)
+            del updated[name]
+            self._layers = updated  # type: ignore[attr-defined]
+        remove_dict_fn = getattr(self, "_remove_from_layer_dict", None)
+        if callable(remove_dict_fn):
+            remove_dict_fn(name)
         self.call_js_method("removeStreamLayer", id=name)  # type: ignore[attr-defined]
 
     def add_attribute_table(
@@ -749,6 +757,21 @@ class DataPipelineMixin:
             altitude=float(altitude),
             cellSize=float(cell_size),
         )
+        if getattr(self, "_supports_gpu_band_math", False):
+            layers = getattr(self, "_layers", {})
+            if isinstance(layers, dict):
+                self._layers = {  # type: ignore[attr-defined]
+                    **layers,
+                    layer_id: {
+                        "id": layer_id,
+                        "type": "raster",
+                        "source": f"{layer_id}-source",
+                        "bounds": norm_bounds,
+                    },
+                }
+            add_dict_fn = getattr(self, "_add_to_layer_dict", None)
+            if callable(add_dict_fn):
+                add_dict_fn(layer_id, "Raster")
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
         return layer_id

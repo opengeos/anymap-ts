@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .mixins import DataPipelineMixin
 from .ogc import OGCMixin
@@ -2586,6 +2586,17 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
         Args:
             layer_id: Layer identifier to remove.
         """
+        from .vector_tiles import unregister_local_vector_layer
+
+        layer_meta = self._layers.get(layer_id)
+        server_key = (
+            str(layer_meta["server_key"])
+            if isinstance(layer_meta, dict) and layer_meta.get("server_key")
+            else layer_id
+        )
+        unregister_local_vector_layer(server_key)
+        if server_key != layer_id:
+            unregister_local_vector_layer(layer_id)
         if layer_id in self._deck_layers:
             layers = dict(self._deck_layers)
             del layers[layer_id]
@@ -2637,6 +2648,18 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
 
     def clear_layers(self) -> None:
         """Remove all deck.gl data layers (keeping basemaps)."""
+        from .vector_tiles import unregister_local_vector_layer
+
+        keys_to_unregister: set[str] = set()
+        for lid in set(self._deck_layers) | {
+            k for k, v in self._layers.items() if v.get("type") != "basemap"
+        }:
+            meta = self._layers.get(lid)
+            if isinstance(meta, dict) and meta.get("server_key"):
+                keys_to_unregister.add(str(meta["server_key"]))
+            keys_to_unregister.add(lid)
+        for key in keys_to_unregister:
+            unregister_local_vector_layer(key)
         self._deck_layers = {}
         self._layers = {
             k: v for k, v in self._layers.items() if v.get("type") == "basemap"
@@ -3074,9 +3097,13 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
             "hover_tooltip": self.hover_tooltip,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "controls": _redact_controls_for_export(self._controls),
-            "deckLayers": self._deck_layers,
-            "js_calls": _redact_calls_for_export(self._get_export_js_calls()),
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "controls": _redact_sensitive_mapping(
+                _redact_controls_for_export(self._controls)
+            ),
+            "deckLayers": _redact_sensitive_mapping(dict(self._deck_layers)),
+            "js_calls": _redact_calls(
+                _redact_calls_for_export(self._get_export_js_calls())
+            ),
         }
         return self._generate_bundle_html(state)

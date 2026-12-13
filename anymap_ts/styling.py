@@ -86,12 +86,15 @@ def graduated_style(
     geojson = to_geojson(data)
     values = _extract_numeric_values(geojson, column)
     breaks = compute_breaks(values, classification, k)
-    colors = get_choropleth_colors(cmap, k)
+    if len(breaks) < 2:
+        raise ValueError(f"Expected at least 2 break boundaries, got {len(breaks)}")
+    n_classes = len(breaks) - 1
+    colors = get_choropleth_colors(cmap, n_classes)
     color_expr = build_step_expression(column, breaks, colors)
 
     legend_items = [
         {"label": f"{breaks[i]:.2g} to {breaks[i + 1]:.2g}", "color": colors[i]}
-        for i in range(len(colors))
+        for i in range(n_classes)
     ]
 
     if geometry_type == "circle":
@@ -195,6 +198,10 @@ def bivariate_choropleth(
     opacity: float = 0.85,
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]]]:
     """Compute a bivariate choropleth (default 3x3) and return styled GeoJSON, paint, and legend."""
+    if n < 1 or n > 3:
+        raise ValueError(
+            f"bivariate_choropleth supports n between 1 and 3 (3x3 palettes), got n={n}"
+        )
     geojson = to_geojson(data)
     xs = _extract_numeric_values(geojson, col_x)
     ys = _extract_numeric_values(geojson, col_y)
@@ -326,6 +333,12 @@ def flow_map_style(
     opacity: float = 0.85,
 ) -> dict[str, Any]:
     """Return a MapLibre line paint dictionary scaling stroke width by flow magnitude."""
+    if not (
+        math.isfinite(float(min_value)) and math.isfinite(float(max_value))
+    ) or float(min_value) >= float(max_value):
+        raise ValueError(
+            f"min_value ({min_value}) must be strictly less than max_value ({max_value})"
+        )
     return {
         "line-color": color,
         "line-opacity": opacity,

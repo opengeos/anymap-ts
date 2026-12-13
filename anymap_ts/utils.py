@@ -4,37 +4,26 @@ from __future__ import annotations
 
 import contextvars
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+
+from ._http_security import (
+    _ValidatingRedirectHandler as _ValidatingRedirectHandler,
+)
+from ._http_security import (
+    open_validated_url,
+    read_response_bounded,
+    validate_http_url_scheme,
+)
 
 # Optional per-context URL validator (used by the MCP server to enforce SSRF
 # policy on both initial URLs and HTTP 30x redirects during server-side fetches).
 _FETCH_URL_VALIDATOR: contextvars.ContextVar[Callable[[str], str] | None] = (
     contextvars.ContextVar("_FETCH_URL_VALIDATOR", default=None)
 )
-
-
-class _ValidatingRedirectHandler(HTTPRedirectHandler):
-    """Redirect handler that validates every redirect destination URL."""
-
-    def __init__(self, validator: Callable[[str], str]) -> None:
-        super().__init__()
-        self._validator = validator
-
-    def redirect_request(
-        self,
-        req: Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> Request | None:
-        self._validator(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 # Check for optional dependencies
@@ -184,17 +173,13 @@ def fetch_geojson(url: str) -> dict:
     Raises:
         ValueError: If the URL cannot be fetched or parsed
     """
+    safe_url = validate_http_url_scheme(url)
     validator = _FETCH_URL_VALIDATOR.get()
     try:
-        if validator is not None:
-            validator(url)
-            opener = build_opener(_ValidatingRedirectHandler(validator))
-            response_ctx = opener.open(url, timeout=30)
-        else:
-            response_ctx = urlopen(url, timeout=30)
-        with response_ctx as response:
+        with open_validated_url(safe_url, timeout=30, validator=validator) as response:
             charset = response.headers.get_content_charset() or "utf-8"
-            data = response.read().decode(charset)
+            raw = read_response_bounded(response)
+            data = raw.decode(charset)
             parsed: dict[str, Any] = json.loads(data)
             return parsed
     except URLError as e:
@@ -289,8 +274,13 @@ def get_bounds(data: Any) -> list[float] | None:
         [west, south, east, north] bounds or None
     """
     if HAS_GEOPANDAS and isinstance(data, gpd.GeoDataFrame):
+        if len(data) == 0:
+            return None
         bounds = to_wgs84(data).total_bounds
-        return [bounds[0], bounds[1], bounds[2], bounds[3]]
+        vals = [float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3])]
+        if not all(math.isfinite(v) for v in vals):
+            return None
+        return vals
 
     if isinstance(data, dict):
         if HAS_SHAPELY:
@@ -318,7 +308,9 @@ def _get_geojson_bounds_shapely(geojson: dict) -> list[float] | None:
 
         collection = shapely.geometry.GeometryCollection(geometries)
         bounds = collection.bounds
-        return list(bounds)  # (minx, miny, maxx, maxy)
+        if len(bounds) != 4 or not all(math.isfinite(float(v)) for v in bounds):
+            return None
+        return [float(v) for v in bounds]  # (minx, miny, maxx, maxy)
     except Exception:
         return None
 
@@ -376,11 +368,16 @@ def infer_layer_type(geojson: dict) -> str:
     geometry_type = None
 
     if geojson.get("type") == "FeatureCollection":
-        features = geojson.get("features", [])
-        if features:
-            geometry_type = features[0].get("geometry", {}).get("type")
+        features = geojson.get("features") or []
+        for feat in features:
+            if isinstance(feat, dict):
+                geom = feat.get("geometry")
+                if isinstance(geom, dict) and geom.get("type"):
+                    geometry_type = geom.get("type")
+                    break
     elif geojson.get("type") == "Feature":
-        geometry_type = geojson.get("geometry", {}).get("type")
+        geom = geojson.get("geometry")
+        geometry_type = geom.get("type") if isinstance(geom, dict) else None
     else:
         geometry_type = geojson.get("type")
 
@@ -502,6 +499,9 @@ def get_choropleth_colors(cmap: str, k: int) -> list[str]:
         >>> colors
         ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725']
     """
+    if k <= 0:
+        raise ValueError(f"k must be a positive integer, got {k}")
+
     if HAS_MATPLOTLIB:
         try:
             # Get the colormap from matplotlib
@@ -569,6 +569,9 @@ def compute_breaks(
     Raises:
         ValueError: If classification method is invalid or breaks are incorrect.
     """
+    if k <= 0:
+        raise ValueError(f"k must be a positive integer, got {k}")
+
     if classification == "manual":
         if manual_breaks is None:
             raise ValueError("manual_breaks required for 'manual' classification")
@@ -576,7 +579,20 @@ def compute_breaks(
             raise ValueError(f"manual_breaks must have {k + 1} values for {k} classes")
         return manual_breaks
 
-    sorted_values = sorted(values)
+    finite_values: list[float] = []
+    for v in values:
+        if v is None or isinstance(v, bool):
+            continue
+        try:
+            fv = float(v)
+            if math.isfinite(fv):
+                finite_values.append(fv)
+        except (TypeError, ValueError):
+            continue
+    if not finite_values:
+        raise ValueError("values must contain at least one finite numeric value")
+
+    sorted_values = sorted(finite_values)
     min_val = sorted_values[0]
     max_val = sorted_values[-1]
 
@@ -600,14 +616,16 @@ def compute_breaks(
         try:
             import mapclassify
 
-            cls = mapclassify.FisherJenks(values, k=k)
+            cls = mapclassify.FisherJenks(finite_values, k=k)
             return [min_val] + [float(b) for b in cls.bins]
         except ImportError:
             pass
         try:
             import jenkspy
 
-            jenks_breaks: list[float] = list(jenkspy.jenks_breaks(values, n_classes=k))
+            jenks_breaks: list[float] = list(
+                jenkspy.jenks_breaks(finite_values, n_classes=k)
+            )
             return jenks_breaks
         except ImportError:
             if classification == "fisher_jenks":

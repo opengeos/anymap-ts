@@ -20,12 +20,19 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-_ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+from ._http_security import (
+    LOOPBACK_HOSTS,
+    is_loopback_host,
+    validate_loopback_host_header,
+    validate_loopback_origin,
+)
+
+_ALLOWED_HOSTS: frozenset[str] = LOOPBACK_HOSTS
 _MAX_ZOOM = 30
 
 
 def _is_loopback_host(host: str) -> bool:
-    return host.strip().lower() in _ALLOWED_HOSTS
+    return is_loopback_host(host)
 
 
 def _tile_to_bbox(z: int, x: int, y: int) -> tuple[float, float, float, float]:
@@ -147,35 +154,56 @@ class _SpatialLayerIndex:
             else min(self.max_features_per_tile, max(1, int(limit)))
         )
         matched: list[dict[str, Any]] = []
-        gx0 = math.floor(west / self._GRID_DEG)
-        gx1 = math.floor(east / self._GRID_DEG)
+        matched_ids: set[int] = set()
+        spans = [(west, 180.0), (-180.0, east)] if west > east else [(west, east)]
         gy0 = math.floor(south / self._GRID_DEG)
         gy1 = math.floor(north / self._GRID_DEG)
-        if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= 512:
-            seen: set[int] = set()
-            candidates: list[int] = []
-            for gx in range(gx0, gx1 + 1):
-                for gy in range(gy0, gy1 + 1):
-                    for idx in self._grid.get((gx, gy), ()):
-                        if idx not in seen:
-                            seen.add(idx)
-                            candidates.append(idx)
-            for idx in self._grid.get((999999, 999999), ()):
-                if idx not in seen:
-                    seen.add(idx)
-                    candidates.append(idx)
-            for idx in candidates:
-                (fx0, fy0, fx1, fy1), feat = self.items[idx]
-                if fx1 >= west and fx0 <= east and fy1 >= south and fy0 <= north:
-                    matched.append(feat)
-                    if len(matched) >= cap:
-                        break
-        else:
-            for (fx0, fy0, fx1, fy1), feat in self.items:
-                if fx1 >= west and fx0 <= east and fy1 >= south and fy0 <= north:
-                    matched.append(feat)
-                    if len(matched) >= cap:
-                        break
+        for span_w, span_e in spans:
+            if len(matched) >= cap:
+                break
+            gx0 = math.floor(span_w / self._GRID_DEG)
+            gx1 = math.floor(span_e / self._GRID_DEG)
+            if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= 512:
+                seen: set[int] = set()
+                candidates: list[int] = []
+                for gx in range(gx0, gx1 + 1):
+                    for gy in range(gy0, gy1 + 1):
+                        for idx in self._grid.get((gx, gy), ()):
+                            if idx not in seen:
+                                seen.add(idx)
+                                candidates.append(idx)
+                for idx in self._grid.get((999999, 999999), ()):
+                    if idx not in seen:
+                        seen.add(idx)
+                        candidates.append(idx)
+                for idx in candidates:
+                    if idx in matched_ids:
+                        continue
+                    (fx0, fy0, fx1, fy1), feat = self.items[idx]
+                    if (
+                        fx1 >= span_w
+                        and fx0 <= span_e
+                        and fy1 >= south
+                        and fy0 <= north
+                    ):
+                        matched_ids.add(idx)
+                        matched.append(feat)
+                        if len(matched) >= cap:
+                            break
+            else:
+                for idx, ((fx0, fy0, fx1, fy1), feat) in enumerate(self.items):
+                    if idx in matched_ids:
+                        continue
+                    if (
+                        fx1 >= span_w
+                        and fx0 <= span_e
+                        and fy1 >= south
+                        and fy0 <= north
+                    ):
+                        matched_ids.add(idx)
+                        matched.append(feat)
+                        if len(matched) >= cap:
+                            break
         return {"type": "FeatureCollection", "features": matched}
 
 
@@ -206,22 +234,14 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
             return None
-        parsed = urlsplit(origin)
-        host = (parsed.hostname or "").lower()
-        if host in ("127.0.0.1", "localhost", "::1"):
+        if validate_loopback_origin(origin):
             return origin
         return ""
 
     def _check_host_and_origin(self) -> tuple[bool, str | None]:
-        host_header = (self.headers.get("Host") or "").strip().lower()
-        if host_header:
-            if host_header.startswith("["):
-                hostname = host_header.split("]", 1)[0] + "]"
-            else:
-                hostname = host_header.split(":", 1)[0]
-            if hostname not in _ALLOWED_HOSTS:
-                self.send_error(403, "Forbidden Host header")
-                return False, None
+        if not validate_loopback_host_header(self.headers.get("Host")):
+            self.send_error(403, "Forbidden Host header")
+            return False, None
         origin = self._allowed_origin()
         if origin == "":
             self.send_error(403, "Forbidden Origin header")
@@ -468,7 +488,7 @@ def should_auto_vector_tile(data: Any, threshold_mb: float = 50.0) -> bool:
         if n == 0:
             return False
         sample_n = min(n, 200)
-        sample_bytes = len(json.dumps(feats[:sample_n]).encode("utf-8"))
+        sample_bytes = len(json.dumps(feats[:sample_n], default=str).encode("utf-8"))
         estimated = int((sample_bytes / sample_n) * n)
         return estimated >= threshold_bytes
 

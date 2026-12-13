@@ -34,7 +34,12 @@ import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionC
 import { StreamLayerInstance } from '../core/streamLayer';
 import type { AttributeTableRow } from '../core/workbenchControl';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
-import { escapeHtml } from '../utils/html';
+import {
+  escapeHtml,
+  isAllowedHttpsOrLocalhostUrl,
+  sanitizeCssColor,
+  sanitizeHtml,
+} from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   LayerConfig,
@@ -1124,12 +1129,21 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     // Add layer
     if (!this.map.getLayer(layerId)) {
-      const layerConfig = {
+      const rawOpacity = kwargs.opacity;
+      const opacity =
+        typeof rawOpacity === 'number' &&
+        Number.isFinite(rawOpacity) &&
+        rawOpacity >= 0 &&
+        rawOpacity <= 1
+          ? rawOpacity
+          : undefined;
+      const layerConfig: maplibregl.RasterLayerSpecification = {
         id: layerId,
         type: 'raster' as const,
         source: sourceId,
         minzoom: minZoom,
         maxzoom: maxZoom,
+        ...(opacity !== undefined ? { paint: { 'raster-opacity': opacity } } : {}),
       };
       this.map.addLayer(layerConfig);
       // Persist layer state for multi-cell rendering
@@ -1639,10 +1653,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
       let content: string;
       if (template) {
-        // Replace placeholders in template and wrap with styled container
-        const replaced = template.replace(/\{(\w+)\}/g, (match, key) => {
-          return props[key] !== undefined ? escapeHtml(props[key]) : match;
-        });
+        // Replace placeholders in template, sanitize HTML, and wrap with styled container
+        const replaced = sanitizeHtml(
+          template.replace(/\{(\w+)\}/g, (match, key) => {
+            return props[key] !== undefined ? escapeHtml(props[key]) : match;
+          }),
+          { allowSafeStyle: true },
+        );
         content = `${templateStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
       } else if (properties) {
         // Build table from specified properties
@@ -1688,12 +1705,25 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     });
   }
 
+  private normalizeCornerPosition(
+    pos: unknown,
+    fallback: ControlPosition = 'top-right',
+  ): ControlPosition {
+    const valid: ReadonlySet<string> = new Set([
+      'top-left',
+      'top-right',
+      'bottom-left',
+      'bottom-right',
+    ]);
+    return typeof pos === 'string' && valid.has(pos) ? (pos as ControlPosition) : fallback;
+  }
+
   private handleAddLegend(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const legendId = (kwargs.id as string) || `legend-${Date.now()}`;
     const title = (kwargs.title as string) || 'Legend';
     const items = kwargs.items as Array<{ label: string; color: string }> || [];
-    const position = (kwargs.position as string) || 'bottom-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-right');
     const opacity = (kwargs.opacity as number) ?? 1.0;
 
     // Remove existing legend with the same ID
@@ -1731,7 +1761,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       colorBox.style.cssText = `
         width: 16px;
         height: 16px;
-        background-color: ${item.color};
+        background-color: ${sanitizeCssColor(item.color)};
         margin-right: 8px;
         border-radius: 2px;
         flex-shrink: 0;
@@ -3303,7 +3333,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   }
 
   private tooltipPopup: maplibregl.Popup | null = null;
-  private tooltipLayerHandlers: Map<string, (e: any) => void> = new Map();
+  private tooltipLayerHandlers: Map<
+    string,
+    { mousemove: (e: any) => void; mouseleave: () => void; popup: Popup }
+  > = new Map();
 
   protected handleAddTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
@@ -3313,9 +3346,11 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     if (!layerId) return;
 
     // Remove existing tooltip for this layer
-    if (this.tooltipLayerHandlers.has(layerId)) {
-      const oldHandler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, oldHandler);
+    const old = this.tooltipLayerHandlers.get(layerId);
+    if (old) {
+      this.map.off('mousemove', layerId, old.mousemove);
+      this.map.off('mouseleave', layerId, old.mouseleave);
+      old.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
 
@@ -3336,10 +3371,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       let html = template;
 
       if (template) {
-        // Replace {property} placeholders and wrap in styled container
-        const content = template.replace(/\{(\w+)\}/g, (_: string, key: string) => {
-          return props[key] !== undefined ? escapeHtml(props[key]) : '';
-        });
+        // Replace {property} placeholders, sanitize HTML, and wrap in styled container
+        const content = sanitizeHtml(
+          template.replace(/\{(\w+)\}/g, (_: string, key: string) => {
+            return props[key] !== undefined ? escapeHtml(props[key]) : '';
+          }),
+          { allowSafeStyle: true },
+        );
         html = '<div style="font-size:12px;color:#333">' + content + '</div>';
       } else if (properties && properties.length > 0) {
         // Show only specified properties
@@ -3363,19 +3401,26 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       }
     };
 
+    const leaveHandler = () => {
+      popup.remove();
+    };
+
     this.map.on('mousemove', layerId, handler);
-    this.map.on('mouseleave', layerId, () => { popup.remove(); });
-    this.tooltipLayerHandlers.set(layerId, handler);
+    this.map.on('mouseleave', layerId, leaveHandler);
+    this.tooltipLayerHandlers.set(layerId, { mousemove: handler, mouseleave: leaveHandler, popup });
   }
 
   protected handleRemoveTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const layerId = kwargs.layerId as string;
     if (!layerId) return;
 
-    if (this.tooltipLayerHandlers.has(layerId)) {
-      const handler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, handler);
+    const entry = this.tooltipLayerHandlers.get(layerId);
+    if (entry) {
+      if (this.map) {
+        this.map.off('mousemove', layerId, entry.mousemove);
+        this.map.off('mouseleave', layerId, entry.mouseleave);
+      }
+      entry.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
   }
@@ -3385,7 +3430,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
   protected handleAddCoordinatesControl(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
-    const position = kwargs.position as string || 'bottom-left';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-left');
 
     // Remove existing
     if (this.coordinatesControl) {
@@ -3444,7 +3489,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     const min = kwargs.min as number ?? 0;
     const max = kwargs.max as number ?? 100;
     const step = kwargs.step as number ?? 1;
-    const position = kwargs.position as string || 'bottom-left';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-left');
     const label = kwargs.label as string || 'Time';
     const autoPlay = kwargs.autoPlay as boolean ?? false;
     const interval = kwargs.interval as number ?? 500;
@@ -3558,7 +3603,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   protected handleAddOpacitySlider(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const layerId = kwargs.layerId as string;
-    const position = kwargs.position as string || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     const label = kwargs.label as string || layerId;
     if (!layerId) return;
 
@@ -3569,15 +3614,40 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     container.className = 'maplibregl-ctrl maplibregl-ctrl-group anymap-opacity-slider';
     container.style.cssText = 'padding:8px;background:rgba(255,255,255,0.95);min-width:150px;border-radius:4px;';
 
+    let initialPct = 100;
+    const existingLayer = this.map.getLayer(layerId);
+    if (existingLayer) {
+      const ltype = (existingLayer as { type?: string })?.type;
+      const lprop =
+        ltype === 'raster'
+          ? 'raster-opacity'
+          : ltype === 'fill'
+            ? 'fill-opacity'
+            : ltype === 'line'
+              ? 'line-opacity'
+              : ltype === 'circle'
+                ? 'circle-opacity'
+                : ltype === 'fill-extrusion'
+                  ? 'fill-extrusion-opacity'
+                  : null;
+      const currentVal =
+        lprop && typeof this.map.getPaintProperty === 'function'
+          ? this.map.getPaintProperty(layerId, lprop)
+          : undefined;
+      if (typeof currentVal === 'number' && Number.isFinite(currentVal)) {
+        initialPct = Math.round(Math.max(0, Math.min(1, currentVal)) * 100);
+      }
+    }
+
     const labelEl = document.createElement('div');
     labelEl.style.cssText = 'font-size:11px;margin-bottom:4px;';
-    labelEl.textContent = `${label}: 100%`;
+    labelEl.textContent = `${label}: ${initialPct}%`;
 
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.min = '0';
     slider.max = '100';
-    slider.value = '100';
+    slider.value = String(initialPct);
     slider.style.cssText = 'width:100%;cursor:pointer;';
 
     slider.addEventListener('input', () => {
@@ -3646,7 +3716,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   protected handleAddStyleSwitcher(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const styles = kwargs.styles as Record<string, string>;
-    const position = kwargs.position as string || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     if (!styles || Object.keys(styles).length === 0) return;
 
     // Remove existing
@@ -4999,8 +5069,11 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     };
 
     if (template) {
-      const replaced = template.replace(/\{(\w+)\}/g, (match, key) =>
-        props[key] !== undefined ? escapeHtml(props[key]) : match
+      const replaced = sanitizeHtml(
+        template.replace(/\{(\w+)\}/g, (match, key) =>
+          props[key] !== undefined ? escapeHtml(props[key]) : match
+        ),
+        { allowSafeStyle: true },
       );
       return `<div style="font-size:13px;color:#333;line-height:1.4;word-break:break-word">${replaced}</div>`;
     } else if (properties) {
@@ -6964,6 +7037,9 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       try {
         // Load CSS if provided (URL or inline)
         if (cssUrl) {
+          if (!isAllowedHttpsOrLocalhostUrl(cssUrl)) {
+            throw new Error(`Refusing to load plugin CSS from disallowed URL: ${cssUrl}`);
+          }
           const link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = cssUrl;
@@ -6992,12 +7068,18 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
             URL.revokeObjectURL(blobUrl);
           }
         } else if (isModule && jsUrl) {
+          if (!isAllowedHttpsOrLocalhostUrl(jsUrl)) {
+            throw new Error(`Refusing to load plugin module from disallowed URL: ${jsUrl}`);
+          }
           // ESM: use dynamic import()
           const mod = await import(/* @vite-ignore */ jsUrl);
           if (initFunction) {
             initFn = typeof mod[initFunction] === 'function' ? mod[initFunction] : null;
           }
         } else if (jsUrl) {
+          if (!isAllowedHttpsOrLocalhostUrl(jsUrl)) {
+            throw new Error(`Refusing to load plugin script from disallowed URL: ${jsUrl}`);
+          }
           // Classic: inject <script> tag and wait for load
           await new Promise<void>((resolve, reject) => {
             const script = document.createElement('script');
@@ -7675,6 +7757,20 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     }
     for (const layerId of Array.from(this.popupLayerHandlers.keys())) {
       this.removeLayerPopupHandlers(layerId);
+    }
+    for (const layerId of Array.from(this.tooltipLayerHandlers.keys())) {
+      this.handleRemoveTooltip([], { layerId });
+    }
+    for (const [, legendDiv] of this.legendsMap) {
+      if (legendDiv.parentNode) {
+        legendDiv.parentNode.removeChild(legendDiv);
+      }
+    }
+    this.legendsMap.clear();
+
+    if (this.layerControlOrderSyncTimer !== null) {
+      window.clearTimeout(this.layerControlOrderSyncTimer);
+      this.layerControlOrderSyncTimer = null;
     }
 
     // Clean up split map

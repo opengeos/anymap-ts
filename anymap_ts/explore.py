@@ -151,6 +151,24 @@ class Layer:
         )
 
 
+EXPLORE_SUPPORTED_BACKENDS: tuple[str, ...] = (
+    "auto",
+    "arcgis",
+    "azuremaps",
+    "cesium",
+    "d3geo",
+    "deckgl",
+    "echarts",
+    "globegl",
+    "googlemaps",
+    "leaflet",
+    "mapbox",
+    "maplibre",
+    "openlayers",
+    "rustgis",
+)
+
+
 def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
     from . import (
         ArcGISMap,
@@ -630,4 +648,4 @@ def explore(
     return spec.build()
 
 
-__all__ = ["Encoding", "Layer", "MapSpec", "explore"]
+__all__ = ["EXPLORE_SUPPORTED_BACKENDS", "Encoding", "Layer", "MapSpec", "explore"]

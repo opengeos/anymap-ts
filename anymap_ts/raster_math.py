@@ -124,11 +124,21 @@ def compute_hillshade(
     """Compute a 0..1 analytical hillshade raster from a 2D elevation array."""
     import numpy as np
 
-    arr = np.asarray(dem, dtype=np.float64) * float(z_factor)
-    dy, dx = np.gradient(arr, float(cell_size))
+    cell = float(cell_size)
+    if not math.isfinite(cell) or cell <= 0.0:
+        raise ValueError(
+            f"cell_size must be a positive finite number, got {cell_size!r}"
+        )
+    arr = np.asarray(dem, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] < 2:
+        raise ValueError(
+            f"dem must be a 2D array with shape at least (2, 2), got {arr.shape}"
+        )
+    arr = arr * float(z_factor)
+    dy, dx = np.gradient(arr, cell)
     slope = np.arctan(np.hypot(dx, dy))
     aspect = np.arctan2(-dx, dy)
-    az_rad = math.radians(360.0 - float(azimuth) + 90.0)
+    az_rad = math.radians(float(azimuth))
     alt_rad = math.radians(float(altitude))
     shaded = np.sin(alt_rad) * np.cos(slope) + np.cos(alt_rad) * np.sin(slope) * np.cos(
         az_rad - aspect
@@ -145,8 +155,18 @@ def compute_slope(
     """Compute terrain slope from a 2D elevation array (degrees or radians)."""
     import numpy as np
 
-    arr = np.asarray(dem, dtype=np.float64) * float(z_factor)
-    dy, dx = np.gradient(arr, float(cell_size))
+    cell = float(cell_size)
+    if not math.isfinite(cell) or cell <= 0.0:
+        raise ValueError(
+            f"cell_size must be a positive finite number, got {cell_size!r}"
+        )
+    arr = np.asarray(dem, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] < 2:
+        raise ValueError(
+            f"dem must be a 2D array with shape at least (2, 2), got {arr.shape}"
+        )
+    arr = arr * float(z_factor)
+    dy, dx = np.gradient(arr, cell)
     slope_rad = np.arctan(np.hypot(dx, dy))
     return np.asarray(np.degrees(slope_rad) if degrees else slope_rad, dtype=np.float64)
 
@@ -171,6 +191,10 @@ def compute_band_math(
     Returns:
         2D ``float64`` NumPy array with the computed result.
     """
+    if not bands:
+        raise ValueError(
+            "bands must be a non-empty mapping of band names to 2D arrays."
+        )
     if not expression and not preset:
         raise ValueError("Provide either 'expression' or 'preset'.")
 

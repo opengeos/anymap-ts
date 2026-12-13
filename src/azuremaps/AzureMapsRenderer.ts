@@ -39,6 +39,7 @@ interface ManagedLayerEntry {
   visible: boolean;
   source?: AtlasDataSource;
   layers: AtlasLayer[];
+  clickHandlers?: Array<{ layer: AtlasLayer; handler: (e: Record<string, unknown>) => void }>;
 }
 
 interface LegendItem {
@@ -93,7 +94,14 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
 
   private managedLayers = new Map<string, ManagedLayerEntry>();
   private layerOrder: string[] = [];
-  private markers = new Map<string, { marker: AtlasHtmlMarker; popup?: AtlasPopup }>();
+  private markers = new Map<
+    string,
+    {
+      marker: AtlasHtmlMarker;
+      popup?: AtlasPopup;
+      clickHandler?: (e: Record<string, unknown>) => void;
+    }
+  >();
   private nativeControls = new Map<string, AtlasControl>();
   private legends = new Map<string, LegendConfig>();
   private legendEls = new Map<string, HTMLDivElement>();
@@ -419,9 +427,10 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     const layers: AtlasLayer[] = [polyLayer, lineLayer, bubbleLayer];
     this.map.layers.add(layers);
 
+    const clickHandlers: Array<{ layer: AtlasLayer; handler: (e: Record<string, unknown>) => void }> = [];
     if (kwargs.popup !== false) {
       const bindClick = (layer: AtlasLayer) => {
-        this.map?.events.add('click', layer, (e: Record<string, unknown>) => {
+        const handler = (e: Record<string, unknown>) => {
           if (!this.map || !this.atlas) return;
           const shapes = e.shapes as Array<{ getProperties?: () => Record<string, unknown> }> | undefined;
           const pos = e.position as [number, number] | undefined;
@@ -441,7 +450,9 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
             position: pos,
           });
           this.sharedPopup.open(this.map);
-        });
+        };
+        this.map?.events.add('click', layer, handler);
+        clickHandlers.push({ layer, handler });
       };
       layers.forEach(bindClick);
     }
@@ -452,6 +463,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       visible,
       source,
       layers,
+      clickHandlers,
     });
   }
 
@@ -524,22 +536,27 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       popup,
     });
     this.map.markers.add(marker);
+    let clickHandler: ((e: Record<string, unknown>) => void) | undefined;
     if (popup) {
-      this.map.events.add('click', marker, () => {
+      clickHandler = () => {
         if (!this.map) return;
         if (typeof marker.togglePopup === 'function') {
           marker.togglePopup();
         } else {
           popup.open(this.map);
         }
-      });
+      };
+      this.map.events.add('click', marker, clickHandler);
     }
-    this.markers.set(id, { marker, popup });
+    this.markers.set(id, { marker, popup, clickHandler });
   }
 
   private handleRemoveMarker(id: string): void {
     const entry = this.markers.get(id);
     if (!entry || !this.map) return;
+    if (entry.clickHandler) {
+      this.map.events.remove('click', entry.marker, entry.clickHandler);
+    }
     entry.popup?.close();
     this.map.markers.remove(entry.marker);
     this.markers.delete(id);
@@ -651,6 +668,11 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private handleRemoveLayer(id: string): void {
     const entry = this.managedLayers.get(id);
     if (!entry || !this.map) return;
+    if (entry.clickHandlers) {
+      for (const { layer, handler } of entry.clickHandlers) {
+        this.map.events.remove('click', layer, handler);
+      }
+    }
     this.map.layers.remove(entry.layers);
     if (entry.source) {
       this.map.sources.remove(entry.source);
@@ -783,6 +805,18 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.sharedPopup?.close();
     this.sharedPopup = null;
     if (this.map) {
+      for (const entry of this.managedLayers.values()) {
+        if (entry.clickHandlers) {
+          for (const { layer, handler } of entry.clickHandlers) {
+            this.map.events.remove('click', layer, handler);
+          }
+        }
+      }
+      for (const entry of this.markers.values()) {
+        if (entry.clickHandler) {
+          this.map.events.remove('click', entry.marker, entry.clickHandler);
+        }
+      }
       this.map.dispose();
       this.map = null;
     }
