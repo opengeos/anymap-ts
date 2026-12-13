@@ -22,10 +22,26 @@ def _haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
+_GEOJSON_GEOMETRY_TYPES: frozenset[str] = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+)
+
+
 def _extract_features(fc: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return a list of GeoJSON Feature dicts from a FeatureCollection or single Feature."""
-    if fc.get("type") == "Feature":
+    """Return a list of GeoJSON Feature dicts from a FeatureCollection, Feature, or Geometry."""
+    gtype = fc.get("type")
+    if gtype == "Feature":
         return [fc]
+    if gtype in _GEOJSON_GEOMETRY_TYPES:
+        return [{"type": "Feature", "geometry": fc, "properties": {}}]
     return list(fc.get("features") or [])
 
 

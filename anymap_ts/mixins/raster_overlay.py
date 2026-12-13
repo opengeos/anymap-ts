@@ -10,16 +10,6 @@ from ..raster_math import band_math_to_image_overlay, compute_band_math
 from ..stac import search_stac_catalog
 
 
-def _filter_supported_kwargs(fn: Any, extra_kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Filter keyword arguments to those accepted by ``fn``."""
-    if not extra_kwargs:
-        return {}
-    params = inspect.signature(fn).parameters
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return dict(extra_kwargs)
-    return {k: v for k, v in extra_kwargs.items() if k in params}
-
-
 class RasterOverlayMixin:
     """Zero-JS-dependency mixin adding raster overlays and STAC search to map widgets.
 
@@ -37,7 +27,7 @@ class RasterOverlayMixin:
         data_url: str,
         bounds: list[float],
         layer_id: str,
-        opacity: float = 1.0,
+        opacity: float = 0.85,
         **kwargs: Any,
     ) -> None:
         """Route a PNG data URL + WGS84 ``[west, south, east, north]`` bounds to the backend."""
@@ -47,7 +37,6 @@ class RasterOverlayMixin:
         if hasattr(self, "add_image_layer"):
             add_img = self.add_image_layer  # type: ignore[attr-defined]
             params = inspect.signature(add_img).parameters
-            extra = _filter_supported_kwargs(add_img, kwargs)
             if "coordinates" in params:
                 coordinates = [
                     [west, north],
@@ -60,7 +49,7 @@ class RasterOverlayMixin:
                     coordinates=coordinates,
                     name=layer_id,
                     opacity=opacity,
-                    **extra,
+                    **kwargs,
                 )
             else:
                 add_img(
@@ -68,27 +57,25 @@ class RasterOverlayMixin:
                     bounds=norm_bounds,
                     name=layer_id,
                     opacity=opacity,
-                    **extra,
+                    **kwargs,
                 )
         elif hasattr(self, "add_bitmap_layer"):
             add_bmp = self.add_bitmap_layer  # type: ignore[attr-defined]
-            extra = _filter_supported_kwargs(add_bmp, kwargs)
             add_bmp(
                 image=data_url,
                 bounds=norm_bounds,
                 name=layer_id,
                 opacity=opacity,
-                **extra,
+                **kwargs,
             )
         elif hasattr(self, "add_image_overlay"):
             add_ov = self.add_image_overlay  # type: ignore[attr-defined]
-            extra = _filter_supported_kwargs(add_ov, kwargs)
             add_ov(
                 url=data_url,
                 bounds=norm_bounds,
                 name=layer_id,
                 opacity=opacity,
-                **extra,
+                **kwargs,
             )
         else:
             raise NotImplementedError(
@@ -106,14 +93,14 @@ class RasterOverlayMixin:
 
     def add_xarray(
         self,
-        data: Any,
+        da: Any,
         name: str | None = None,
         colormap: str = "viridis",
         vmin: float | None = None,
         vmax: float | None = None,
-        opacity: float = 1.0,
         nodata: float | None = None,
         indexes: list[int] | int | None = None,
+        opacity: float = 0.85,
         fit_bounds: bool = True,
         **kwargs: Any,
     ) -> str:
@@ -125,7 +112,7 @@ class RasterOverlayMixin:
         """
         layer_id: str = name or self._next_id("xarray")  # type: ignore[attr-defined]
         data_url, bounds = xarray_to_image_overlay(
-            data,
+            da,
             colormap=colormap,
             vmin=vmin,
             vmax=vmax,
@@ -147,14 +134,14 @@ class RasterOverlayMixin:
         self,
         bands: dict[str, Any],
         bounds: list[float] | tuple[float, float, float, float],
-        preset: str | None = None,
         expression: str | None = None,
+        preset: str | None = None,
         name: str | None = None,
-        colormap: str = "viridis",
+        colormap: str = "rdylgn",
         vmin: float | None = None,
         vmax: float | None = None,
-        opacity: float = 1.0,
         nodata: float | None = None,
+        opacity: float = 0.85,
         fit_bounds: bool = True,
         **kwargs: Any,
     ) -> str:
@@ -188,13 +175,14 @@ class RasterOverlayMixin:
         self,
         catalog_url: str,
         bbox: list[float] | tuple[float, float, float, float] | None = None,
-        datetime: str | None = None,
         collections: list[str] | None = None,
-        limit: int = 10,
-        add_footprints: bool = False,
-        name: str | None = None,
+        datetime: str | None = None,
         query: dict[str, Any] | None = None,
+        limit: int = 20,
+        name: str = "stac-results",
         fit_bounds: bool = True,
+        *,
+        add_footprints: bool = True,
         timeout: float = 15.0,
     ) -> dict[str, Any]:
         """Query a STAC API in Python, optionally add matched footprints, and return GeoJSON."""
@@ -212,10 +200,9 @@ class RasterOverlayMixin:
             if callable(add_fn):
                 layer_name = name or self._next_id("stac")  # type: ignore[attr-defined]
                 params = inspect.signature(add_fn).parameters
-                supports_fit_bounds = "fit_bounds" in params or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-                )
-                if supports_fit_bounds:
+                if "fly_to" in params and "fit_bounds" not in params:
+                    add_fn(fc, name=layer_name, fly_to=fit_bounds)
+                elif "fit_bounds" in params:
                     add_fn(fc, name=layer_name, fit_bounds=fit_bounds)
                 else:
                     add_fn(fc, name=layer_name)

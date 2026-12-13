@@ -205,13 +205,33 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         Returns:
             Layer identifier string.
         """
+        import math
+
+        if not isinstance(bounds, (list, tuple)) or len(bounds) != 4:
+            raise ValueError(
+                "bounds must be a 4-element sequence [west, south, east, north]"
+            )
+        norm_bounds: list[float] = []
+        for coord in bounds:
+            if isinstance(coord, bool) or not isinstance(coord, (int, float)):
+                raise ValueError(f"Invalid bounds coordinate: {coord!r}")
+            val = float(coord)
+            if not math.isfinite(val):
+                raise ValueError(f"bounds coordinates must be finite, got {coord!r}")
+            norm_bounds.append(val)
+        west, south, east, north = norm_bounds
+        if west >= east or south >= north:
+            raise ValueError(
+                f"Invalid bounds [west, south, east, north]={norm_bounds}: "
+                "expected west < east and south < north"
+            )
         layer_id = name or self._next_id("image")
         self.add_imagery_layer(
             url=url,
             name=layer_id,
             layer_type="single_tile",
             alpha=float(opacity),
-            bounds=[float(b) for b in bounds],
+            bounds=norm_bounds,
         )
         return layer_id
 

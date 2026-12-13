@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -52,6 +53,7 @@ class TimelineController:
         self.loop = loop
         self._on_step = on_step
         self._current_index = 0
+        self._has_applied_step = False
 
     @property
     def current_index(self) -> int:
@@ -69,6 +71,7 @@ class TimelineController:
             else max(0, min(len(self.steps) - 1, int(index)))
         )
         self._current_index = idx
+        self._has_applied_step = True
         val = self.steps[idx]
 
         if self.mode == "filter" and self.target_layer and self.time_property:
@@ -298,10 +301,22 @@ def export_timeline_gif(
         _validate_viewport_dimensions,
     )
 
+    if widget is not controller.widget:
+        raise ValueError(
+            "widget does not belong to the supplied TimelineController; "
+            "pass controller.widget or call controller.export_gif()."
+        )
     if not controller.steps:
         raise ValueError("TimelineController must contain at least one step")
     w, h = _validate_viewport_dimensions(width, height)
     original_index = controller.current_index
+    was_applied = bool(getattr(controller, "_has_applied_step", False))
+    had_js_calls = hasattr(widget, "_js_calls")
+    original_js_calls = list(widget._js_calls) if had_js_calls else None
+    had_layers = hasattr(widget, "_layers")
+    original_layers = dict(widget._layers) if had_layers else None
+    had_counter = hasattr(widget, "_js_method_counter")
+    original_counter = getattr(widget, "_js_method_counter", None)
     captured_paths: list[Path] = []
 
     with tempfile.TemporaryDirectory(prefix="anymap_timeline_gif_") as tmpdir:
@@ -317,7 +332,13 @@ def export_timeline_gif(
                         raise FileNotFoundError(
                             f"frame_renderer did not create expected frame at {final_path}"
                         )
-                    captured_paths.append(final_path)
+                    if final_path.resolve() != frame_path.resolve():
+                        suffix = final_path.suffix or ".png"
+                        snapshot_path = tmp_root / f"snapshot_{idx:05d}{suffix}"
+                        shutil.copy2(final_path, snapshot_path)
+                        captured_paths.append(snapshot_path)
+                    else:
+                        captured_paths.append(frame_path)
             else:
                 with contextlib.ExitStack() as stack:
                     active_renderer = (
@@ -351,7 +372,17 @@ def export_timeline_gif(
                 loop=loop,
             )
         finally:
-            controller.set_step(original_index)
+            if was_applied:
+                controller.set_step(original_index)
+            else:
+                controller._current_index = original_index
+                controller._has_applied_step = False
+                if had_js_calls and original_js_calls is not None:
+                    widget._js_calls = original_js_calls
+                if had_layers and original_layers is not None:
+                    widget._layers = original_layers
+                if had_counter and original_counter is not None:
+                    widget._js_method_counter = original_counter
 
 
 __all__ = [

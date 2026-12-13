@@ -5,17 +5,21 @@ from __future__ import annotations
 import asyncio
 import html as html_lib
 import ipaddress
+import math
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 import threading
 import urllib.parse
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
+
+from ._http_security import _is_public_ip, validate_public_http_url
 
 if TYPE_CHECKING:
     from .base import MapWidget
@@ -24,11 +28,17 @@ _T = TypeVar("_T")
 
 _MIN_VIEWPORT_DIM = 16
 _MAX_VIEWPORT_DIM = 8192
-_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _DEFAULT_CHROMIUM_ARGS: tuple[str, ...] = (
     "--use-gl=angle",
     "--use-angle=swiftshader",
     "--enable-webgl",
+)
+_BLOCK_WS_INIT_SCRIPT = (
+    "Object.defineProperty(window, 'WebSocket', {"
+    "value: function BlockedWebSocket() {"
+    "throw new Error('WebSocket connections are blocked in private-network-protected renders');"
+    "},"
+    "writable: false, configurable: false});"
 )
 
 
@@ -136,14 +146,8 @@ def build_cartographic_html(
     return map_html + "\n".join(overlays)
 
 
-def _validate_viewport_dimensions(
-    width: int,
-    height: int,
-    *,
-    min_size: int = _MIN_VIEWPORT_DIM,
-    max_size: int = _MAX_VIEWPORT_DIM,
-) -> tuple[int, int]:
-    """Validate and clamp headless browser viewport dimensions."""
+def _validate_positive_dimensions(width: int, height: int) -> tuple[int, int]:
+    """Validate that width and height are positive non-boolean integers."""
     if isinstance(width, bool) or isinstance(height, bool):
         raise ValueError("width and height must be positive integers")
     w = int(width)
@@ -152,74 +156,97 @@ def _validate_viewport_dimensions(
         raise ValueError(
             f"width and height must be positive integers, got ({width}, {height})"
         )
+    return w, h
+
+
+def _validate_viewport_dimensions(
+    width: int,
+    height: int,
+    *,
+    min_size: int = _MIN_VIEWPORT_DIM,
+    max_size: int = _MAX_VIEWPORT_DIM,
+) -> tuple[int, int]:
+    """Validate and clamp headless browser viewport dimensions."""
+    w, h = _validate_positive_dimensions(width, height)
     clamped_w = max(min_size, min(max_size, w))
     clamped_h = max(min_size, min(max_size, h))
     return clamped_w, clamped_h
 
 
 def _is_non_public_ip(addr: str) -> bool:
-    """Return True if an IP address string is loopback, private, or non-public."""
+    """Return True if an IP address string is loopback, private, shared (CGNAT), or non-public."""
     try:
-        ip = ipaddress.ip_address(addr.split("%")[0])
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
     except ValueError:
         return False
-    return bool(
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return not _is_public_ip(ip)
 
 
-def _is_blocked_private_network_url(url: str) -> bool:
-    """Return True if a browser request URL targets a non-public or loopback host.
+def _is_blocked_private_network_url(
+    url: str,
+    *,
+    allowed_file_uri: str | None = None,
+    host_cache: dict[str, bool] | None = None,
+) -> bool:
+    """Return True if a browser request URL targets a disallowed scheme or non-public host.
 
-    Permits local ``file:``, ``data:``, ``blob:``, and ``about:`` URLs so
-    standalone temp HTML pages and inlined bundles load cleanly while blocking
-    SSRF to loopback, RFC-1918 private networks, link-local, and metadata hosts.
+    Permits ``data:``, ``blob:``, and ``about:blank`` URLs, permits ``file:``
+    ONLY when it matches ``allowed_file_uri`` (the top-level temp HTML document),
+    and validates ``http(s)`` / ``ws(s)`` targets against
+    :func:`anymap_ts._http_security.validate_public_http_url` (which blocks
+    loopback, RFC-1918, CGNAT ``100.64.0.0/10`` including Alibaba Cloud metadata
+    ``100.100.100.200``, link-local, metadata hostnames, and DNS resolution
+    failures).
+
+    Known limitations of Playwright route filtering: Chromium resolves hostnames
+    independently when opening sockets after ``route.continue_()`` (DNS-rebinding
+    TOCTOU window) and does not invoke ``route`` handlers again for server-side
+    HTTP redirect hops.
     """
     raw = str(url or "").strip()
     if not raw:
         return True
     try:
-        parsed = urllib.parse.urlparse(raw)
+        parsed = urllib.parse.urlsplit(raw)
+        _ = parsed.port
     except ValueError:
         return True
     scheme = (parsed.scheme or "").lower()
-    if scheme in {"file", "data", "blob", "about"}:
+    if scheme in {"data", "blob"}:
         return False
+    if scheme == "about":
+        return raw.lower() != "about:blank"
+    if scheme == "file":
+        if not allowed_file_uri:
+            return True
+        base_uri = raw.split("#", 1)[0].split("?", 1)[0]
+        return base_uri != allowed_file_uri
     if scheme not in {"http", "https", "ws", "wss"}:
         return True
 
     host = (parsed.hostname or "").strip().lower()
     if not host:
         return True
-    if (
-        host in _LOOPBACK_HOSTS
-        or host == "metadata.google.internal"
-        or host.endswith(".local")
-        or host.endswith(".internal")
-    ):
-        return True
+    if host_cache is not None:
+        cached = host_cache.get(host)
+        if cached is not None:
+            return cached
+
+    check_url = raw
+    if scheme == "ws":
+        check_url = "http" + raw[2:]
+    elif scheme == "wss":
+        check_url = "https" + raw[3:]
 
     try:
-        ip = ipaddress.ip_address(host)
+        validate_public_http_url(check_url, require_dns=True)
+        blocked = False
     except ValueError:
-        ip = None
-    if ip is not None:
-        return _is_non_public_ip(host)
+        blocked = True
 
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    for info in infos:
-        addr = str(info[4][0])
-        if _is_non_public_ip(addr):
-            return True
-    return False
+    if host_cache is not None:
+        host_cache[host] = blocked
+    return blocked
 
 
 def _has_running_asyncio_loop() -> bool:
@@ -231,6 +258,17 @@ def _has_running_asyncio_loop() -> bool:
         return False
 
 
+@dataclass
+class _WorkerState:
+    """Per-executor Playwright state so a closed worker can never touch a reopened one."""
+
+    executor: ThreadPoolExecutor
+    pw_cm: Any = None
+    pw: Any = None
+    browser: Any = None
+    worker_thread_id: int | None = None
+
+
 class HeadlessRenderer:
     """Thread-safe Playwright Chromium pool reusing one browser across captures.
 
@@ -240,14 +278,19 @@ class HeadlessRenderer:
     instance for the lifetime of the context manager.
 
     Args:
-        block_private_network: When ``True``, installs a Playwright route filter
-            that blocks remote HTTP(S)/WS requests targeting loopback, private,
-            link-local, or internal metadata addresses while still permitting
-            local ``file://`` temp HTML, ``data:``, and ``blob:`` URLs.
+        block_private_network: When ``True``, installs Playwright route filters
+            that block remote HTTP(S)/WS requests targeting loopback, private,
+            CGNAT (``100.64.0.0/10``), link-local, or internal metadata
+            addresses, and restricts ``file://`` exclusively to the temporary
+            top-level HTML document being rendered.
         launch_args: Optional Chromium CLI arguments (defaults to WebGL SwiftShader
             flags suitable for headless map rendering).
         timeout_ms: Navigation timeout in milliseconds (default 60000).
         network_idle_timeout_ms: Best-effort network idle wait timeout in ms.
+        task_timeout_s: Maximum wall-clock seconds to wait for a single render
+            task on the worker thread before detaching and raising ``TimeoutError``.
+        max_device_scale_factor: Optional upper bound on ``device_scale_factor``;
+            when exceeded, raises ``ValueError`` instead of silently clamping.
     """
 
     def __init__(
@@ -257,6 +300,8 @@ class HeadlessRenderer:
         launch_args: Sequence[str] | None = None,
         timeout_ms: int = 60000,
         network_idle_timeout_ms: int = 10000,
+        task_timeout_s: float | None = None,
+        max_device_scale_factor: float | None = None,
     ) -> None:
         self.block_private_network = bool(block_private_network)
         self.launch_args = tuple(
@@ -264,45 +309,95 @@ class HeadlessRenderer:
         )
         self.timeout_ms = max(1000, int(timeout_ms))
         self.network_idle_timeout_ms = max(0, int(network_idle_timeout_ms))
+        self.task_timeout_s = (
+            max(1.0, float(task_timeout_s))
+            if task_timeout_s is not None
+            else max(30.0, self.timeout_ms / 1000.0 + 30.0)
+        )
+        self.max_device_scale_factor = (
+            float(max_device_scale_factor)
+            if max_device_scale_factor is not None
+            else None
+        )
 
         self._lock = threading.RLock()
-        self._executor: ThreadPoolExecutor | None = None
-        self._pw_cm: Any = None
-        self._pw: Any = None
-        self._browser: Any = None
+        self._state: _WorkerState | None = None
         self._closed = False
-        self._worker_thread_id: int | None = None
+        self._closing = False
+
+    def _new_worker_state(self) -> _WorkerState:
+        return _WorkerState(
+            executor=ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="anymap-playwright"
+            )
+        )
 
     def __enter__(self) -> HeadlessRenderer:
         with self._lock:
+            if self._closing:
+                raise RuntimeError("HeadlessRenderer is currently closing")
             self._closed = False
-            if self._executor is None:
-                self._executor = ThreadPoolExecutor(
-                    max_workers=1, thread_name_prefix="anymap-playwright"
-                )
+            if self._state is None:
+                self._state = self._new_worker_state()
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
-    def _run_on_worker(self, fn: Callable[[], _T]) -> _T:
+    def _run_on_worker(self, fn: Callable[[_WorkerState], _T]) -> _T:
         """Execute ``fn`` serially on this renderer's dedicated worker thread."""
         with self._lock:
+            if self._closing:
+                raise RuntimeError("HeadlessRenderer is currently closing")
             if self._closed:
                 raise RuntimeError("HeadlessRenderer has already been closed")
-            if self._executor is None:
-                self._executor = ThreadPoolExecutor(
-                    max_workers=1, thread_name_prefix="anymap-playwright"
-                )
-            executor = self._executor
-            future = executor.submit(fn)
-            return future.result()
+            if self._state is None:
+                self._state = self._new_worker_state()
+            state = self._state
+            future = state.executor.submit(fn, state)
+        try:
+            return future.result(timeout=self.task_timeout_s)
+        except FuturesTimeoutError as exc:
+            with self._lock:
+                if self._state is state:
+                    self._state = None
+            state.executor.shutdown(wait=False, cancel_futures=True)
+            raise TimeoutError(
+                f"HeadlessRenderer task timed out after {self.task_timeout_s:.1f}s"
+            ) from exc
 
-    def _ensure_browser_on_worker(self) -> Any:
-        """Start Playwright and launch Chromium once on the dedicated worker thread."""
-        self._worker_thread_id = threading.get_ident()
-        if self._browser is not None:
-            return self._browser
+    @staticmethod
+    def _teardown_state_on_worker(state: _WorkerState) -> None:
+        """Close browser and Playwright driver bound to ``state`` on its worker thread."""
+        browser = state.browser
+        pw = state.pw
+        state.browser = None
+        state.pw = None
+        state.pw_cm = None
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        if pw is not None:
+            try:
+                pw.stop()
+            except Exception:
+                pass
+
+    def _ensure_browser_on_worker(self, state: _WorkerState) -> Any:
+        """Start Playwright and launch Chromium once on ``state``'s worker thread.
+
+        Detects a crashed or disconnected browser via ``is_connected()`` and
+        relaunches cleanly when necessary.
+        """
+        state.worker_thread_id = threading.get_ident()
+        if state.browser is not None:
+            is_conn = getattr(state.browser, "is_connected", None)
+            if not callable(is_conn) or is_conn():
+                return state.browser
+            self._teardown_state_on_worker(state)
+
         from playwright.sync_api import sync_playwright
 
         pw_cm = sync_playwright()
@@ -318,24 +413,59 @@ class HeadlessRenderer:
             except Exception:
                 pass
             raise
-        self._pw_cm = pw_cm
-        self._pw = pw
-        self._browser = browser
+        state.pw_cm = pw_cm
+        state.pw = pw
+        state.browser = browser
         return browser
 
-    def _install_route_filter(self, context: Any) -> None:
-        """Install private-network blocking route handler when configured."""
+    def _install_route_filter(self, context: Any, allowed_file_uri: str) -> None:
+        """Install private-network blocking route filters when configured.
+
+        Restricts ``file://`` exclusively to ``allowed_file_uri``, filters HTTP(S)
+        requests via ``context.route()``, and enforces the same policy on
+        WebSocket connections via ``context.route_web_socket()`` (Playwright
+        1.48+) or a fail-closed init script fallback on older Playwright versions.
+
+        Known limitation: Playwright's ``route.continue_()`` lets Chromium
+        resolve DNS and follow server-side HTTP redirects independently, so a
+        DNS-rebinding TOCTOU window and redirect-hop bypass remain unless an
+        egress proxy or OS firewall enforces IP policy.
+        """
         if not self.block_private_network:
             return
 
+        host_cache: dict[str, bool] = {}
+
         def _handle_route(route: Any) -> None:
             url = getattr(getattr(route, "request", None), "url", "")
-            if _is_blocked_private_network_url(str(url)):
+            if _is_blocked_private_network_url(
+                str(url),
+                allowed_file_uri=allowed_file_uri,
+                host_cache=host_cache,
+            ):
                 route.abort("blockedbyclient")
             else:
                 route.continue_()
 
         context.route("**/*", _handle_route)
+
+        route_ws = getattr(context, "route_web_socket", None)
+        if callable(route_ws):
+
+            def _handle_ws(ws: Any) -> None:
+                ws_url = str(getattr(ws, "url", "") or "")
+                if _is_blocked_private_network_url(
+                    ws_url, allowed_file_uri=None, host_cache=host_cache
+                ):
+                    ws.close()
+                else:
+                    ws.connect_to_server()
+
+            route_ws("**/*", _handle_ws)
+        else:
+            add_init_script = getattr(context, "add_init_script", None)
+            if callable(add_init_script):
+                add_init_script(_BLOCK_WS_INIT_SCRIPT)
 
     @staticmethod
     def _prepare_html_path(html_or_path: str | Path, tmpdir: str) -> Path:
@@ -351,8 +481,28 @@ class HeadlessRenderer:
         html_path.write_text(text, encoding="utf-8")
         return html_path
 
+    def _validate_scale(self, device_scale_factor: float) -> float:
+        """Validate ``device_scale_factor`` without silently clamping requested DPI."""
+        if isinstance(device_scale_factor, bool):
+            raise ValueError("device_scale_factor must be a positive number")
+        scale = float(device_scale_factor)
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise ValueError(
+                f"device_scale_factor must be a positive finite number, got {device_scale_factor!r}"
+            )
+        if (
+            self.max_device_scale_factor is not None
+            and scale > self.max_device_scale_factor
+        ):
+            raise ValueError(
+                f"Requested device_scale_factor {scale} exceeds configured limit "
+                f"{self.max_device_scale_factor}"
+            )
+        return scale
+
     def _open_page_and_load(
         self,
+        state: _WorkerState,
         html_path: Path,
         width: int,
         height: int,
@@ -360,17 +510,24 @@ class HeadlessRenderer:
         wait_ms: int,
     ) -> tuple[Any, Any]:
         """Create an isolated browser context + page, apply route guard, and load HTML."""
-        browser = self._ensure_browser_on_worker()
-        scale = max(0.5, min(4.0, float(device_scale_factor)))
-        context = browser.new_context(
-            viewport={"width": width, "height": height},
-            device_scale_factor=scale,
-        )
+        browser = self._ensure_browser_on_worker(state)
+        scale = self._validate_scale(device_scale_factor)
+        allowed_uri = html_path.resolve().as_uri()
         try:
-            self._install_route_filter(context)
+            context = browser.new_context(
+                viewport={"width": width, "height": height},
+                device_scale_factor=scale,
+            )
+        except Exception:
+            is_conn = getattr(browser, "is_connected", None)
+            if callable(is_conn) and not is_conn():
+                self._teardown_state_on_worker(state)
+            raise
+        try:
+            self._install_route_filter(context, allowed_uri)
             page = context.new_page()
             page.goto(
-                html_path.resolve().as_uri(),
+                allowed_uri,
                 wait_until="load",
                 timeout=self.timeout_ms,
             )
@@ -389,6 +546,9 @@ class HeadlessRenderer:
                 context.close()
             except Exception:
                 pass
+            is_conn = getattr(browser, "is_connected", None)
+            if callable(is_conn) and not is_conn():
+                self._teardown_state_on_worker(state)
             raise
 
     def render_image(
@@ -404,6 +564,7 @@ class HeadlessRenderer:
     ) -> Path:
         """Render standalone HTML (or an HTML file path) to a PNG/JPEG image."""
         w, h = _validate_viewport_dimensions(width, height)
+        scale = self._validate_scale(device_scale_factor)
         wait = max(0, int(wait_ms))
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -420,11 +581,11 @@ class HeadlessRenderer:
             )
         resolved_type: Literal["jpeg", "png"] = "jpeg" if raw_type == "jpeg" else "png"
 
-        def _task() -> Path:
+        def _task(state: _WorkerState) -> Path:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
                 html_path = self._prepare_html_path(html_or_path, tmpdir)
                 context, page = self._open_page_and_load(
-                    html_path, w, h, device_scale_factor, wait
+                    state, html_path, w, h, scale, wait
                 )
                 try:
                     page.screenshot(path=str(out), type=resolved_type, full_page=False)
@@ -445,22 +606,24 @@ class HeadlessRenderer:
         wait_ms: int = 1000,
     ) -> Path:
         """Render standalone HTML (or an HTML file path) to a PDF document."""
-        w, h = _validate_viewport_dimensions(width, height)
+        paper_w, paper_h = _validate_positive_dimensions(width, height)
+        vp_w, vp_h = _validate_viewport_dimensions(paper_w, paper_h)
+        scale = self._validate_scale(device_scale_factor)
         wait = max(0, int(wait_ms))
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
-        def _task() -> Path:
+        def _task(state: _WorkerState) -> Path:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
                 html_path = self._prepare_html_path(html_or_path, tmpdir)
                 context, page = self._open_page_and_load(
-                    html_path, w, h, device_scale_factor, wait
+                    state, html_path, vp_w, vp_h, scale, wait
                 )
                 try:
                     page.pdf(
                         path=str(out),
-                        width=f"{w}px",
-                        height=f"{h}px",
+                        width=f"{paper_w}px",
+                        height=f"{paper_h}px",
                         print_background=True,
                     )
                 finally:
@@ -482,10 +645,12 @@ class HeadlessRenderer:
         w, h = _validate_viewport_dimensions(width, height)
         wait = max(0, int(wait_ms))
 
-        def _task() -> str:
+        def _task(state: _WorkerState) -> str:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
                 html_path = self._prepare_html_path(html_or_path, tmpdir)
-                context, page = self._open_page_and_load(html_path, w, h, 1.0, wait)
+                context, page = self._open_page_and_load(
+                    state, html_path, w, h, 1.0, wait
+                )
                 try:
                     page.wait_for_selector(selector, timeout=15000)
                     svg_html = page.locator(selector).first.evaluate(
@@ -497,40 +662,38 @@ class HeadlessRenderer:
 
         return self._run_on_worker(_task)
 
-    def close(self) -> None:
-        """Close the shared Chromium browser and shut down the worker thread."""
+    def close(self, *, timeout: float = 30.0) -> None:
+        """Close the shared Chromium browser and shut down the worker thread.
+
+        Bounds both cleanup and executor shutdown by ``timeout`` seconds so a
+        stalled browser shutdown cannot hang the caller indefinitely.
+        """
         with self._lock:
-            if self._closed:
+            if self._closed and self._state is None:
                 return
             self._closed = True
-            executor = self._executor
-            self._executor = None
+            self._closing = True
+            state = self._state
+            self._state = None
 
-        if executor is not None:
-
-            def _shutdown() -> None:
-                browser = self._browser
-                pw = self._pw
-                self._browser = None
-                self._pw = None
-                self._pw_cm = None
-                if browser is not None:
-                    try:
-                        browser.close()
-                    except Exception:
-                        pass
-                if pw is not None:
-                    try:
-                        pw.stop()
-                    except Exception:
-                        pass
-
-            try:
-                executor.submit(_shutdown).result(timeout=30)
-            except Exception:
-                pass
-            finally:
-                executor.shutdown(wait=True)
+        try:
+            if state is not None:
+                completed = False
+                try:
+                    state.executor.submit(self._teardown_state_on_worker, state).result(
+                        timeout=max(0.1, float(timeout))
+                    )
+                    completed = True
+                except Exception:
+                    completed = False
+                finally:
+                    if completed:
+                        state.executor.shutdown(wait=True)
+                    else:
+                        state.executor.shutdown(wait=False, cancel_futures=True)
+        finally:
+            with self._lock:
+                self._closing = False
 
 
 def _render_via_playwright_python(

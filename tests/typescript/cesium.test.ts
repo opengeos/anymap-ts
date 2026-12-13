@@ -71,6 +71,9 @@ vi.mock('cesium', () => ({
   WebMapServiceImageryProvider: vi.fn().mockImplementation(function (opts: any) {
     return { opts };
   }),
+  SingleTileImageryProvider: {
+    fromUrl: vi.fn(async (url: string, opts?: any) => ({ url, opts })),
+  },
   Cartesian3: {
     fromDegrees: vi.fn((lng: number, lat: number, h?: number) => ({ lng, lat, h })),
   },
@@ -204,6 +207,59 @@ describe('CesiumRenderer', () => {
     expect(mockViewer.dataSources.remove).toHaveBeenCalled();
     expect(mockViewer.entities.remove).toHaveBeenCalled();
     expect(el.textContent).not.toContain('Elevation');
+
+    renderer.destroy();
+  });
+
+  it('preserves pending visibility and opacity mutations while single_tile imagery loads', async () => {
+    const Cesium = await import('cesium');
+    let resolveProvider!: (provider: any) => void;
+    const providerPromise = new Promise((resolve) => {
+      resolveProvider = resolve;
+    });
+    vi.mocked((Cesium as any).SingleTileImageryProvider.fromUrl).mockReturnValueOnce(
+      providerPromise as any
+    );
+
+    const createdLayers: Array<{ show: boolean; alpha: number }> = [];
+    mockViewer.imageryLayers.addImageryProvider.mockImplementation(() => {
+      const layer = { show: true, alpha: 1.0 };
+      createdLayers.push(layer);
+      return layer;
+    });
+
+    const renderer = new CesiumRenderer(model as any, el);
+    await renderer.initialize();
+    createdLayers.length = 0;
+
+    model.set('_js_calls', [
+      {
+        id: 1,
+        method: 'addImageryLayer',
+        args: [],
+        kwargs: {
+          name: 'raster',
+          url: 'data:image/png;base64,AA==',
+          type: 'single_tile',
+          bounds: [-123, 37, -121, 39],
+          alpha: 0.9,
+        },
+      },
+      { id: 2, method: 'setVisibility', args: ['raster', false], kwargs: {} },
+      { id: 3, method: 'setOpacity', args: ['raster', 0.25], kwargs: {} },
+    ]);
+    model.trigger('change:_js_calls');
+
+    expect((Cesium as any).Rectangle.fromDegrees).toHaveBeenCalledWith(-123, 37, -121, 39);
+    expect(createdLayers).toHaveLength(0);
+
+    resolveProvider({ kind: 'single_tile' });
+    await vi.waitFor(() => {
+      expect(createdLayers).toHaveLength(1);
+    });
+
+    expect(createdLayers[0].show).toBe(false);
+    expect(createdLayers[0].alpha).toBeCloseTo(0.25);
 
     renderer.destroy();
   });

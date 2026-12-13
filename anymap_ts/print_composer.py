@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as html_lib
 import math
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -620,20 +621,30 @@ class PrintLayout:
         playwright_err: Exception | None = None
         if not vector_only:
             try:
-                from .export import HeadlessRenderer
+                from .export import _render_via_playwright_python
 
                 html_doc = self.to_html()
-                with HeadlessRenderer(
-                    block_private_network=block_private_network
-                ) as renderer:
-                    renderer.render_pdf(
-                        html_doc,
+                with tempfile.TemporaryDirectory(prefix="anymap_print_") as tmpdir:
+                    tmp_path = Path(tmpdir) / "layout.html"
+                    tmp_path.write_text(html_doc, encoding="utf-8")
+                    render_kwargs: dict[str, Any] = {}
+                    if block_private_network:
+                        render_kwargs["block_private_network"] = True
+                    ok, err_detail = _render_via_playwright_python(
+                        tmp_path,
                         out,
                         width=self.width,
                         height=self.height,
+                        device_scale_factor=1.0,
                         wait_ms=wait_ms,
+                        as_pdf=True,
+                        **render_kwargs,
                     )
-                return out
+                if ok:
+                    return out
+                playwright_err = RuntimeError(
+                    err_detail or "Playwright PDF export failed"
+                )
             except Exception as exc:
                 playwright_err = exc
 
