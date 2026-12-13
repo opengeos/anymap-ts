@@ -6,8 +6,14 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  createErrorBanner,
+  createLayerControlPanel,
+  createLegendPanel,
+  normalizeCornerPosition,
+} from '../core/overlayUi';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
-import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
+import { escapeHtml, renderSafeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   GoogleDataLayer,
@@ -172,14 +178,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
   private renderErrorBanner(message: string): void {
     if (!this.mapContainer) return;
     this.mapContainer.textContent = '';
-    const box = document.createElement('div');
-    box.className = 'anymap-googlemaps-error';
-    const heading = document.createElement('h3');
-    heading.textContent = 'Google Maps could not be initialized';
-    const body = document.createElement('p');
-    body.textContent = message;
-    box.appendChild(heading);
-    box.appendChild(body);
+    const box = createErrorBanner({
+      title: 'Google Maps could not be initialized',
+      message,
+      className: 'anymap-googlemaps-error',
+    });
     this.mapContainer.appendChild(box);
   }
 
@@ -1206,10 +1209,10 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
     this.handleRemoveLayerControl([], {});
-    const pos = String(kwargs.position || 'top-right');
+    const pos = normalizeCornerPosition(kwargs.position, 'top-right');
     const el = document.createElement('div');
     el.className = 'anymap-googlemaps-layer-control';
-    el.style.cssText = POSITION_STYLES[pos] || POSITION_STYLES['top-right'];
+    el.style.cssText = POSITION_STYLES[pos];
     this.mapContainer.appendChild(el);
     this.layerControlEl = el;
     this.refreshLayerControl();
@@ -1217,36 +1220,24 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
 
   private refreshLayerControl(): void {
     if (!this.layerControlEl) return;
-    this.layerControlEl.textContent = '';
-
-    const title = document.createElement('div');
-    title.className = 'anymap-googlemaps-layer-control-title';
-    title.textContent = 'Layers';
-    this.layerControlEl.appendChild(title);
-
-    if (this.trackedLayers.size === 0) {
-      const empty = document.createElement('div');
-      empty.style.color = '#64748b';
-      empty.textContent = 'No overlay layers';
-      this.layerControlEl.appendChild(empty);
-      return;
-    }
-
-    for (const [id, entry] of this.trackedLayers.entries()) {
-      const row = document.createElement('label');
-      row.className = 'anymap-googlemaps-layer-row';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = entry.visible;
-      cb.addEventListener('change', () => {
-        this.handleSetVisibility([id, cb.checked], {});
-      });
-      const span = document.createElement('span');
-      span.textContent = id;
-      row.appendChild(cb);
-      row.appendChild(span);
-      this.layerControlEl.appendChild(row);
-    }
+    const layers = Array.from(this.trackedLayers.entries()).map(([id, entry]) => ({
+      id,
+      visible: entry.visible,
+    }));
+    const panel = createLayerControlPanel({
+      title: 'Layers',
+      layers,
+      className: this.layerControlEl.className,
+      styleText: this.layerControlEl.style.cssText,
+      titleClassName: 'anymap-googlemaps-layer-control-title',
+      rowClassName: 'anymap-googlemaps-layer-row',
+      emptyText: 'No overlay layers',
+      onToggle: (id, visible) => {
+        this.handleSetVisibility([id, visible], {});
+      },
+    });
+    this.layerControlEl.replaceWith(panel);
+    this.layerControlEl = panel;
   }
 
   private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -1261,31 +1252,20 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const id = String(kwargs.id || 'legend');
     this.handleRemoveLegend([], { id });
 
-    const pos = String(kwargs.position || 'bottom-right');
+    const pos = normalizeCornerPosition(kwargs.position, 'bottom-right');
     const titleText = String(kwargs.title || 'Legend');
     const items = (kwargs.items as Array<{ label: string; color: string }>) || [];
 
-    const el = document.createElement('div');
-    el.className = 'anymap-legend anymap-googlemaps-legend';
-    el.style.cssText = POSITION_STYLES[pos] || POSITION_STYLES['bottom-right'];
-
-    const titleEl = document.createElement('div');
-    titleEl.className = 'anymap-googlemaps-legend-title';
-    titleEl.textContent = titleText;
-    el.appendChild(titleEl);
-
-    for (const item of items) {
-      const row = document.createElement('div');
-      row.className = 'anymap-googlemaps-legend-item';
-      const swatch = document.createElement('span');
-      swatch.className = 'anymap-googlemaps-legend-swatch';
-      swatch.style.backgroundColor = sanitizeCssColor(item.color || '#3388ff');
-      const label = document.createElement('span');
-      label.textContent = String(item.label || '');
-      row.appendChild(swatch);
-      row.appendChild(label);
-      el.appendChild(row);
-    }
+    const el = createLegendPanel({
+      title: titleText,
+      items,
+      className: 'anymap-legend anymap-googlemaps-legend',
+      styleText: POSITION_STYLES[pos],
+      titleClassName: 'anymap-googlemaps-legend-title',
+      rowClassName: 'anymap-googlemaps-legend-item',
+      swatchClassName: 'anymap-googlemaps-legend-swatch',
+      defaultColor: '#3388ff',
+    });
 
     this.mapContainer.appendChild(el);
     this.legendElements.set(id, el);

@@ -8,12 +8,14 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { createErrorBanner } from '../core/overlayUi';
+import { mercatorToLngLat } from '../utils/geo';
 import type { MapWidgetModel } from '../types/anywidget';
+
+export { mercatorToLngLat };
 
 export const DEFAULT_RUSTGIS_APP_URL = 'https://web.rustgis.app/';
 const MAX_COMMAND_RESULTS = 32;
-const WEB_MERCATOR_HALF_WORLD = 20037508.342789244;
-const EARTH_RADIUS_M = 6378137.0;
 const INITIAL_RES_Z0 = 156543.03392804097;
 
 /**
@@ -48,15 +50,6 @@ export function buildRustGISEmbedUrl(
   const rest = url.searchParams.toString();
   url.search = rest ? `?embed&${rest}` : '?embed';
   return { src: url.href, origin: url.origin };
-}
-
-/**
- * Convert Web Mercator meters `(x, y)` to `[lng, lat]` degrees.
- */
-export function mercatorToLngLat(x: number, y: number): [number, number] {
-  const lng = (x / WEB_MERCATOR_HALF_WORLD) * 180.0;
-  const lat = (2.0 * Math.atan(Math.exp(y / EARTH_RADIUS_M)) - Math.PI / 2.0) * (180.0 / Math.PI);
-  return [lng, lat];
 }
 
 /**
@@ -304,18 +297,15 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
   private renderErrorBanner(message: string): void {
     if (!this.mapContainer) return;
     this.clearErrorBanner();
-    const banner = document.createElement('div');
-    banner.className = 'anymap-rustgis-error';
-    banner.style.cssText =
-      'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;border-radius:6px;z-index:10;font-family:sans-serif;';
-    const title = document.createElement('h3');
-    title.style.cssText = 'margin:0 0 8px 0;font-size:16px;color:#b91c1c;';
-    title.textContent = 'RustGIS could not load';
-    const body = document.createElement('p');
-    body.style.cssText = 'margin:0;max-width:460px;font-size:13px;line-height:1.5;color:#475569;';
-    body.textContent = message;
-    banner.appendChild(title);
-    banner.appendChild(body);
+    const banner = createErrorBanner({
+      title: 'RustGIS could not load',
+      message,
+      className: 'anymap-rustgis-error',
+      styleText:
+        'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;border-radius:6px;z-index:10;font-family:sans-serif;',
+      titleStyleText: 'margin:0 0 8px 0;font-size:16px;color:#b91c1c;',
+      bodyStyleText: 'margin:0;max-width:460px;font-size:13px;line-height:1.5;color:#475569;',
+    });
     this.mapContainer.appendChild(banner);
     this.errorBannerEl = banner;
   }

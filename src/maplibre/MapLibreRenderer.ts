@@ -3303,7 +3303,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   }
 
   private tooltipPopup: maplibregl.Popup | null = null;
-  private tooltipLayerHandlers: Map<string, (e: any) => void> = new Map();
+  private tooltipLayerHandlers: Map<
+    string,
+    { move: (e: any) => void; leave: () => void; popup: Popup }
+  > = new Map();
 
   protected handleAddTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
@@ -3314,8 +3317,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     // Remove existing tooltip for this layer
     if (this.tooltipLayerHandlers.has(layerId)) {
-      const oldHandler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, oldHandler);
+      const old = this.tooltipLayerHandlers.get(layerId)!;
+      this.map.off('mousemove', layerId, old.move);
+      this.map.off('mouseleave', layerId, old.leave);
+      old.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
 
@@ -3325,14 +3330,41 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       className: 'anymap-tooltip',
     });
 
+    let lastHoverKey: string | null = null;
+    let lastHoverProps: Record<string, unknown> | null = null;
+
+    const shallowPropsEqual = (
+      a: Record<string, unknown> | null,
+      b: Record<string, unknown> | null,
+    ): boolean => {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      const keysA = Object.keys(a);
+      const keysB = Object.keys(b);
+      if (keysA.length !== keysB.length) return false;
+      for (const k of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     const handler = (e: any) => {
       if (!e.features || e.features.length === 0) {
         popup.remove();
+        if (lastHoverKey !== null) {
+          lastHoverKey = null;
+          lastHoverProps = null;
+          if (typeof this.setHoveredFeature === 'function' && this.model) {
+            this.setHoveredFeature(null);
+          }
+        }
         return;
       }
 
       const feature = e.features[0];
-      const props = feature.properties || {};
+      const props = (feature.properties || {}) as Record<string, unknown>;
       let html = template;
 
       if (template) {
@@ -3355,17 +3387,33 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
       popup.setLngLat(e.lngLat).setHTML(html).addTo(this.map!);
       if (typeof this.setHoveredFeature === 'function' && this.model) {
-        this.setHoveredFeature({
-          layerId,
-          id: feature.id ?? null,
-          properties: props,
-        });
+        const hoverKey = `${layerId}:${feature.id ?? ''}`;
+        if (hoverKey !== lastHoverKey || !shallowPropsEqual(lastHoverProps, props)) {
+          lastHoverKey = hoverKey;
+          lastHoverProps = { ...props };
+          this.setHoveredFeature({
+            layerId,
+            id: feature.id ?? null,
+            properties: props,
+          });
+        }
+      }
+    };
+
+    const leaveHandler = () => {
+      popup.remove();
+      if (lastHoverKey !== null) {
+        lastHoverKey = null;
+        lastHoverProps = null;
+        if (typeof this.setHoveredFeature === 'function' && this.model) {
+          this.setHoveredFeature(null);
+        }
       }
     };
 
     this.map.on('mousemove', layerId, handler);
-    this.map.on('mouseleave', layerId, () => { popup.remove(); });
-    this.tooltipLayerHandlers.set(layerId, handler);
+    this.map.on('mouseleave', layerId, leaveHandler);
+    this.tooltipLayerHandlers.set(layerId, { move: handler, leave: leaveHandler, popup });
   }
 
   protected handleRemoveTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -3374,8 +3422,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     if (!layerId) return;
 
     if (this.tooltipLayerHandlers.has(layerId)) {
-      const handler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, handler);
+      const entry = this.tooltipLayerHandlers.get(layerId)!;
+      this.map.off('mousemove', layerId, entry.move);
+      this.map.off('mouseleave', layerId, entry.leave);
+      entry.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
   }

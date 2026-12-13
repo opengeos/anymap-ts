@@ -48,6 +48,9 @@ class KeplerGLMap(MapWidget):
     # ESM module for frontend
     _esm = STATIC_DIR / "keplergl.js"
 
+    _serialized_traits = ("config", "datasets", "read_only", "show_data_table")
+    _secret_traits = ("mapbox_token",)
+
     # KeplerGL-specific traits
     config = traitlets.Dict({}).tag(sync=True)
     datasets = traitlets.Dict({}).tag(sync=True)

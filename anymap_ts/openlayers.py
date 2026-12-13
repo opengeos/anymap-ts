@@ -35,6 +35,9 @@ class OpenLayersMap(OGCMixin, MapWidget):
     _esm = STATIC_DIR / "openlayers.js"
     _css = STATIC_DIR / "openlayers.css"
 
+    _serialized_traits = ("projection", "rotation")
+    _from_dict_disable_default_controls = True
+
     # OpenLayers-specific traits
     projection = traitlets.Unicode("EPSG:3857").tag(sync=True)
     rotation = traitlets.Float(0.0).tag(sync=True)

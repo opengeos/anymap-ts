@@ -15,6 +15,7 @@ from ..stac import build_zarr_scrubber_config, search_stac_catalog
 from ..streaming import StreamLayerHandle
 from ..utils import to_geojson
 from ..vector_tiles import (
+    bind_layer_to_widget,
     register_local_vector_layer,
     unregister_local_vector_layer,
 )
@@ -197,6 +198,7 @@ class DataPipelineMixin:
             host=host,
             port=port,
         )
+        bind_layer_to_widget(self, server_key)
         if prev_server_key:
             unregister_local_vector_layer(prev_server_key)
         if info["feature_count"] > max_features_per_tile:

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import html as html_lib
 import json
+import math
 import re
 import uuid
 from collections.abc import Callable, Sequence
@@ -141,12 +142,217 @@ def _redact_calls(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+_JSON_EXACT_SCALARS: frozenset[type] = frozenset({str, int, float, bool, type(None)})
+_EXIT_SENTINEL = object()
+
+
+def _validate_json_serializable(value: Any, *, allow_nan: bool = True) -> None:
+    """Validate JSON serializability without allocating a serialized JSON string.
+
+    Raises:
+        TypeError: If any value or dict key is not JSON-serializable.
+        ValueError: If a circular reference is encountered, or if
+            ``allow_nan=False`` and a non-finite float (``NaN`` / ``Inf``) is found.
+    """
+    _type = type
+    _str = str
+    _dict = dict
+    _list = list
+    _tuple = tuple
+    _float = float
+    scalars = _JSON_EXACT_SCALARS
+
+    t = _type(value)
+    if t in scalars:
+        if not allow_nan and t is _float and not math.isfinite(value):
+            raise ValueError(
+                f"Out of range float values are not JSON compliant: {value!r}"
+            )
+        return
+
+    exit_sentinel = _EXIT_SENTINEL
+    isfinite = math.isfinite
+    stack: list[Any] = [value]
+    pop = stack.pop
+    append = stack.append
+    active: set[int] = set()
+    _id = id
+
+    if allow_nan:
+        while stack:
+            item = pop()
+            if item is exit_sentinel:
+                active.discard(pop())
+                continue
+            it = _type(item)
+            if it is _dict:
+                has_nested = False
+                for k, v in item.items():
+                    kt = _type(k)
+                    if (
+                        kt is not _str
+                        and kt not in scalars
+                        and not isinstance(k, (str, int, float, bool))
+                    ):
+                        raise TypeError(
+                            f"keys must be str, int, float, bool or None, not {kt.__name__}"
+                        )
+                    if _type(v) in scalars:
+                        continue
+                    if not has_nested:
+                        cid = _id(item)
+                        if cid in active:
+                            raise ValueError("Circular reference detected")
+                        active.add(cid)
+                        append(cid)
+                        append(exit_sentinel)
+                        has_nested = True
+                    append(v)
+            elif it is _list or it is _tuple:
+                has_nested = False
+                for v in item:
+                    if _type(v) in scalars:
+                        continue
+                    if not has_nested:
+                        cid = _id(item)
+                        if cid in active:
+                            raise ValueError("Circular reference detected")
+                        active.add(cid)
+                        append(cid)
+                        append(exit_sentinel)
+                        has_nested = True
+                    append(v)
+            elif isinstance(item, (str, int, float, bool)):
+                continue
+            elif isinstance(item, dict):
+                cid = _id(item)
+                if cid in active:
+                    raise ValueError("Circular reference detected")
+                active.add(cid)
+                append(cid)
+                append(exit_sentinel)
+                for k, v in item.items():
+                    if k is not None and not isinstance(k, (str, int, float, bool)):
+                        raise TypeError(
+                            f"keys must be str, int, float, bool or None, not {_type(k).__name__}"
+                        )
+                    append(v)
+            elif isinstance(item, (list, tuple)):
+                cid = _id(item)
+                if cid in active:
+                    raise ValueError("Circular reference detected")
+                active.add(cid)
+                append(cid)
+                append(exit_sentinel)
+                stack.extend(item)
+            else:
+                raise TypeError(
+                    f"Object of type {it.__name__} is not JSON serializable"
+                )
+        return
+
+    while stack:
+        item = pop()
+        if item is exit_sentinel:
+            active.discard(pop())
+            continue
+        it = _type(item)
+        if it is _dict:
+            has_nested = False
+            for k, v in item.items():
+                kt = _type(k)
+                if kt is not _str:
+                    if kt not in scalars and not isinstance(k, (str, int, float, bool)):
+                        raise TypeError(
+                            f"keys must be str, int, float, bool or None, not {kt.__name__}"
+                        )
+                    if isinstance(k, _float) and not isfinite(k):
+                        raise ValueError(
+                            f"Out of range float values are not JSON compliant: {k!r}"
+                        )
+                vt = _type(v)
+                if vt in scalars:
+                    if vt is _float and not isfinite(v):
+                        raise ValueError(
+                            f"Out of range float values are not JSON compliant: {v!r}"
+                        )
+                    continue
+                if not has_nested:
+                    cid = _id(item)
+                    if cid in active:
+                        raise ValueError("Circular reference detected")
+                    active.add(cid)
+                    append(cid)
+                    append(exit_sentinel)
+                    has_nested = True
+                append(v)
+        elif it is _list or it is _tuple:
+            has_nested = False
+            for v in item:
+                vt = _type(v)
+                if vt in scalars:
+                    if vt is _float and not isfinite(v):
+                        raise ValueError(
+                            f"Out of range float values are not JSON compliant: {v!r}"
+                        )
+                    continue
+                if not has_nested:
+                    cid = _id(item)
+                    if cid in active:
+                        raise ValueError("Circular reference detected")
+                    active.add(cid)
+                    append(cid)
+                    append(exit_sentinel)
+                    has_nested = True
+                append(v)
+        elif isinstance(item, _float):
+            if not isfinite(item):
+                raise ValueError(
+                    f"Out of range float values are not JSON compliant: {item!r}"
+                )
+        elif isinstance(item, (str, int, bool)):
+            continue
+        elif isinstance(item, dict):
+            cid = _id(item)
+            if cid in active:
+                raise ValueError("Circular reference detected")
+            active.add(cid)
+            append(cid)
+            append(exit_sentinel)
+            for k, v in item.items():
+                if k is not None and not isinstance(k, (str, int, float, bool)):
+                    raise TypeError(
+                        f"keys must be str, int, float, bool or None, not {_type(k).__name__}"
+                    )
+                if isinstance(k, _float) and not isfinite(k):
+                    raise ValueError(
+                        f"Out of range float values are not JSON compliant: {k!r}"
+                    )
+                append(v)
+        elif isinstance(item, (list, tuple)):
+            cid = _id(item)
+            if cid in active:
+                raise ValueError("Circular reference detected")
+            active.add(cid)
+            append(cid)
+            append(exit_sentinel)
+            stack.extend(item)
+        else:
+            raise TypeError(f"Object of type {it.__name__} is not JSON serializable")
+
+
 class MapWidget(anywidget.AnyWidget):
     """Base class for interactive map widgets.
 
     This class provides the core functionality for Python-JavaScript communication
     using anywidget's traitlet synchronization system.
     """
+
+    # Declarative project serialization metadata (overridden by subclasses)
+    _serialized_traits: tuple[str, ...] = ()
+    _url_traits: tuple[str, ...] = ()
+    _secret_traits: tuple[str, ...] = ()
+    _from_dict_disable_default_controls: bool = False
 
     # Synchronized traits for map state
     center = traitlets.List([0.0, 0.0]).tag(sync=True)
@@ -380,7 +586,7 @@ class MapWidget(anywidget.AnyWidget):
         }
         # Validate JSON serializability upfront so one unserializable argument
         # raises immediately instead of poisoning the replay log or comm sync.
-        json.dumps(call)
+        _validate_json_serializable(call)
         self._js_method_counter = next_id
         return call
 
@@ -709,7 +915,7 @@ class MapWidget(anywidget.AnyWidget):
                 "args": list(args),
                 "kwargs": kwargs,
             }
-            json.dumps(payload)
+            _validate_json_serializable(payload)
             self.send(payload)
             return await asyncio.wait_for(fut, timeout=timeout)
         finally:
@@ -1354,6 +1560,23 @@ class MapWidget(anywidget.AnyWidget):
             spec["bearing"] = float(getattr(self, "bearing", 0.0))
         if hasattr(self, "pitch"):
             spec["pitch"] = float(getattr(self, "pitch", 0.0))
+
+        # Persist declarative backend-specific traits while strictly skipping secrets
+        secret_set = set(self._secret_traits)
+        serialized_traits: dict[str, Any] = {}
+        for trait_name in self._serialized_traits:
+            if trait_name in secret_set or not hasattr(self, trait_name):
+                continue
+            val = getattr(self, trait_name)
+            serialized_traits[trait_name] = _redact_sensitive_value(val)
+        for trait_name in self._url_traits:
+            if trait_name in secret_set or not hasattr(self, trait_name):
+                continue
+            val = getattr(self, trait_name)
+            serialized_traits[trait_name] = _redact_url_secrets(val)
+        if serialized_traits:
+            spec["traits"] = serialized_traits
+
         if include_calls:
             spec["js_calls"] = _redact_calls(self._get_export_js_calls())
         return spec
@@ -1443,10 +1666,33 @@ class MapWidget(anywidget.AnyWidget):
                 init_kwargs["bearing"] = float(spec["bearing"])
             if "pitch" in spec and hasattr(target_cls, "pitch"):
                 init_kwargs["pitch"] = float(spec["pitch"])
-        if target_cls.__name__ in ("MapLibreMap", "MapboxMap"):
+        if target_cls._from_dict_disable_default_controls or target_cls.__name__ in (
+            "MapLibreMap",
+            "MapboxMap",
+        ):
             init_kwargs["controls"] = {}
 
         widget = target_cls(**init_kwargs)
+        secret_set = set(target_cls._secret_traits)
+        raw_saved_traits = spec.get("traits")
+        saved_traits: dict[str, Any] = (
+            raw_saved_traits if isinstance(raw_saved_traits, dict) else {}
+        )
+        for trait_name in (*target_cls._serialized_traits, *target_cls._url_traits):
+            if trait_name in secret_set or not hasattr(widget, trait_name):
+                continue
+            if trait_name in saved_traits:
+                raw_val = saved_traits[trait_name]
+            elif trait_name in spec:
+                raw_val = spec[trait_name]
+            else:
+                continue
+            if isinstance(raw_val, dict):
+                setattr(widget, trait_name, dict(raw_val))
+            elif isinstance(raw_val, list):
+                setattr(widget, trait_name, list(raw_val))
+            else:
+                setattr(widget, trait_name, raw_val)
         if spec.get("sources"):
             widget._sources = dict(spec["sources"])
         if spec.get("layers"):

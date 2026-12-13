@@ -35,6 +35,13 @@ import { feature as topojsonFeature } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import type { Feature, FeatureCollection, Geometry, Position } from 'geojson';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  CORNER_POSITION_STYLES,
+  createLayerControlPanel,
+  createLegendPanel,
+  normalizeCornerPosition,
+} from '../core/overlayUi';
+import { COLOR_RAMPS } from '../utils/colors';
 import { sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 
@@ -70,26 +77,6 @@ const PROJECTION_FACTORIES: Record<string, ProjectionFactory> = {
 };
 
 export const SUPPORTED_D3GEO_PROJECTIONS = Object.keys(PROJECTION_FACTORIES);
-
-const COLOR_RAMPS: Record<string, string[]> = {
-  viridis: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'],
-  plasma: ['#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921'],
-  blues: ['#eff3ff', '#bdd7e7', '#6baed6', '#3182bd', '#08519c'],
-  reds: ['#fee5d9', '#fcae91', '#fb6a4a', '#de2d26', '#a50f15'],
-  greens: ['#edf8e9', '#bae4b3', '#74c476', '#31a354', '#006d2c'],
-  oranges: ['#feedde', '#fdbe85', '#fd8d3c', '#e6550d', '#a63603'],
-  purples: ['#f2f0f7', '#cbc9e2', '#9e9ac8', '#756bb1', '#54278f'],
-  ylorrd: ['#ffffb2', '#fecc5c', '#fd8d3c', '#f03b20', '#bd0026'],
-  rdbu: ['#b2182b', '#ef8a62', '#f7f7f7', '#67a9cf', '#2166ac'],
-  spectral: ['#d7191c', '#fdae61', '#ffffbf', '#abdda4', '#2b83ba'],
-};
-
-const POSITION_STYLES: Record<string, string> = {
-  'top-left': 'top:12px;left:12px;',
-  'top-right': 'top:12px;right:12px;',
-  'bottom-left': 'bottom:12px;left:12px;',
-  'bottom-right': 'bottom:12px;right:12px;',
-};
 
 const TWO_PI = 2 * Math.PI;
 
@@ -1069,10 +1056,10 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
     if (this.layerControlEl) this.layerControlEl.remove();
-    const pos = String(kwargs.position || 'top-right');
+    const pos = normalizeCornerPosition(kwargs.position, 'top-right');
     const el = document.createElement('div');
     el.className = 'anymap-d3geo-layer-control';
-    el.style.cssText = getOwn(POSITION_STYLES, pos) ?? POSITION_STYLES['top-right'];
+    el.style.cssText = CORNER_POSITION_STYLES[pos];
     this.mapContainer.appendChild(el);
     this.layerControlEl = el;
     this.refreshLayerControl();
@@ -1080,58 +1067,43 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   private refreshLayerControl(): void {
     if (!this.layerControlEl) return;
-    this.layerControlEl.textContent = '';
-    const title = document.createElement('div');
-    title.className = 'anymap-d3geo-panel-title';
-    title.textContent = 'Layers';
-    this.layerControlEl.appendChild(title);
-
-    for (const layer of this.layers.values()) {
-      const row = document.createElement('label');
-      row.className = 'anymap-d3geo-layer-row';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = layer.visible;
-      cb.addEventListener('change', () => {
-        this.handleSetVisibility([layer.id, cb.checked], {});
-      });
-      const text = document.createElement('span');
-      text.textContent = layer.id;
-      row.appendChild(cb);
-      row.appendChild(text);
-      this.layerControlEl.appendChild(row);
-    }
+    const layers = Array.from(this.layers.values()).map((layer) => ({
+      id: layer.id,
+      visible: layer.visible,
+    }));
+    const panel = createLayerControlPanel({
+      title: 'Layers',
+      layers,
+      className: this.layerControlEl.className,
+      styleText: this.layerControlEl.style.cssText,
+      titleClassName: 'anymap-d3geo-panel-title',
+      rowClassName: 'anymap-d3geo-layer-row',
+      onToggle: (id, visible) => {
+        this.handleSetVisibility([id, visible], {});
+      },
+    });
+    this.layerControlEl.replaceWith(panel);
+    this.layerControlEl = panel;
   }
 
   private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
     const id = String(kwargs.id || 'legend');
     this.handleRemoveLegend([], { id });
-    const pos = String(kwargs.position || 'bottom-right');
+    const pos = normalizeCornerPosition(kwargs.position, 'bottom-right');
     const titleText = String(kwargs.title || 'Legend');
     const items = (kwargs.items as Array<{ label: string; color: string }>) || [];
 
-    const el = document.createElement('div');
-    el.className = 'anymap-legend anymap-d3geo-legend';
-    el.style.cssText = getOwn(POSITION_STYLES, pos) ?? POSITION_STYLES['bottom-right'];
-
-    const titleEl = document.createElement('div');
-    titleEl.className = 'anymap-d3geo-panel-title';
-    titleEl.textContent = titleText;
-    el.appendChild(titleEl);
-
-    for (const item of items) {
-      const row = document.createElement('div');
-      row.className = 'anymap-d3geo-legend-item';
-      const swatch = document.createElement('span');
-      swatch.className = 'anymap-d3geo-swatch';
-      swatch.style.backgroundColor = sanitizeCssColor(item.color || '#60a5fa');
-      const label = document.createElement('span');
-      label.textContent = String(item.label || '');
-      row.appendChild(swatch);
-      row.appendChild(label);
-      el.appendChild(row);
-    }
+    const el = createLegendPanel({
+      title: titleText,
+      items,
+      className: 'anymap-legend anymap-d3geo-legend',
+      styleText: CORNER_POSITION_STYLES[pos],
+      titleClassName: 'anymap-d3geo-panel-title',
+      rowClassName: 'anymap-d3geo-legend-item',
+      swatchClassName: 'anymap-d3geo-swatch',
+      defaultColor: '#60a5fa',
+    });
 
     this.mapContainer.appendChild(el);
     this.legendElements.set(id, el);

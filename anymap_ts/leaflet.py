@@ -106,6 +106,9 @@ class LeafletMap(OGCMixin, MapWidget):
     _esm = STATIC_DIR / "leaflet.js"
     _css = STATIC_DIR / "leaflet.css"
 
+    _serialized_traits = ("_draw_data",)
+    _from_dict_disable_default_controls = True
+
     _layer_dict = traitlets.Dict({}).tag(sync=True)
 
     def __init__(

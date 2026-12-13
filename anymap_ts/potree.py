@@ -404,6 +404,22 @@ class PotreeViewer(MapWidget):
     # ESM module for frontend
     _esm = STATIC_DIR / "potree.js"
 
+    _serialized_traits = (
+        "point_clouds",
+        "annotations",
+        "clip_boxes",
+        "clip_mode",
+        "camera_position",
+        "camera_target",
+        "edl_enabled",
+        "edl_radius",
+        "edl_strength",
+        "fov",
+        "background",
+        "point_budget",
+        "point_size",
+    )
+
     # Potree-specific traits
     point_budget = traitlets.Int(1000000).tag(sync=True)
     point_size = traitlets.Float(1.0).tag(sync=True)

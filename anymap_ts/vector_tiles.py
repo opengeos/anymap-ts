@@ -17,11 +17,15 @@ import secrets
 import socket
 import socketserver
 import threading
+import weakref
+from collections import OrderedDict
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 _ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _MAX_ZOOM = 30
+_DEFAULT_TILE_CACHE_SIZE = 256
+_MAX_REGISTERED_LAYERS = 128
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -90,17 +94,43 @@ def _geometry_bbox(geom: dict[str, Any]) -> tuple[float, float, float, float] | 
     return _coords_bbox(geom.get("coordinates"))
 
 
+def _sanitize_json_value(val: Any) -> Any:
+    """Recursively replace non-finite floats with None and tuples with lists for strict JSON."""
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, dict):
+        return {k: _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_json_value(v) for v in val]
+    if isinstance(val, tuple):
+        return [_sanitize_json_value(v) for v in val]
+    return val
+
+
 class _SpatialLayerIndex:
     """In-memory uniform spatial grid + bounding-box index for fast tile and viewport slicing."""
 
     _GRID_DEG: float = 1.0
 
     def __init__(
-        self, features: list[dict[str, Any]], max_features_per_tile: int = 5000
+        self,
+        features: list[dict[str, Any]],
+        max_features_per_tile: int = 5000,
+        tile_cache_size: int = _DEFAULT_TILE_CACHE_SIZE,
+        clip_to_tile: bool = True,
+        simplify: bool = True,
     ):
         self.max_features_per_tile = max(1, int(max_features_per_tile))
+        self.tile_cache_size = max(0, int(tile_cache_size))
+        self.clip_to_tile = bool(clip_to_tile)
+        self.simplify = bool(simplify)
         self.items: list[tuple[tuple[float, float, float, float], dict[str, Any]]] = []
         self._grid: dict[tuple[int, int], list[int]] = {}
+        self._cache_lock = threading.Lock()
+        self._tile_cache: OrderedDict[tuple[int, int, int], bytes] = OrderedDict()
+        self.tile_cache_hits: int = 0
+        self.tile_cache_misses: int = 0
+
         min_x = float("inf")
         min_y = float("inf")
         max_x = float("-inf")
@@ -112,8 +142,10 @@ class _SpatialLayerIndex:
             bbox = _geometry_bbox(geom)
             if bbox is None:
                 continue
+            # Sanitize once at index time so GET requests do not re-walk every feature
+            safe_feat = _sanitize_json_value(feat)
             idx = len(self.items)
-            self.items.append((bbox, feat))
+            self.items.append((bbox, safe_feat))
             min_x = min(min_x, bbox[0])
             min_y = min(min_y, bbox[1])
             max_x = max(max_x, bbox[2])
@@ -178,25 +210,101 @@ class _SpatialLayerIndex:
                         break
         return {"type": "FeatureCollection", "features": matched}
 
+    def query_tile(
+        self,
+        z: int,
+        x: int,
+        y: int,
+        *,
+        clip_to_tile: bool | None = None,
+        simplify: bool | None = None,
+    ) -> dict[str, Any]:
+        """Query features for Web Mercator tile ``(z, x, y)`` with optional clipping/simplification."""
+        west, south, east, north = _tile_to_bbox(z, x, y)
+        fc = self.query_bbox(west, south, east, north)
+        do_clip = self.clip_to_tile if clip_to_tile is None else bool(clip_to_tile)
+        do_simplify = self.simplify if simplify is None else bool(simplify)
+        feats = fc.get("features") or []
+        if not feats or (not do_clip and not do_simplify):
+            return fc
+
+        try:
+            from shapely.geometry import box as shapely_box
+            from shapely.geometry import mapping as shapely_mapping
+            from shapely.geometry import shape as shapely_shape
+        except ImportError:
+            return fc
+
+        dx = east - west
+        dy = north - south
+        buf_x = dx * 0.05
+        buf_y = dy * 0.05
+        clip_box = shapely_box(west - buf_x, south - buf_y, east + buf_x, north + buf_y)
+        # Zoom-dependent simplification tolerance (~0.5 tile pixel, disabled at very high zooms)
+        tol = (dx / 512.0) if (do_simplify and z < 16) else 0.0
+
+        processed: list[dict[str, Any]] = []
+        for feat in feats:
+            geom = feat.get("geometry")
+            if not isinstance(geom, dict):
+                processed.append(feat)
+                continue
+            gtype = geom.get("type")
+            if gtype in ("Point", "MultiPoint"):
+                processed.append(feat)
+                continue
+            try:
+                shp = shapely_shape(geom)
+                if do_clip:
+                    if not shp.is_valid:
+                        shp = shp.buffer(0)
+                    shp = shp.intersection(clip_box)
+                    if shp.is_empty:
+                        continue
+                if tol > 0.0:
+                    shp = shp.simplify(tol, preserve_topology=True)
+                    if shp.is_empty:
+                        continue
+                new_geom = _sanitize_json_value(shapely_mapping(shp))
+                processed.append({**feat, "geometry": new_geom})
+            except Exception:
+                processed.append(feat)
+        return {"type": "FeatureCollection", "features": processed}
+
+    def get_tile_bytes(self, z: int, x: int, y: int) -> bytes:
+        """Return UTF-8 GeoJSON bytes for tile ``(z, x, y)``, using a bounded LRU cache."""
+        key = (z, x, y)
+        if self.tile_cache_size > 0:
+            with self._cache_lock:
+                cached = self._tile_cache.get(key)
+                if cached is not None:
+                    self._tile_cache.move_to_end(key)
+                    self.tile_cache_hits += 1
+                    return cached
+
+        payload = self.query_tile(z, x, y)
+        raw = json.dumps(
+            payload, separators=(",", ":"), allow_nan=False, default=str
+        ).encode("utf-8")
+
+        if self.tile_cache_size > 0:
+            with self._cache_lock:
+                self.tile_cache_misses += 1
+                self._tile_cache[key] = raw
+                self._tile_cache.move_to_end(key)
+                while len(self._tile_cache) > self.tile_cache_size:
+                    self._tile_cache.popitem(last=False)
+        else:
+            with self._cache_lock:
+                self.tile_cache_misses += 1
+        return raw
+
 
 _registry_lock = threading.Lock()
-_layers_registry: dict[str, _SpatialLayerIndex] = {}
+_layers_registry: OrderedDict[str, _SpatialLayerIndex] = OrderedDict()
 _tile_server: socketserver.TCPServer | None = None
 _tile_server_url: str | None = None
 _tile_server_token: str | None = None
-
-
-def _sanitize_json_value(val: Any) -> Any:
-    """Recursively replace non-finite floats with None so output is strictly valid JSON."""
-    if isinstance(val, float):
-        return val if math.isfinite(val) else None
-    if isinstance(val, dict):
-        return {k: _sanitize_json_value(v) for k, v in val.items()}
-    if isinstance(val, list):
-        return [_sanitize_json_value(v) for v in val]
-    if isinstance(val, tuple):
-        return [_sanitize_json_value(v) for v in val]
-    return val
 
 
 class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
@@ -228,13 +336,9 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
             return False, None
         return True, origin
 
-    def _send_json(
-        self, payload: dict[str, Any], origin: str | None = None, status: int = 200
+    def _send_json_bytes(
+        self, raw: bytes, origin: str | None = None, status: int = 200
     ) -> None:
-        safe_payload = _sanitize_json_value(payload)
-        raw = json.dumps(
-            safe_payload, separators=(",", ":"), allow_nan=False, default=str
-        ).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/geo+json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
@@ -244,6 +348,14 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "public, max-age=60")
         self.end_headers()
         self.wfile.write(raw)
+
+    def _send_json(
+        self, payload: dict[str, Any], origin: str | None = None, status: int = 200
+    ) -> None:
+        raw = json.dumps(
+            payload, separators=(",", ":"), allow_nan=False, default=str
+        ).encode("utf-8")
+        self._send_json_bytes(raw, origin=origin, status=status)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         ok, origin = self._check_host_and_origin()
@@ -298,11 +410,12 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
                 return
             with _registry_lock:
                 index = _layers_registry.get(layer_id)
+                if index is not None:
+                    _layers_registry.move_to_end(layer_id)
             if index is None:
                 self.send_error(404, "Layer not found")
                 return
-            west, south, east, north = _tile_to_bbox(z, x, y)
-            self._send_json(index.query_bbox(west, south, east, north), origin=origin)
+            self._send_json_bytes(index.get_tile_bytes(z, x, y), origin=origin)
             return
 
         # /bbox/{layer_id}?bbox=w,s,e,n&limit=5000
@@ -405,6 +518,18 @@ def unregister_local_vector_layer(layer_id: str) -> None:
         _layers_registry.pop(layer_id, None)
 
 
+def bind_layer_to_widget(widget: Any, key: str) -> weakref.finalize | None:
+    """Tie a registered vector tile layer's lifetime to ``widget`` via ``weakref.finalize``.
+
+    When ``widget`` is garbage-collected, ``unregister_local_vector_layer(key)``
+    runs automatically so replaced notebook widgets do not leak indexed layers.
+    """
+    try:
+        return weakref.finalize(widget, unregister_local_vector_layer, key)
+    except TypeError:
+        return None
+
+
 def stop_vector_tile_server() -> None:
     """Stop the local vector tile server and clear registered layers."""
     global _tile_server, _tile_server_url, _tile_server_token
@@ -424,15 +549,30 @@ def register_local_vector_layer(
     max_features_per_tile: int = 5000,
     host: str = "127.0.0.1",
     port: int = 0,
+    *,
+    tile_cache_size: int = _DEFAULT_TILE_CACHE_SIZE,
+    clip_to_tile: bool = True,
+    simplify: bool = True,
+    max_registered_layers: int = _MAX_REGISTERED_LAYERS,
 ) -> dict[str, Any]:
     """Index a local dataset and return its tokenized tile URL template, bbox URL, and bounds."""
     from .geoarrow import _normalize_to_features
 
     features = _normalize_to_features(data)
-    index = _SpatialLayerIndex(features, max_features_per_tile=max_features_per_tile)
+    index = _SpatialLayerIndex(
+        features,
+        max_features_per_tile=max_features_per_tile,
+        tile_cache_size=tile_cache_size,
+        clip_to_tile=clip_to_tile,
+        simplify=simplify,
+    )
+    cap = max(1, int(max_registered_layers))
     with _registry_lock:
         base_url, token = _ensure_server_locked(host=host, port=port)
         _layers_registry[layer_id] = index
+        _layers_registry.move_to_end(layer_id)
+        while len(_layers_registry) > cap:
+            _layers_registry.popitem(last=False)
     encoded_id = quote(layer_id, safe="")
     return {
         "layer_id": layer_id,
@@ -485,6 +625,7 @@ def should_auto_vector_tile(data: Any, threshold_mb: float = 50.0) -> bool:
 
 __all__ = [
     "AUTO_VECTOR_TILE_THRESHOLD_BYTES",
+    "bind_layer_to_widget",
     "register_local_vector_layer",
     "should_auto_vector_tile",
     "start_vector_tile_server",

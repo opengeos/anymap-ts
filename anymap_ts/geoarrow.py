@@ -322,11 +322,499 @@ def _pack_records(
                 lngs.append(fx)
                 lats.append(fy)
                 rv = row.get(radius_column) if radius_column else None
-                radii.append(float(rv) if rv is not None else float(radius))
+                radii.append(_finite_float(rv, radius))
                 if color_values is not None and color_column is not None:
                     color_values.append(row.get(color_column))
                 if props_out is not None:
                     props_out.append(row)
+
+
+def _try_import_numpy() -> Any | None:
+    """Import numpy if available, returning None otherwise."""
+    try:
+        import numpy as np
+
+        return np
+    except ImportError:
+        return None
+
+
+def _infer_lng_lat_columns(
+    cols: list[str],
+    lng_column: str | None,
+    lat_column: str | None,
+) -> tuple[str | None, str | None]:
+    """Infer longitude and latitude column names from an ordered column list."""
+    lc = lng_column or next(
+        (c for c in cols if c.lower() in ("lng", "lon", "longitude", "x")),
+        None,
+    )
+    tc = lat_column or next(
+        (c for c in cols if c.lower() in ("lat", "latitude", "y")),
+        None,
+    )
+    return lc, tc
+
+
+def _pack_numeric_colors_numpy(
+    np: Any,
+    vals: Any,
+    default_rgba: tuple[int, int, int, int],
+    colormap: str,
+) -> bytes:
+    """Vectorized continuous colormap interpolation into packed uint8 RGBA bytes."""
+    n = len(vals)
+    if n == 0:
+        return b""
+    fvals = np.asarray(vals, dtype=np.float64)
+    finite_mask = np.isfinite(fvals)
+    if not bool(np.any(finite_mask)):
+        out = np.empty((n, 4), dtype=np.uint8)
+        out[:] = default_rgba
+        return bytes(out.tobytes())
+
+    ramp = np.asarray(
+        _COLORMAPS.get(colormap.lower(), _COLORMAPS["viridis"]),
+        dtype=np.float64,
+    )
+    vmin = float(np.min(fvals[finite_mask]))
+    vmax = float(np.max(fvals[finite_mask]))
+    span = (vmax - vmin) if vmax > vmin else 1.0
+    safe_vals = np.where(finite_mask, fvals, vmin)
+    t = np.clip((safe_vals - vmin) / span, 0.0, 1.0)
+    pos = t * (len(ramp) - 1)
+    idx = np.minimum(np.floor(pos).astype(np.intp), len(ramp) - 2)
+    frac = (pos - idx)[:, None]
+    c0 = ramp[idx]
+    c1 = ramp[idx + 1]
+    rgb = np.rint(c0 + (c1 - c0) * frac).astype(np.uint8)
+    out = np.empty((n, 4), dtype=np.uint8)
+    out[:, :3] = rgb
+    out[:, 3] = default_rgba[3]
+    if not bool(np.all(finite_mask)):
+        out[~finite_mask] = default_rgba
+    return bytes(out.tobytes())
+
+
+def _resolve_colors_to_bytes_numpy(
+    np: Any,
+    color_values: Any,
+    n: int,
+    default_rgba: tuple[int, int, int, int],
+    colormap: str,
+) -> bytes:
+    """Pack per-point RGBA colors using vectorized NumPy when possible."""
+    if n == 0:
+        return b""
+    if color_values is None:
+        out = np.empty((n, 4), dtype=np.uint8)
+        out[:] = default_rgba
+        return bytes(out.tobytes())
+
+    if isinstance(color_values, np.ndarray):
+        if np.issubdtype(color_values.dtype, np.number) and not np.issubdtype(
+            color_values.dtype, np.bool_
+        ):
+            return _pack_numeric_colors_numpy(np, color_values, default_rgba, colormap)
+        val_list = color_values.tolist()
+    else:
+        val_list = list(color_values)
+
+    rgba_list = _resolve_feature_colors(val_list, n, default_rgba, colormap=colormap)
+    return bytes(np.asarray(rgba_list, dtype=np.uint8).tobytes())
+
+
+def _extract_radii_numpy(
+    np: Any,
+    raw_rad: Any,
+    mask: Any,
+    n: int,
+    default_radius: float,
+) -> Any:
+    """Extract masked float32 radii array with finite fallback to default_radius."""
+    if n == 0:
+        return np.empty(0, dtype="<f4")
+    if raw_rad is None:
+        return np.full(n, float(default_radius), dtype="<f4")
+    if (
+        isinstance(raw_rad, np.ndarray)
+        and np.issubdtype(raw_rad.dtype, np.number)
+        and not np.issubdtype(raw_rad.dtype, np.bool_)
+    ):
+        masked = np.asarray(raw_rad[mask], dtype=np.float64)
+        return np.where(np.isfinite(masked), masked, float(default_radius)).astype(
+            "<f4", copy=False
+        )
+    # Object / nullable / bool column fallback
+    masked_list = (
+        raw_rad[mask].tolist()
+        if isinstance(raw_rad, np.ndarray)
+        else [v for v, keep in zip(raw_rad, mask) if keep]
+    )
+    return np.fromiter(
+        (_finite_float(v, default_radius) for v in masked_list),
+        dtype="<f4",
+        count=n,
+    )
+
+
+def _build_point_result_numpy(
+    np: Any,
+    lngs_np: Any,
+    lats_np: Any,
+    radii_np: Any,
+    color_vals_np: Any,
+    default_rgba: tuple[int, int, int, int],
+    radius: float,
+    colormap: str,
+    col_props: dict[str, list[Any]] | None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Assemble metadata and little-endian binary buffers from NumPy point arrays."""
+    n = int(len(lngs_np))
+    if n > 0:
+        pos_bytes = (
+            np.column_stack((lngs_np, lats_np)).astype("<f8", copy=False).tobytes()
+        )
+        bounds: list[float] | None = [
+            float(np.min(lngs_np)),
+            float(np.min(lats_np)),
+            float(np.max(lngs_np)),
+            float(np.max(lats_np)),
+        ]
+    else:
+        pos_bytes = b""
+        bounds = None
+
+    color_bytes = _resolve_colors_to_bytes_numpy(
+        np, color_vals_np, n, default_rgba, colormap
+    )
+    rad_bytes = np.asarray(radii_np, dtype="<f4").tobytes()
+
+    meta: dict[str, Any] = {
+        "length": n,
+        "geometryType": "Point",
+        "bounds": bounds,
+        "bufferLayout": {
+            "positions": {"index": 0, "dtype": "float64", "size": 2},
+            "colors": {"index": 1, "dtype": "uint8", "size": 4},
+            "radii": {"index": 2, "dtype": "float32", "size": 1},
+        },
+        "defaultColor": list(default_rgba),
+        "defaultRadius": float(radius),
+    }
+    if col_props is not None:
+        meta["properties"] = col_props
+    return meta, [pos_bytes, color_bytes, rad_bytes]
+
+
+def _select_tooltip_keys(
+    all_cols: list[str],
+    tooltip_properties: list[str] | bool | None,
+    exclude: set[str] | None = None,
+) -> list[str]:
+    """Resolve tooltip column names for columnar tables/DataFrames."""
+    if not tooltip_properties:
+        return []
+    excl = exclude or set()
+    if tooltip_properties is True:
+        return [c for c in all_cols if c not in excl][:12]
+    col_set = set(all_cols)
+    return [c for c in tooltip_properties if c in col_set and c not in excl]
+
+
+def _pack_columnar_series_numpy(
+    np: Any,
+    series: Any,
+) -> Any:
+    """Convert a pandas/polars/pyarrow column to a NumPy array without row dicts."""
+    if hasattr(series, "to_numpy"):
+        try:
+            # pandas ExtensionArray / numeric Series with na_value support
+            if hasattr(series, "dtype") and str(getattr(series, "dtype", "")) not in (
+                "object",
+                "string",
+                "category",
+                "bool",
+                "boolean",
+            ):
+                return series.to_numpy(dtype=np.float64, na_value=np.nan)
+        except (TypeError, ValueError):
+            pass
+        try:
+            return series.to_numpy(zero_copy_only=False)
+        except TypeError:
+            return series.to_numpy()
+    return np.asarray(series)
+
+
+def _to_float64_array(np: Any, raw: Any) -> Any:
+    """Coerce a column array to float64, turning None/NA into NaN."""
+    arr = _pack_columnar_series_numpy(np, raw)
+    if np.issubdtype(arr.dtype, np.floating):
+        return arr.astype(np.float64, copy=False)
+    if np.issubdtype(arr.dtype, np.integer):
+        return arr.astype(np.float64, copy=False)
+    # Object / nullable / string array: convert None -> NaN, preserve ValueError on bad strings
+    out = np.empty(len(arr), dtype=np.float64)
+    for i, v in enumerate(arr):
+        if v is None:
+            out[i] = math.nan
+        else:
+            out[i] = float(v)
+    return out
+
+
+def _pack_geoarrow_points_geodataframe_numpy(
+    np: Any,
+    data: Any,
+    default_rgba: tuple[int, int, int, int],
+    radius: float,
+    radius_column: str | None,
+    color_column: str | None,
+    colormap: str,
+    tooltip_properties: list[str] | bool | None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Fast columnar NumPy extraction for GeoDataFrame point geometries."""
+    import shapely
+
+    from .utils import to_wgs84
+
+    gdf = to_wgs84(data)
+    n_rows = len(gdf)
+    if n_rows == 0:
+        return _build_point_result_numpy(
+            np,
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype="<f4"),
+            None,
+            default_rgba,
+            radius,
+            colormap,
+            None,
+        )
+
+    geoms = gdf.geometry.to_numpy()
+    valid_geom = ~shapely.is_missing(geoms) & ~shapely.is_empty(geoms)
+    valid_indices = np.flatnonzero(valid_geom)
+
+    if len(valid_indices) == 0:
+        return _build_point_result_numpy(
+            np,
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype="<f4"),
+            None,
+            default_rgba,
+            radius,
+            colormap,
+            None,
+        )
+
+    valid_geoms = geoms[valid_indices]
+    type_ids = shapely.get_type_id(valid_geoms)
+    if bool(np.all(type_ids == 0)):
+        pts = valid_geoms
+    else:
+        pts = np.where(type_ids == 0, valid_geoms, shapely.centroid(valid_geoms))
+
+    xs = shapely.get_x(pts)
+    ys = shapely.get_y(pts)
+    finite_mask = np.isfinite(xs) & np.isfinite(ys)
+    keep_idx = valid_indices[finite_mask]
+    lngs_np = np.asarray(xs[finite_mask], dtype=np.float64)
+    lats_np = np.asarray(ys[finite_mask], dtype=np.float64)
+    n = len(keep_idx)
+
+    cols = list(gdf.columns)
+    raw_rad = (
+        _pack_columnar_series_numpy(np, gdf[radius_column])
+        if radius_column is not None and radius_column in cols
+        else None
+    )
+    radii_np = _extract_radii_numpy(np, raw_rad, keep_idx, n, radius)
+
+    color_vals_np = None
+    if color_column is not None and color_column in cols:
+        raw_col = _pack_columnar_series_numpy(np, gdf[color_column])
+        color_vals_np = raw_col[keep_idx]
+
+    col_props: dict[str, list[Any]] | None = None
+    if tooltip_properties and n > 0:
+        prop_keys = _select_tooltip_keys(
+            cols, tooltip_properties, exclude={gdf.geometry.name}
+        )
+        if prop_keys:
+            col_props = {
+                k: [_to_json_scalar(v) for v in gdf[k].to_numpy()[keep_idx]]
+                for k in prop_keys
+            }
+
+    return _build_point_result_numpy(
+        np,
+        lngs_np,
+        lats_np,
+        radii_np,
+        color_vals_np,
+        default_rgba,
+        radius,
+        colormap,
+        col_props,
+    )
+
+
+def _pack_geoarrow_points_dataframe_numpy(
+    np: Any,
+    data: Any,
+    lng_column: str | None,
+    lat_column: str | None,
+    default_rgba: tuple[int, int, int, int],
+    radius: float,
+    radius_column: str | None,
+    color_column: str | None,
+    colormap: str,
+    tooltip_properties: list[str] | bool | None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Fast columnar NumPy extraction for pandas or polars DataFrames."""
+    cols = list(data.columns)
+    n_rows = data.height if is_polars_dataframe(data) else len(data)
+    if n_rows == 0:
+        return _build_point_result_numpy(
+            np,
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype="<f4"),
+            None,
+            default_rgba,
+            radius,
+            colormap,
+            None,
+        )
+
+    lc, tc = _infer_lng_lat_columns(cols, lng_column, lat_column)
+    if not lc or not tc:
+        raise ValueError("Could not infer longitude/latitude columns.")
+
+    lng_arr = _to_float64_array(np, data[lc])
+    lat_arr = _to_float64_array(np, data[tc])
+    mask = np.isfinite(lng_arr) & np.isfinite(lat_arr)
+    lngs_np = lng_arr[mask]
+    lats_np = lat_arr[mask]
+    n = int(len(lngs_np))
+
+    raw_rad = (
+        _pack_columnar_series_numpy(np, data[radius_column])
+        if radius_column is not None and radius_column in cols
+        else None
+    )
+    radii_np = _extract_radii_numpy(np, raw_rad, mask, n, radius)
+
+    color_vals_np = None
+    if color_column is not None and color_column in cols:
+        raw_col = _pack_columnar_series_numpy(np, data[color_column])
+        color_vals_np = raw_col[mask]
+
+    col_props: dict[str, list[Any]] | None = None
+    if tooltip_properties and n > 0:
+        prop_keys = _select_tooltip_keys(cols, tooltip_properties)
+        if prop_keys:
+            col_props = {
+                k: [
+                    _to_json_scalar(v)
+                    for v in _pack_columnar_series_numpy(np, data[k])[mask]
+                ]
+                for k in prop_keys
+            }
+
+    return _build_point_result_numpy(
+        np,
+        lngs_np,
+        lats_np,
+        radii_np,
+        color_vals_np,
+        default_rgba,
+        radius,
+        colormap,
+        col_props,
+    )
+
+
+def _pack_geoarrow_points_arrow_numpy(
+    np: Any,
+    data: Any,
+    cols: list[str],
+    lc: str,
+    tc: str,
+    default_rgba: tuple[int, int, int, int],
+    radius: float,
+    radius_column: str | None,
+    color_column: str | None,
+    colormap: str,
+    tooltip_properties: list[str] | bool | None,
+) -> tuple[dict[str, Any], list[bytes]]:
+    """Fast columnar NumPy extraction for PyArrow Table / RecordBatch."""
+    if data.num_rows == 0:
+        return _build_point_result_numpy(
+            np,
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype="<f4"),
+            None,
+            default_rgba,
+            radius,
+            colormap,
+            None,
+        )
+
+    lng_arr = _to_float64_array(np, data.column(lc))
+    lat_arr = _to_float64_array(np, data.column(tc))
+    mask = np.isfinite(lng_arr) & np.isfinite(lat_arr)
+    lngs_np = lng_arr[mask]
+    lats_np = lat_arr[mask]
+    n = int(len(lngs_np))
+
+    raw_rad = (
+        _pack_columnar_series_numpy(np, data.column(radius_column))
+        if radius_column is not None and radius_column in cols
+        else None
+    )
+    radii_np = _extract_radii_numpy(np, raw_rad, mask, n, radius)
+
+    color_vals_np = None
+    if color_column is not None and color_column in cols:
+        raw_col = _pack_columnar_series_numpy(np, data.column(color_column))
+        color_vals_np = raw_col[mask]
+
+    col_props: dict[str, list[Any]] | None = None
+    if tooltip_properties and n > 0:
+        if isinstance(tooltip_properties, list):
+            prop_keys = [c for c in tooltip_properties if c in cols]
+        else:
+            prop_keys = [
+                c
+                for c in cols
+                if c.lower() not in ("geometry", "geom", "wkb_geometry", "wkt")
+            ][:12]
+        if prop_keys:
+            col_props = {
+                k: [
+                    _to_json_scalar(v)
+                    for v in _pack_columnar_series_numpy(np, data.column(k))[mask]
+                ]
+                for k in prop_keys
+            }
+
+    return _build_point_result_numpy(
+        np,
+        lngs_np,
+        lats_np,
+        radii_np,
+        color_vals_np,
+        default_rgba,
+        radius,
+        colormap,
+        col_props,
+    )
 
 
 def pack_geoarrow_points(
@@ -348,15 +836,74 @@ def pack_geoarrow_points(
         - ``buffers[1]``: Uint8 RGBA colors ``[r, g, b, a, ...]``
         - ``buffers[2]``: Float32 per-point radii ``[r0, r1, ...]``
     """
+    default_rgba = _parse_rgba(color)
+
+    if is_duckdb_relation(data):
+        data = data.df()
+
+    np = _try_import_numpy()
+
+    if is_geodataframe(data):
+        if np is not None:
+            try:
+                import shapely  # noqa: F401
+
+                if hasattr(shapely, "get_x") and hasattr(shapely, "get_type_id"):
+                    return _pack_geoarrow_points_geodataframe_numpy(
+                        np,
+                        data,
+                        default_rgba=default_rgba,
+                        radius=radius,
+                        radius_column=radius_column,
+                        color_column=color_column,
+                        colormap=colormap,
+                        tooltip_properties=tooltip_properties,
+                    )
+            except ImportError:
+                pass
+    elif is_polars_dataframe(data) or is_pandas_dataframe(data):
+        if np is not None:
+            return _pack_geoarrow_points_dataframe_numpy(
+                np,
+                data,
+                lng_column=lng_column,
+                lat_column=lat_column,
+                default_rgba=default_rgba,
+                radius=radius,
+                radius_column=radius_column,
+                color_column=color_column,
+                colormap=colormap,
+                tooltip_properties=tooltip_properties,
+            )
+    elif is_arrow_object(data):
+        import pyarrow as pa
+
+        if not isinstance(data, (pa.Table, pa.RecordBatch)):
+            if hasattr(data, "__arrow_c_stream__"):
+                data = pa.RecordBatchReader.from_stream(data).read_all()
+        cols = list(data.column_names)
+        lc, tc = _infer_lng_lat_columns(cols, lng_column, lat_column)
+        if lc and tc and np is not None:
+            return _pack_geoarrow_points_arrow_numpy(
+                np,
+                data,
+                cols=cols,
+                lc=lc,
+                tc=tc,
+                default_rgba=default_rgba,
+                radius=radius,
+                radius_column=radius_column,
+                color_column=color_column,
+                colormap=colormap,
+                tooltip_properties=tooltip_properties,
+            )
+
     lngs: list[float] = []
     lats: list[float] = []
     radii: list[float] = []
     color_vals: list[Any] = []
     props_out: list[dict[str, Any]] = []
     collect_props = bool(tooltip_properties)
-
-    if is_duckdb_relation(data):
-        data = data.df()
 
     if is_geodataframe(data):
         from .utils import to_wgs84
@@ -419,12 +966,7 @@ def pack_geoarrow_points(
             if hasattr(data, "__arrow_c_stream__"):
                 data = pa.RecordBatchReader.from_stream(data).read_all()
         cols = list(data.column_names)
-        lc = lng_column or next(
-            (c for c in cols if c.lower() in ("lng", "lon", "longitude", "x")), None
-        )
-        tc = lat_column or next(
-            (c for c in cols if c.lower() in ("lat", "latitude", "y")), None
-        )
+        lc, tc = _infer_lng_lat_columns(cols, lng_column, lat_column)
         if lc and tc:
             raw_lngs = data.column(lc).to_pylist()
             raw_lats = data.column(tc).to_pylist()
@@ -569,7 +1111,6 @@ def pack_geoarrow_points(
         pos_arr.append(x)
         pos_arr.append(y)
 
-    default_rgba = _parse_rgba(color)
     rgba_list = _resolve_feature_colors(
         color_vals if color_column else None, n, default_rgba, colormap=colormap
     )

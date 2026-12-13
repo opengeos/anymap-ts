@@ -3,6 +3,12 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  createLayerControlPanel,
+  createLegendPanel,
+  normalizeCornerPosition,
+} from '../core/overlayUi';
+import { sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   AtlasControl,
@@ -51,21 +57,6 @@ interface LegendConfig {
   title: string;
   items: LegendItem[];
   position: string;
-}
-
-function sanitizeCssColor(color: unknown, fallback: string): string {
-  if (typeof color !== 'string') return fallback;
-  const trimmed = color.trim();
-  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
-  if (/^(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/+-]+\)$/.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z]{2,24}$/.test(trimmed)) return trimmed;
-  return fallback;
-}
-
-function normalizePosition(pos: unknown, fallback: string): string {
-  const allowed = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right']);
-  const p = typeof pos === 'string' ? pos : fallback;
-  return allowed.has(p) ? p : fallback;
 }
 
 function createSafePopupElement(title: string, body: string): HTMLDivElement {
@@ -572,7 +563,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private handleAddControl(kwargs: Record<string, unknown>): void {
     if (!this.map || !this.atlas) return;
     const type = String(kwargs.type || 'zoom').toLowerCase();
-    const position = normalizePosition(kwargs.position, 'top-right');
+    const position = normalizeCornerPosition(kwargs.position, 'top-right');
     const key = `${type}-${position}`;
     this.handleRemoveControl(key);
 
@@ -608,14 +599,14 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   }
 
   private handleAddLayerControl(position: string): void {
-    this.layerControlPosition = normalizePosition(position, 'top-right');
+    this.layerControlPosition = normalizeCornerPosition(position, 'top-right');
     this.renderLayerControl();
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
     const id = String(kwargs.id || 'legend');
     const title = String(kwargs.title || 'Legend');
-    const position = normalizePosition(kwargs.position, 'bottom-right');
+    const position = normalizeCornerPosition(kwargs.position, 'bottom-right');
     const rawItems = Array.isArray(kwargs.items)
       ? (kwargs.items as Array<Record<string, unknown>>)
       : [];
@@ -709,31 +700,24 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }
-    const panel = document.createElement('div');
-    panel.className = `anymap-azuremaps-panel anymap-azuremaps-pos-${this.layerControlPosition}`;
-    const header = document.createElement('div');
-    header.className = 'anymap-azuremaps-panel-title';
-    header.textContent = 'Layers';
-    panel.appendChild(header);
+    const items = this.layerOrder
+      .map((id) => this.managedLayers.get(id))
+      .filter((entry): entry is ManagedLayerEntry => Boolean(entry))
+      .map((entry) => ({ id: entry.id, visible: entry.visible }));
 
-    for (const id of this.layerOrder) {
-      const entry = this.managedLayers.get(id);
-      if (!entry) continue;
-      const row = document.createElement('label');
-      row.className = 'anymap-azuremaps-layer-row';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = entry.visible;
-      cb.addEventListener('change', () => {
-        entry.visible = cb.checked;
-        entry.layers.forEach((l) => l.setOptions({ visible: cb.checked }));
-      });
-      const span = document.createElement('span');
-      span.textContent = entry.id;
-      row.appendChild(cb);
-      row.appendChild(span);
-      panel.appendChild(row);
-    }
+    const panel = createLayerControlPanel({
+      title: 'Layers',
+      layers: items,
+      className: `anymap-azuremaps-panel anymap-azuremaps-pos-${this.layerControlPosition}`,
+      titleClassName: 'anymap-azuremaps-panel-title',
+      rowClassName: 'anymap-azuremaps-layer-row',
+      onToggle: (id, visible) => {
+        const entry = this.managedLayers.get(id);
+        if (!entry) return;
+        entry.visible = visible;
+        entry.layers.forEach((l) => l.setOptions({ visible }));
+      },
+    });
 
     this.rootEl.appendChild(panel);
     this.layerControlEl = panel;
@@ -747,26 +731,15 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.legendEls.clear();
 
     for (const cfg of this.legends.values()) {
-      const panel = document.createElement('div');
-      panel.className = `anymap-azuremaps-panel anymap-azuremaps-pos-${cfg.position}`;
-      const title = document.createElement('div');
-      title.className = 'anymap-azuremaps-panel-title';
-      title.textContent = cfg.title;
-      panel.appendChild(title);
-
-      for (const item of cfg.items) {
-        const row = document.createElement('div');
-        row.className = 'anymap-azuremaps-legend-row';
-        const swatch = document.createElement('span');
-        swatch.className = 'anymap-azuremaps-legend-swatch';
-        swatch.style.backgroundColor = item.color;
-        const label = document.createElement('span');
-        label.textContent = item.label;
-        row.appendChild(swatch);
-        row.appendChild(label);
-        panel.appendChild(row);
-      }
-
+      const panel = createLegendPanel({
+        title: cfg.title,
+        items: cfg.items,
+        className: `anymap-azuremaps-panel anymap-azuremaps-pos-${cfg.position}`,
+        titleClassName: 'anymap-azuremaps-panel-title',
+        rowClassName: 'anymap-azuremaps-legend-row',
+        swatchClassName: 'anymap-azuremaps-legend-swatch',
+        defaultColor: '#0078d4',
+      });
       this.rootEl.appendChild(panel);
       this.legendEls.set(cfg.id, panel);
     }

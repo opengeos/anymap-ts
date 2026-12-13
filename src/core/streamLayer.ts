@@ -93,6 +93,7 @@ export class StreamLayerInstance {
   private trails = new Map<string, [number, number][]>();
   private ws: WebSocket | null = null;
   private eventSource: EventSource | null = null;
+  private pendingRafId: number | null = null;
   private disposed = false;
 
   constructor(options: StreamLayerOptions) {
@@ -194,8 +195,34 @@ export class StreamLayerInstance {
       }
     }
 
-    this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+    this.scheduleUpdate();
     return incoming.length;
+  }
+
+  private scheduleUpdate(): void {
+    if (this.disposed) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (this.pendingRafId !== null) return;
+      this.pendingRafId = requestAnimationFrame(() => {
+        this.pendingRafId = null;
+        if (!this.disposed) {
+          this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+        }
+      });
+    } else {
+      this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+    }
+  }
+
+  /** Immediately flush any queued animation-frame update callback. */
+  public flush(): void {
+    if (this.pendingRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
+    if (!this.disposed) {
+      this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+    }
   }
 
   public getFeatureCollection(): FeatureCollection {
@@ -224,12 +251,16 @@ export class StreamLayerInstance {
     this.byId.clear();
     this.trails.clear();
     if (!this.disposed) {
-      this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+      this.scheduleUpdate();
     }
   }
 
   public dispose(): void {
     this.disposed = true;
+    if (this.pendingRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
     try {
       this.ws?.close();
     } catch {
