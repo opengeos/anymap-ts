@@ -266,3 +266,5 @@ docs/echarts/*.md
 docs/echarts/*_files/
 docs/geolibre/*.md
 docs/geolibre/*_files/
+docs/showcase/*.md
+docs/showcase/*_files/

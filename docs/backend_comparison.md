@@ -1,6 +1,6 @@
 # Which Backend Should I Choose?
 
-`anymap-ts` ships sixteen distinct mapping backends behind a consistent Python widget API. Use this guide and capability matrix to choose the best engine for your project.
+`anymap-ts` ships sixteen distinct mapping backends behind a consistent Python widget API. Use this guide and capability matrix to choose the best engine for your project, or try all sixteen side by side in the [All Backends Showcase](showcase/all_backends.md) notebook.
 
 ## Quick Decision Guide
 
