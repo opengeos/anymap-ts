@@ -330,6 +330,8 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
     // Layer management
     this.registerMethod('removeDeckLayer', this.handleRemoveLayer.bind(this));
     this.registerMethod('removeLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('removeArcLayer', this.handleRemoveLayer.bind(this));
+    this.registerMethod('removePointCloudLayer', this.handleRemoveLayer.bind(this));
     this.registerMethod('updateDeckLayer', this.handleUpdateDeckLayer.bind(this));
     this.registerMethod('setDeckLayerVisibility', this.handleSetLayerVisibility.bind(this));
     this.registerMethod('setVisibility', this.handleSetLayerVisibility.bind(this));

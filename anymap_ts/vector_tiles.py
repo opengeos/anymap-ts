@@ -328,7 +328,7 @@ class _SpatialLayerIndex:
         return raw
 
 
-_registry_lock = threading.Lock()
+_registry_lock = threading.RLock()
 _layers_registry: OrderedDict[str, _SpatialLayerIndex] = OrderedDict()
 _tile_server: socketserver.TCPServer | None = None
 _tile_server_url: str | None = None

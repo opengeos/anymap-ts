@@ -1610,6 +1610,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         """Remove a data layer or basemap by ID."""
         self.remove_deck_layer(layer_id)
 
+    def remove_arc_layer(self, layer_id: str) -> None:
+        """Remove an arc layer by ID."""
+        self.remove_deck_layer(layer_id)
+
+    def remove_point_cloud_layer(self, layer_id: str) -> None:
+        """Remove a point cloud layer by ID."""
+        self.remove_deck_layer(layer_id)
+
     def update_deck_layer(self, layer_id: str, **kwargs) -> None:
         """Update properties on an existing deck.gl layer.
 

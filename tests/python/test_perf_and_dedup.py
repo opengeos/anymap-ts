@@ -40,8 +40,10 @@ from anymap_ts.mixins.deck_overlay import GLDeckOverlayMixin
 from anymap_ts.styling import dot_density_data
 from anymap_ts.vector_tiles import (
     _layers_registry,
+    _registry_lock,
     _SpatialLayerIndex,
     bind_layer_to_widget,
+    unregister_local_vector_layer,
 )
 
 
@@ -153,6 +155,31 @@ class TestVectorizedGeoArrowPacking:
         coords = struct.unpack("<4d", bufs_mix[0])
         assert coords == pytest.approx((-122.5, 37.5, -121.0, 38.0))
         assert meta_mix["properties"] == {"name": ["pt", "poly"]}
+
+    def test_explicit_missing_lng_lat_columns_raise_value_error(self, monkeypatch):
+        pa = pytest.importorskip("pyarrow")
+        df = pd.DataFrame({"lng": [-122.4, -74.0], "lat": [37.8, 40.7]})
+        tbl = pa.Table.from_pandas(df, preserve_index=False)
+        records = [{"lng": -122.4, "lat": 37.8}]
+
+        for data in (df, tbl, records):
+            with pytest.raises(ValueError, match="missing_x"):
+                pack_geoarrow_points(data, lng_column="missing_x", lat_column="lat")
+            with pytest.raises(ValueError, match="missing_y"):
+                pack_geoarrow_points(data, lng_column="lng", lat_column="missing_y")
+
+        # Pure-Python fallback matches the exact same ValueError contract
+        monkeypatch.setattr("anymap_ts.geoarrow._try_import_numpy", lambda: None)
+        with pytest.raises(ValueError, match="missing_x"):
+            pack_geoarrow_points(df, lng_column="missing_x", lat_column="lat")
+
+        # _extract_radii_numpy handles non-ndarray inputs with integer index masks
+        from anymap_ts.geoarrow import _extract_radii_numpy
+
+        radii = _extract_radii_numpy(
+            np, [2.0, None, 9.0], np.array([0, 2], dtype=np.intp), 2, 5.0
+        )
+        assert radii.tolist() == pytest.approx([2.0, 9.0])
 
 
 class TestFastCallValidation:
@@ -500,6 +527,28 @@ class TestVectorTileServerUpgrades:
         finally:
             stop_vector_tile_server()
 
+    def test_registry_lock_is_reentrant_for_gc_finalizers(self):
+        fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+                    "properties": {},
+                }
+            ],
+        }
+        try:
+            register_local_vector_layer("reentrant-layer", fc)
+            assert "reentrant-layer" in _layers_registry
+            # Simulate a GC weakref finalizer invoking unregister on the same thread
+            # while _registry_lock is already held
+            with _registry_lock:
+                unregister_local_vector_layer("reentrant-layer")
+            assert "reentrant-layer" not in _layers_registry
+        finally:
+            stop_vector_tile_server()
+
 
 class TestViewshedDotDensityAndDeckDedup:
     """Verify O(N) viewshed, prepared dot density, and DeckGLMap mixin deduplication."""
@@ -524,6 +573,104 @@ class TestViewshedDotDensityAndDeckDedup:
         assert res_with["visible_mask"][12][20] is False
         # Cells in front of the ridge (within Earth horizon for 25m tower) must be visible
         assert res_with["visible_mask"][12][10] is True
+
+    def test_viewshed_exact_agreement_with_brute_force_reference(self):
+        rng = np.random.default_rng(123)
+        rows, cols = 29, 31
+        yy, xx = np.mgrid[0:rows, 0:cols]
+        # Complex terrain with two ridges, a valley, random relief, and NaN holes
+        dem = (
+            150.0
+            + 80.0 * np.sin(xx / 3.5) * np.cos(yy / 4.0)
+            + 140.0 * np.exp(-((xx - 19.0) ** 2) / 6.0)
+            - 70.0 * np.exp(-((yy - 14.0) ** 2) / 8.0)
+            + rng.normal(0.0, 12.0, (rows, cols))
+        )
+        dem[5, 10] = np.nan
+        dem[14, 18] = np.nan
+        bounds = [-122.5, 37.5, -122.0, 38.0]
+        obs_lng, obs_lat = -122.36, 37.76
+
+        def _brute_force_viewshed(
+            elev: np.ndarray,
+            bnds: list[float],
+            olng: float,
+            olat: float,
+            obs_h: float,
+            tgt_h: float,
+            max_dist: float | None,
+            curv: bool,
+        ) -> list[list[bool]]:
+            west, south, east, north = map(float, bnds)
+            r_cnt, c_cnt = elev.shape
+            dx_deg = (east - west) / c_cnt
+            dy_deg = (north - south) / r_cnt
+            mid_lat = 0.5 * (south + north)
+            m_lat = 111_320.0
+            m_lng = 111_320.0 * max(0.01, math.cos(math.radians(mid_lat)))
+            oc = int(max(0, min(c_cnt - 1, math.floor((olng - west) / dx_deg))))
+            orow = int(max(0, min(r_cnt - 1, math.floor((north - olat) / dy_deg))))
+            oz = float(elev[orow, oc]) + obs_h
+            eff_r = 6_371_008.8 / (1.0 - 0.13)
+            vis = np.zeros((r_cnt, c_cnt), dtype=bool)
+            vis[orow, oc] = True
+            for r in range(r_cnt):
+                lat = north - (r + 0.5) * dy_deg
+                dy_m = (lat - olat) * m_lat
+                for c in range(c_cnt):
+                    if r == orow and c == oc:
+                        continue
+                    tg = elev[r, c]
+                    if not math.isfinite(tg):
+                        continue
+                    lng = west + (c + 0.5) * dx_deg
+                    dist_m = math.hypot((lng - olng) * m_lng, dy_m)
+                    if max_dist is not None and dist_m > max_dist:
+                        continue
+                    if dist_m <= 1e-6:
+                        vis[r, c] = True
+                        continue
+                    c_tgt = (dist_m * dist_m) / (2.0 * eff_r) if curv else 0.0
+                    t_slope = (float(tg) + tgt_h - c_tgt - oz) / dist_m
+                    dr = r - orow
+                    dc = c - oc
+                    steps = max(abs(dr), abs(dc))
+                    if steps <= 1:
+                        vis[r, c] = True
+                        continue
+                    blocked = False
+                    for k in range(1, steps):
+                        frac = k / steps
+                        sr = int(np.rint(orow + dr * frac))
+                        sc = int(np.rint(oc + dc * frac))
+                        sv = elev[sr, sc]
+                        if not math.isfinite(sv):
+                            continue
+                        sd = dist_m * frac
+                        cs = (sd * sd) / (2.0 * eff_r) if curv else 0.0
+                        if (float(sv) - cs - oz) / sd > t_slope:
+                            blocked = True
+                            break
+                    if not blocked:
+                        vis[r, c] = True
+            return vis.tolist()
+
+        for earth_curv, max_dist in ((True, None), (False, 25_000.0)):
+            actual = compute_viewshed(
+                dem,
+                bounds,
+                obs_lng,
+                obs_lat,
+                observer_height=20.0,
+                target_height=3.0,
+                max_distance_m=max_dist,
+                earth_curvature=earth_curv,
+                include_geojson=False,
+            )
+            expected = _brute_force_viewshed(
+                dem, bounds, obs_lng, obs_lat, 20.0, 3.0, max_dist, earth_curv
+            )
+            assert actual["visible_mask"] == expected
 
     def test_dot_density_prepared_polygon_containment(self):
         shapely_geom = pytest.importorskip("shapely.geometry")
@@ -567,3 +714,12 @@ class TestViewshedDotDensityAndDeckDedup:
         assert "arc1" in m._deck_layers
         m.remove_arc_layer("arc1")
         assert "arc1" not in m._deck_layers
+        assert m._js_calls[-1]["method"] == "removeDeckLayer"
+        assert m._js_calls[-1]["args"] == ["arc1"]
+
+        m.add_point_cloud_layer([{"position": [0, 0, 10]}], name="pc1")
+        assert "pc1" in m._deck_layers
+        m.remove_point_cloud_layer("pc1")
+        assert "pc1" not in m._deck_layers
+        assert m._js_calls[-1]["method"] == "removeDeckLayer"
+        assert m._js_calls[-1]["args"] == ["pc1"]

@@ -49,15 +49,23 @@ export const COLOR_RAMPS: Record<string, string[]> = {
 
 /**
  * Look up a named color ramp safely (immune to Object.prototype properties).
+ * Returns a fresh shallow copy so caller mutations do not alter shared palettes.
  */
-export function getColorRamp(name: unknown, fallback: string = 'viridis'): string[] {
+export function getColorRamp(
+  name: unknown,
+  fallback: string = 'viridis',
+  ramps: Record<string, string[]> = COLOR_RAMPS,
+): string[] {
   const key = typeof name === 'string' ? name.toLowerCase() : fallback;
-  if (Object.prototype.hasOwnProperty.call(COLOR_RAMPS, key)) {
-    return COLOR_RAMPS[key];
+  if (Object.prototype.hasOwnProperty.call(ramps, key)) {
+    return [...ramps[key]];
   }
-  return Object.prototype.hasOwnProperty.call(COLOR_RAMPS, fallback)
-    ? COLOR_RAMPS[fallback]
-    : COLOR_RAMPS.viridis;
+  if (Object.prototype.hasOwnProperty.call(ramps, fallback)) {
+    return [...ramps[fallback]];
+  }
+  return Object.prototype.hasOwnProperty.call(ramps, 'viridis')
+    ? [...ramps.viridis]
+    : [...COLOR_RAMPS.viridis];
 }
 
 /**

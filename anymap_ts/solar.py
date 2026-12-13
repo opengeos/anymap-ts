@@ -160,8 +160,8 @@ def compute_viewshed(
 ) -> dict[str, Any]:
     """Compute a 3D line-of-sight viewshed over a 2D elevation grid (DEM).
 
-    Uses O(N) perimeter ray-marching with a running maximum elevation angle
-    along rays from the observer to every grid boundary cell.
+    Uses vectorized ring-by-ring exact line-of-sight horizon elevation angle
+    comparisons from the observer to every in-range DEM cell.
 
     Args:
         elevations: 2D array-like of elevation values in meters (row 0 = north,
@@ -244,11 +244,6 @@ def compute_viewshed(
         else np.zeros((rows, cols), dtype=np.float64)
     )
     safe_dist = np.where(dist_grid > 1e-6, dist_grid, 1.0)
-    ground_slope_grid = np.where(
-        finite_grid & (dist_grid > 1e-6),
-        (dem - curv_grid - obs_z) / safe_dist,
-        -np.inf,
-    )
     target_slope_grid = np.where(
         finite_grid & (dist_grid > 1e-6),
         (dem + tgt_h - curv_grid - obs_z) / safe_dist,
@@ -260,81 +255,52 @@ def compute_viewshed(
     # Any finite, in-range cell essentially co-located with the observer is visible
     visible |= finite_grid & in_range_grid & (dist_grid <= 1e-6)
 
-    # Build perimeter target coordinates (top, bottom, left, right borders)
-    top_r = np.zeros(cols, dtype=np.intp)
-    top_c = np.arange(cols, dtype=np.intp)
-    bot_r = np.full(cols, rows - 1, dtype=np.intp)
-    bot_c = np.arange(cols, dtype=np.intp)
-    if rows > 2:
-        left_r = np.arange(1, rows - 1, dtype=np.intp)
-        left_c = np.zeros(rows - 2, dtype=np.intp)
-        right_r = np.arange(1, rows - 1, dtype=np.intp)
-        right_c = np.full(rows - 2, cols - 1, dtype=np.intp)
-        perim_r = np.concatenate((top_r, bot_r, left_r, right_r))
-        perim_c = np.concatenate((top_c, bot_c, left_c, right_c))
-    else:
-        perim_r = np.concatenate((top_r, bot_r))
-        perim_c = np.concatenate((top_c, bot_c))
+    # Chebyshev ring distance from observer; ring 1 has no intervening cells
+    rr_idx, cc_idx = np.ogrid[:rows, :cols]
+    cheb_grid = np.maximum(np.abs(rr_idx - obs_row), np.abs(cc_idx - obs_col))
+    visible |= (cheb_grid == 1) & finite_grid & in_range_grid
 
-    dr = perim_r - obs_row
-    dc = perim_c - obs_col
-    ray_steps = np.maximum(np.abs(dr), np.abs(dc))
-    valid_rays = ray_steps > 0
-    dr = dr[valid_rays].astype(np.float64)
-    dc = dc[valid_rays].astype(np.float64)
-    ray_steps = ray_steps[valid_rays]
+    # Vectorized exact line-of-sight evaluation grouped by Chebyshev ring (steps >= 2)
+    cand_mask = (cheb_grid >= 2) & finite_grid & in_range_grid & (dist_grid > 1e-6)
+    cand_r, cand_c = np.nonzero(cand_mask)
+    if len(cand_r) > 0:
+        cand_steps = cheb_grid[cand_r, cand_c]
+        order = np.argsort(cand_steps, kind="mergesort")
+        cand_r = cand_r[order]
+        cand_c = cand_c[order]
+        cand_steps = cand_steps[order]
+        unique_steps, starts, counts = np.unique(
+            cand_steps, return_index=True, return_counts=True
+        )
+        inv_2r = (1.0 / (2.0 * eff_earth_r)) if earth_curvature else 0.0
+        max_batch_elems = 2_000_000
 
-    n_rays = len(ray_steps)
-    if n_rays > 0:
-        max_steps = int(np.max(ray_steps))
-        step_dr = dr / ray_steps
-        step_dc = dc / ray_steps
-        max_slope = np.full(n_rays, -np.inf, dtype=np.float64)
-        visited = np.zeros((rows, cols), dtype=bool)
-        visited[obs_row, obs_col] = True
-
-        # Vectorized O(N) ray march: advance all perimeter rays step-by-step
-        for s in range(1, max_steps + 1):
-            active = s <= ray_steps
-            sr = np.rint(obs_row + step_dr[active] * s).astype(np.intp)
-            sc = np.rint(obs_col + step_dc[active] * s).astype(np.intp)
-            visited[sr, sc] = True
-
-            fin = finite_grid[sr, sc]
-            in_rng = in_range_grid[sr, sc]
-            t_slope = target_slope_grid[sr, sc]
-            g_slope = ground_slope_grid[sr, sc]
-            cur_max = max_slope[active]
-
-            hit = fin & in_rng & (t_slope >= cur_max)
-            if bool(np.any(hit)):
-                visible[sr[hit], sc[hit]] = True
-
-            # Update running horizon slope only for finite terrain cells
-            max_slope[active] = np.where(fin, np.maximum(cur_max, g_slope), cur_max)
-
-        # Cover any rare interior cells missed by discrete perimeter rounding
-        missed = (~visited) & finite_grid & in_range_grid & (dist_grid > 1e-6)
-        if bool(np.any(missed)):
-            mr, mc = np.nonzero(missed)
-            for r_val, c_val in zip(mr.tolist(), mc.tolist()):
-                steps_m = max(abs(r_val - obs_row), abs(c_val - obs_col))
-                if steps_m <= 1:
-                    visible[r_val, c_val] = True
-                    continue
-                fracs = np.arange(1, steps_m, dtype=np.float64) / steps_m
-                sr_m = np.rint(obs_row + (r_val - obs_row) * fracs).astype(np.intp)
-                sc_m = np.rint(obs_col + (c_val - obs_col) * fracs).astype(np.intp)
-                fin_m = finite_grid[sr_m, sc_m]
-                if not bool(np.any(fin_m)):
-                    visible[r_val, c_val] = True
-                elif not bool(
-                    np.any(
-                        ground_slope_grid[sr_m[fin_m], sc_m[fin_m]]
-                        > target_slope_grid[r_val, c_val]
-                    )
-                ):
-                    visible[r_val, c_val] = True
+        for s, start, count in zip(
+            unique_steps.tolist(), starts.tolist(), counts.tolist()
+        ):
+            fracs = np.arange(1, s, dtype=np.float64)[None, :] / s
+            chunk_rows = max(1, max_batch_elems // max(1, s - 1))
+            for offset in range(0, count, chunk_rows):
+                end = min(count, offset + chunk_rows)
+                rr_s = cand_r[start + offset : start + end]
+                cc_s = cand_c[start + offset : start + end]
+                dr = (rr_s - obs_row).astype(np.float64)[:, None]
+                dc = (cc_s - obs_col).astype(np.float64)[:, None]
+                sr = np.rint(obs_row + dr * fracs).astype(np.intp)
+                sc = np.rint(obs_col + dc * fracs).astype(np.intp)
+                samples = dem[sr, sc]
+                fin = np.isfinite(samples)
+                s_dist = dist_grid[rr_s, cc_s][:, None] * fracs
+                if earth_curvature:
+                    s_slopes = (samples - (s_dist * s_dist) * inv_2r - obs_z) / s_dist
+                else:
+                    s_slopes = (samples - obs_z) / s_dist
+                s_slopes = np.where(fin, s_slopes, -np.inf)
+                max_intervening = np.max(s_slopes, axis=1)
+                t_slopes = target_slope_grid[rr_s, cc_s]
+                vis_s = ~(max_intervening > t_slopes)
+                if bool(np.any(vis_s)):
+                    visible[rr_s[vis_s], cc_s[vis_s]] = True
 
     geojson_out: dict[str, Any] | None = None
     if include_geojson:

@@ -26,7 +26,7 @@ import {
   createLegendPanel,
   normalizeCornerPosition,
 } from '../core/overlayUi';
-import { COLOR_RAMPS, getColorRamp } from '../utils/colors';
+import { getColorRamp } from '../utils/colors';
 import { escapeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import './echarts.css';
@@ -148,7 +148,16 @@ function computeGeoJsonBounds(
   return [minLng, minLat, maxLng, maxLat];
 }
 
-export const ECHARTS_COLOR_SCALES: Record<string, string[]> = COLOR_RAMPS;
+export const ECHARTS_COLOR_SCALES: Record<string, string[]> = {
+  viridis: ['#440154', '#3b528b', '#21918c', '#5ec962', '#fde725'],
+  plasma: ['#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921'],
+  blues: ['#eff6ff', '#bfdbfe', '#60a5fa', '#2563eb', '#1e3a8a'],
+  reds: ['#fef2f2', '#fecaca', '#f87171', '#dc2626', '#7f1d1d'],
+  greens: ['#f0fdf4', '#bbf7d0', '#4ade80', '#16a34a', '#14532d'],
+  ylorrd: ['#ffffcc', '#fed976', '#fd8d3c', '#e31a1c', '#800026'],
+  spectral: ['#3288bd', '#66c2a5', '#fee08b', '#f46d43', '#d53e4f'],
+  teal: ['#0f172a', '#155e75', '#0891b2', '#22d3ee', '#cffafe'],
+};
 
 const FALLBACK_WORLD_BOUNDS_GEOJSON: GeoJsonCollectionLike = {
   type: 'FeatureCollection',
@@ -176,7 +185,7 @@ function resolveColorScale(cmap: unknown, colors: unknown): string[] {
   if (Array.isArray(colors) && colors.length >= 2) {
     return colors.map((c) => sanitizeCssColor(c, '#38bdf8'));
   }
-  return getColorRamp(cmap, 'viridis');
+  return getColorRamp(cmap, 'viridis', ECHARTS_COLOR_SCALES);
 }
 
 function toStrictFiniteNumber(value: unknown): number {

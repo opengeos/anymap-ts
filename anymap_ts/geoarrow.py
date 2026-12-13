@@ -316,6 +316,16 @@ def _pack_records(
     if not records:
         return
     cols = list(records[0].keys())
+    if lng_column is not None and lng_column not in cols:
+        if not any(lng_column in r for r in records):
+            raise ValueError(
+                f"Longitude column {lng_column!r} not found in records: {cols}"
+            )
+    if lat_column is not None and lat_column not in cols:
+        if not any(lat_column in r for r in records):
+            raise ValueError(
+                f"Latitude column {lat_column!r} not found in records: {cols}"
+            )
     lc = lng_column or next(
         (c for c in cols if c.lower() in ("lng", "lon", "longitude", "x")),
         None,
@@ -358,7 +368,14 @@ def _infer_lng_lat_columns(
     lng_column: str | None,
     lat_column: str | None,
 ) -> tuple[str | None, str | None]:
-    """Infer longitude and latitude column names from an ordered column list."""
+    """Infer and validate longitude and latitude column names from a column list."""
+    col_set = set(cols)
+    if lng_column is not None and lng_column not in col_set:
+        raise ValueError(
+            f"Longitude column {lng_column!r} not found in columns: {cols}"
+        )
+    if lat_column is not None and lat_column not in col_set:
+        raise ValueError(f"Latitude column {lat_column!r} not found in columns: {cols}")
     lc = lng_column or next(
         (c for c in cols if c.lower() in ("lng", "lon", "longitude", "x")),
         None,
@@ -459,12 +476,13 @@ def _extract_radii_numpy(
         return np.where(np.isfinite(masked), masked, float(default_radius)).astype(
             "<f4", copy=False
         )
-    # Object / nullable / bool column fallback
-    masked_list = (
-        raw_rad[mask].tolist()
+    # Object / nullable / bool column fallback (works for both boolean masks and index arrays)
+    arr = (
+        raw_rad
         if isinstance(raw_rad, np.ndarray)
-        else [v for v, keep in zip(raw_rad, mask) if keep]
+        else np.asarray(raw_rad, dtype=object)
     )
+    masked_list = arr[mask].tolist()
     return np.fromiter(
         (_finite_float(v, default_radius) for v in masked_list),
         dtype="<f4",
@@ -1105,14 +1123,36 @@ def pack_geoarrow_points(
                 if collect_props:
                     props_out.append(props)
     elif isinstance(data, list):
+        dict_items = [item for item in data if isinstance(item, dict)]
+        if dict_items:
+            if lng_column is not None and not any(
+                lng_column in item for item in dict_items
+            ):
+                raise ValueError(
+                    f"Longitude column {lng_column!r} not found in records: "
+                    f"{list(dict_items[0].keys())}"
+                )
+            if lat_column is not None and not any(
+                lat_column in item for item in dict_items
+            ):
+                raise ValueError(
+                    f"Latitude column {lat_column!r} not found in records: "
+                    f"{list(dict_items[0].keys())}"
+                )
         for item in data:
             if isinstance(item, dict):
-                x = item.get(lng_column or "lng")
-                if x is None:
-                    x = item.get("lon", item.get("longitude"))
-                y = item.get(lat_column or "lat")
-                if y is None:
-                    y = item.get("latitude")
+                if lng_column is not None:
+                    x = item.get(lng_column)
+                else:
+                    x = item.get("lng")
+                    if x is None:
+                        x = item.get("lon", item.get("longitude"))
+                if lat_column is not None:
+                    y = item.get(lat_column)
+                else:
+                    y = item.get("lat")
+                    if y is None:
+                        y = item.get("latitude")
                 if x is not None and y is not None:
                     try:
                         fx, fy = float(x), float(y)

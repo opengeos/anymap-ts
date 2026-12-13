@@ -762,6 +762,7 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
         { type: 'Feature', geometry: { type: 'Point', coordinates: [3, 4] }, properties: { unit: 'a' } },
       ],
     });
+    (r.streamLayers as Map<string, { flush: () => void }>).get('mb-stream')!.flush();
     expect(sources.get('mb-stream')!.setData).toHaveBeenCalled();
 
     // Style change wipes sources/layers; style.load restores stream + trail with latest data
