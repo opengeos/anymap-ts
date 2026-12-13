@@ -53,7 +53,7 @@
     "@duckdb/duckdb-wasm": "^1.32.0",
     "@dvt3d/maplibre-three-plugin": "^1.7.1",
     "@geoman-io/maplibre-geoman-free": "^0.10.10",
-    "@loaders.gl/core": "^4.5.5",
+    "@loaders.gl/core": "^5.0.6",
     "@loaders.gl/gltf": "^4.5.5",
     "@loaders.gl/obj": "^4.5.5",
     "@mapbox/mapbox-gl-draw": "^1.5.1",
