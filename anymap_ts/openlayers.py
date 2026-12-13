@@ -7,7 +7,7 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .ogc import OGCMixin
 from .utils import (
@@ -1132,10 +1132,10 @@ class OpenLayersMap(OGCMixin, MapWidget):
             "rotation": self.rotation,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "sources": self._sources,
-            "controls": self._controls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
             "draw_data": self._draw_data,
-            "js_calls": self._js_calls,
+            "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

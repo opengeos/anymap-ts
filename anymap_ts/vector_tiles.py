@@ -20,12 +20,19 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-_ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+from ._http_security import (
+    LOOPBACK_HOSTS,
+    is_loopback_host,
+    validate_loopback_host_header,
+    validate_loopback_origin,
+)
+
+_ALLOWED_HOSTS: frozenset[str] = LOOPBACK_HOSTS
 _MAX_ZOOM = 30
 
 
 def _is_loopback_host(host: str) -> bool:
-    return host.strip().lower() in _ALLOWED_HOSTS
+    return is_loopback_host(host)
 
 
 def _tile_to_bbox(z: int, x: int, y: int) -> tuple[float, float, float, float]:
@@ -206,22 +213,14 @@ class _VectorTileHandler(http.server.BaseHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
             return None
-        parsed = urlsplit(origin)
-        host = (parsed.hostname or "").lower()
-        if host in ("127.0.0.1", "localhost", "::1"):
+        if validate_loopback_origin(origin):
             return origin
         return ""
 
     def _check_host_and_origin(self) -> tuple[bool, str | None]:
-        host_header = (self.headers.get("Host") or "").strip().lower()
-        if host_header:
-            if host_header.startswith("["):
-                hostname = host_header.split("]", 1)[0] + "]"
-            else:
-                hostname = host_header.split(":", 1)[0]
-            if hostname not in _ALLOWED_HOSTS:
-                self.send_error(403, "Forbidden Host header")
-                return False, None
+        if not validate_loopback_host_header(self.headers.get("Host")):
+            self.send_error(403, "Forbidden Host header")
+            return False, None
         origin = self._allowed_origin()
         if origin == "":
             self.send_error(403, "Forbidden Origin header")

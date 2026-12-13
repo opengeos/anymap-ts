@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import json
+import math
 import urllib.request
 from typing import Any
+
+from ._http_security import (
+    open_validated_url,
+    read_response_bounded,
+    validate_http_url_scheme,
+)
+from .utils import _FETCH_URL_VALIDATOR
 
 
 def search_stac_catalog(
@@ -32,16 +40,18 @@ def search_stac_catalog(
         GeoJSON FeatureCollection of matched STAC items with ``stac_id``,
         ``collection``, ``datetime``, and ``assets`` metadata on each feature.
     """
-    base = catalog_url.rstrip("/")
+    base = catalog_url.strip().rstrip("/")
     search_url = base if base.endswith("/search") else f"{base}/search"
-    if not search_url.startswith(("http://", "https://")):
-        raise ValueError(f"Unsupported STAC catalog URL scheme: {catalog_url!r}")
+    search_url = validate_http_url_scheme(search_url)
 
     body: dict[str, Any] = {"limit": max(1, int(limit))}
     if bbox is not None:
         if len(bbox) != 4:
             raise ValueError("bbox must contain 4 numbers: [west, south, east, north]")
-        body["bbox"] = [float(v) for v in bbox]
+        coords = [float(v) for v in bbox]
+        if not all(math.isfinite(c) for c in coords):
+            raise ValueError("bbox coordinates must be finite numbers")
+        body["bbox"] = coords
     if collections:
         body["collections"] = list(collections)
     if datetime:
@@ -58,8 +68,9 @@ def search_stac_catalog(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+    validator = _FETCH_URL_VALIDATOR.get()
+    with open_validated_url(req, timeout=timeout, validator=validator) as resp:
+        raw = json.loads(read_response_bounded(resp).decode("utf-8"))
 
     return normalize_stac_response(raw)
 

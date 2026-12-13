@@ -17,7 +17,8 @@ import { StateManager } from '../core/StateManager';
 import { unpackGeoArrow, binaryToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
-import { escapeHtml } from '../utils/html';
+import { wrapWithContrastStyle } from '../gl/popupHelpers';
+import { escapeHtml, sanitizeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   ControlPosition,
@@ -1183,6 +1184,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     tooltip: string,
     scale: number,
     tooltipMaxWidth: string,
+    allowHtml: boolean = false,
   ): void {
     if (!this.map) return;
     const tooltipPopup = new this.gl.Popup({
@@ -1191,7 +1193,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       maxWidth: tooltipMaxWidth,
       offset: [0, -30 * scale],
       anchor: 'bottom',
-    }).setHTML(tooltip);
+    }).setHTML(wrapWithContrastStyle(tooltip, allowHtml));
 
     const markerElement = marker.getElement();
     markerElement.addEventListener('mouseenter', () => {
@@ -1215,6 +1217,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const popupMaxWidth = (kwargs.popupMaxWidth as string) || '240px';
     const tooltipMaxWidth = (kwargs.tooltipMaxWidth as string) || '240px';
     const draggable = (kwargs.draggable as boolean) || false;
+    const allowHtml = Boolean(kwargs.allowHtml);
 
     if (this.markersMap.has(id) || this.markerGroupsMap.has(id)) {
       this.handleRemoveMarker([id], {});
@@ -1223,10 +1226,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const marker = new this.gl.Marker({ color, scale, draggable }).setLngLat([lng, lat]);
 
     if (popup) {
-      marker.setPopup(new this.gl.Popup({ maxWidth: popupMaxWidth }).setHTML(popup));
+      marker.setPopup(
+        new this.gl.Popup({ maxWidth: popupMaxWidth }).setHTML(
+          wrapWithContrastStyle(popup, allowHtml),
+        ),
+      );
     }
     if (tooltip) {
-      this.attachMarkerTooltip(marker, [lng, lat], tooltip, scale, tooltipMaxWidth);
+      this.attachMarkerTooltip(marker, [lng, lat], tooltip, scale, tooltipMaxWidth, allowHtml);
     }
 
     marker.addTo(this.map);
@@ -1244,12 +1251,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       scale?: number;
       popupMaxWidth?: string;
       tooltipMaxWidth?: string;
+      allowHtml?: boolean;
     }>;
     const color = (kwargs.color as string) || '#3388ff';
     const defaultScale = (kwargs.scale as number) ?? 1.0;
     const defaultPopupMaxWidth = (kwargs.popupMaxWidth as string) || '240px';
     const defaultTooltipMaxWidth = (kwargs.tooltipMaxWidth as string) || '240px';
     const draggable = (kwargs.draggable as boolean) || false;
+    const defaultAllowHtml = Boolean(kwargs.allowHtml);
     if (!markers || !Array.isArray(markers)) return;
 
     if (this.markersMap.has(id) || this.markerGroupsMap.has(id)) {
@@ -1263,13 +1272,25 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       const scale = m.scale ?? defaultScale;
       const popupMaxWidth = m.popupMaxWidth || defaultPopupMaxWidth;
       const tooltipMaxWidth = m.tooltipMaxWidth || defaultTooltipMaxWidth;
+      const markerAllowHtml = m.allowHtml !== undefined ? Boolean(m.allowHtml) : defaultAllowHtml;
 
       const marker = new this.gl.Marker({ color, scale, draggable }).setLngLat(m.lngLat);
       if (m.popup) {
-        marker.setPopup(new this.gl.Popup({ maxWidth: popupMaxWidth }).setHTML(m.popup));
+        marker.setPopup(
+          new this.gl.Popup({ maxWidth: popupMaxWidth }).setHTML(
+            wrapWithContrastStyle(m.popup, markerAllowHtml),
+          ),
+        );
       }
       if (m.tooltip) {
-        this.attachMarkerTooltip(marker, m.lngLat, m.tooltip, scale, tooltipMaxWidth);
+        this.attachMarkerTooltip(
+          marker,
+          m.lngLat,
+          m.tooltip,
+          scale,
+          tooltipMaxWidth,
+          markerAllowHtml,
+        );
       }
       marker.addTo(this.map);
       this.markersMap.set(markerId, marker);
@@ -1321,7 +1342,12 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       const props = feature.properties || {};
       let content: string;
       if (template) {
-        content = template.replace(/\{(\w+)\}/g, (_, key) => (props[key] !== undefined ? escapeHtml(props[key]) : ''));
+        content = sanitizeHtml(
+          template.replace(/\{(\w+)\}/g, (_, key) =>
+            props[key] !== undefined ? escapeHtml(props[key]) : '',
+          ),
+          { allowSafeStyle: true },
+        );
       } else if (properties) {
         content = properties
           .filter((k) => props[k] !== undefined)
@@ -2309,7 +2335,12 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       }
       const props = e.features[0].properties || {};
       const html = template
-        ? template.replace(/\{(\w+)\}/g, (_, k) => (props[k] !== undefined ? escapeHtml(props[k]) : ''))
+        ? sanitizeHtml(
+            template.replace(/\{(\w+)\}/g, (_, k) =>
+              props[k] !== undefined ? escapeHtml(props[k]) : '',
+            ),
+            { allowSafeStyle: true },
+          )
         : Object.entries(props).map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`).join('<br>');
       popup.setLngLat(e.lngLat).setHTML(`<div style="font-size:12px">${html}</div>`).addTo(this.map!);
     };
@@ -3106,9 +3137,12 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const containerStyle = 'font-size: 13px; color: #333; line-height: 1.4; word-break: break-word; overflow-wrap: break-word;';
 
     if (template) {
-      const replaced = template.replace(/\{(\w+)\}/g, (match, key) => {
-        return props[key] !== undefined ? escapeHtml(props[key]) : match;
-      });
+      const replaced = sanitizeHtml(
+        template.replace(/\{(\w+)\}/g, (match, key) => {
+          return props[key] !== undefined ? escapeHtml(props[key]) : match;
+        }),
+        { allowSafeStyle: true },
+      );
       return `${popupStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
     } else if (properties) {
       const rows = properties

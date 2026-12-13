@@ -16,7 +16,12 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .utils import gdf_to_geojson
 
 # Path to bundled static assets
@@ -559,19 +564,21 @@ class KeplerGLMap(MapWidget):
             {
                 "center": self.center,
                 "zoom": self.zoom,
-                "config": self.config,
+                "config": _redact_sensitive_mapping(dict(self.config)),
                 "datasets": self.datasets,
                 "read_only": self.read_only,
                 "show_data_table": self.show_data_table,
-                "asset_base_url": self.asset_base_url,
+                "asset_base_url": _redact_url_secrets(self.asset_base_url),
                 "allow_custom_assets": self.allow_custom_assets,
                 # The dataset snapshot already contains all current rows.
                 # Never export old copies or data the user removed.
-                "js_calls": [
-                    call
-                    for call in self._js_calls
-                    if call["method"] not in ("addData", "removeData")
-                ],
+                "js_calls": _redact_calls(
+                    [
+                        call
+                        for call in self._get_export_js_calls()
+                        if call["method"] not in ("addData", "removeData")
+                    ]
+                ),
             }
         )
 

@@ -8,33 +8,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+
+from ._http_security import (
+    _ValidatingRedirectHandler as _ValidatingRedirectHandler,
+)
+from ._http_security import (
+    open_validated_url,
+    read_response_bounded,
+    validate_http_url_scheme,
+)
 
 # Optional per-context URL validator (used by the MCP server to enforce SSRF
 # policy on both initial URLs and HTTP 30x redirects during server-side fetches).
 _FETCH_URL_VALIDATOR: contextvars.ContextVar[Callable[[str], str] | None] = (
     contextvars.ContextVar("_FETCH_URL_VALIDATOR", default=None)
 )
-
-
-class _ValidatingRedirectHandler(HTTPRedirectHandler):
-    """Redirect handler that validates every redirect destination URL."""
-
-    def __init__(self, validator: Callable[[str], str]) -> None:
-        super().__init__()
-        self._validator = validator
-
-    def redirect_request(
-        self,
-        req: Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> Request | None:
-        self._validator(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 # Check for optional dependencies
@@ -184,17 +172,13 @@ def fetch_geojson(url: str) -> dict:
     Raises:
         ValueError: If the URL cannot be fetched or parsed
     """
+    safe_url = validate_http_url_scheme(url)
     validator = _FETCH_URL_VALIDATOR.get()
     try:
-        if validator is not None:
-            validator(url)
-            opener = build_opener(_ValidatingRedirectHandler(validator))
-            response_ctx = opener.open(url, timeout=30)
-        else:
-            response_ctx = urlopen(url, timeout=30)
-        with response_ctx as response:
+        with open_validated_url(safe_url, timeout=30, validator=validator) as response:
             charset = response.headers.get_content_charset() or "utf-8"
-            data = response.read().decode(charset)
+            raw = read_response_bounded(response)
+            data = raw.decode(charset)
             parsed: dict[str, Any] = json.loads(data)
             return parsed
     except URLError as e:

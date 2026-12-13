@@ -45,7 +45,7 @@ import type { EventsKey } from 'ol/events';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { StateManager } from '../core/StateManager';
-import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
+import { escapeHtml, renderSafeHtml, sanitizeCssColor, sanitizeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 
 import 'ol/ol.css';
@@ -516,6 +516,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
               // Function replacer: a string replacement would expand `$&` etc.
               content = content.replace(`{${key}}`, () => escapeHtml(value));
             }
+            content = sanitizeHtml(content, { allowSafeStyle: true });
           } else if (popupProperties) {
             content = '<table style="border-collapse:collapse;">';
             for (const key of popupProperties) {

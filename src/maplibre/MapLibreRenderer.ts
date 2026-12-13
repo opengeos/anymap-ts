@@ -34,7 +34,12 @@ import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionC
 import { StreamLayerInstance } from '../core/streamLayer';
 import type { AttributeTableRow } from '../core/workbenchControl';
 import { wrapWithContrastStyle } from '../gl/popupHelpers';
-import { escapeHtml } from '../utils/html';
+import {
+  escapeHtml,
+  isAllowedHttpsOrLocalhostUrl,
+  sanitizeCssColor,
+  sanitizeHtml,
+} from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   LayerConfig,
@@ -1639,10 +1644,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
       let content: string;
       if (template) {
-        // Replace placeholders in template and wrap with styled container
-        const replaced = template.replace(/\{(\w+)\}/g, (match, key) => {
-          return props[key] !== undefined ? escapeHtml(props[key]) : match;
-        });
+        // Replace placeholders in template, sanitize HTML, and wrap with styled container
+        const replaced = sanitizeHtml(
+          template.replace(/\{(\w+)\}/g, (match, key) => {
+            return props[key] !== undefined ? escapeHtml(props[key]) : match;
+          }),
+          { allowSafeStyle: true },
+        );
         content = `${templateStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
       } else if (properties) {
         // Build table from specified properties
@@ -1731,7 +1739,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       colorBox.style.cssText = `
         width: 16px;
         height: 16px;
-        background-color: ${item.color};
+        background-color: ${sanitizeCssColor(item.color)};
         margin-right: 8px;
         border-radius: 2px;
         flex-shrink: 0;
@@ -3336,10 +3344,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       let html = template;
 
       if (template) {
-        // Replace {property} placeholders and wrap in styled container
-        const content = template.replace(/\{(\w+)\}/g, (_: string, key: string) => {
-          return props[key] !== undefined ? escapeHtml(props[key]) : '';
-        });
+        // Replace {property} placeholders, sanitize HTML, and wrap in styled container
+        const content = sanitizeHtml(
+          template.replace(/\{(\w+)\}/g, (_: string, key: string) => {
+            return props[key] !== undefined ? escapeHtml(props[key]) : '';
+          }),
+          { allowSafeStyle: true },
+        );
         html = '<div style="font-size:12px;color:#333">' + content + '</div>';
       } else if (properties && properties.length > 0) {
         // Show only specified properties
@@ -4999,8 +5010,11 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     };
 
     if (template) {
-      const replaced = template.replace(/\{(\w+)\}/g, (match, key) =>
-        props[key] !== undefined ? escapeHtml(props[key]) : match
+      const replaced = sanitizeHtml(
+        template.replace(/\{(\w+)\}/g, (match, key) =>
+          props[key] !== undefined ? escapeHtml(props[key]) : match
+        ),
+        { allowSafeStyle: true },
       );
       return `<div style="font-size:13px;color:#333;line-height:1.4;word-break:break-word">${replaced}</div>`;
     } else if (properties) {
@@ -6964,6 +6978,9 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       try {
         // Load CSS if provided (URL or inline)
         if (cssUrl) {
+          if (!isAllowedHttpsOrLocalhostUrl(cssUrl)) {
+            throw new Error(`Refusing to load plugin CSS from disallowed URL: ${cssUrl}`);
+          }
           const link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = cssUrl;
@@ -6992,12 +7009,18 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
             URL.revokeObjectURL(blobUrl);
           }
         } else if (isModule && jsUrl) {
+          if (!isAllowedHttpsOrLocalhostUrl(jsUrl)) {
+            throw new Error(`Refusing to load plugin module from disallowed URL: ${jsUrl}`);
+          }
           // ESM: use dynamic import()
           const mod = await import(/* @vite-ignore */ jsUrl);
           if (initFunction) {
             initFn = typeof mod[initFunction] === 'function' ? mod[initFunction] : null;
           }
         } else if (jsUrl) {
+          if (!isAllowedHttpsOrLocalhostUrl(jsUrl)) {
+            throw new Error(`Refusing to load plugin script from disallowed URL: ${jsUrl}`);
+          }
           // Classic: inject <script> tag and wait for load
           await new Promise<void>((resolve, reject) => {
             const script = document.createElement('script');

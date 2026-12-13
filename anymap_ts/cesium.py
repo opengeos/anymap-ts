@@ -9,7 +9,12 @@ from urllib.parse import quote
 
 import traitlets
 
-from .base import MapWidget
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .basemaps import get_basemap_url
 from .utils import to_geojson
 
@@ -80,6 +85,8 @@ class CesiumMap(MapWidget):
         # Get access token from env if not provided
         if access_token is None:
             access_token = get_cesium_token()
+
+        self._include_api_key_in_html: bool = False
 
         super().__init__(
             center=list(center),
@@ -747,16 +754,71 @@ class CesiumMap(MapWidget):
     # HTML Export
     # -------------------------------------------------------------------------
 
+    def _to_html_for_capture(
+        self,
+        title: str = "Cesium Globe",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+    ) -> str | None:
+        """Internal HTML export including ``access_token`` for short-lived Playwright capture."""
+        return self.to_html(
+            filepath=None,
+            title=title,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+            include_api_key=True,
+        )
+
+    def to_html(
+        self,
+        filepath: str | Path | None = None,
+        title: str = "Cesium Globe",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+        *,
+        include_api_key: bool = False,
+    ) -> str | None:
+        """Export the globe to standalone HTML with ``access_token`` redacted by default.
+
+        Pass ``include_api_key=True`` if you explicitly want the Cesium Ion
+        access token embedded in the exported HTML file so Ion terrain and
+        imagery render without supplying a token externally.
+        """
+        prev = self._include_api_key_in_html
+        self._include_api_key_in_html = bool(include_api_key)
+        try:
+            return super().to_html(
+                filepath=filepath,
+                title=title,
+                use_cdn=use_cdn,
+                cdn_url=cdn_url,
+            )
+        finally:
+            self._include_api_key_in_html = prev
+
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the globe using the built Cesium bundle."""
+        redacted_style = (
+            _redact_url_secrets(self.style)
+            if isinstance(self.style, str)
+            else (
+                _redact_sensitive_mapping(dict(self.style))
+                if isinstance(self.style, dict)
+                else self.style
+            )
+        )
         state = {
             "center": self.center,
             "zoom": self.zoom,
-            "access_token": self.access_token,
+            "style": redacted_style,
+            "access_token": self.access_token if self._include_api_key_in_html else "",
             "terrain_enabled": self.terrain_enabled,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "js_calls": self._js_calls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
+            "plugins": _redact_sensitive_mapping(dict(self._plugins)),
+            "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

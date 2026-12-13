@@ -9,6 +9,7 @@
 
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap, RasterTileSource } from 'maplibre-gl';
+import { isAllowedHttpsOrLocalhostUrl } from '../utils/html';
 
 export const COG_TILER_WASM_VERSION = '0.6.1';
 export const COG_TILER_WASM_URL = `https://esm.sh/cog-tiler-wasm@${COG_TILER_WASM_VERSION}`;
@@ -190,6 +191,12 @@ export function setCogTilerWasmOverride(mod: CogTilerWasmModule | null): void {
  * Cached per module URL; cleared on failure so subsequent calls can retry.
  */
 export function loadCogTilerWasm(moduleUrl: string = COG_TILER_WASM_URL): Promise<CogTilerWasmModule> {
+  if (!isAllowedHttpsOrLocalhostUrl(moduleUrl)) {
+    return Promise.reject(
+      new Error(`Refusing to load cog-tiler-wasm from disallowed URL: ${moduleUrl}`),
+    );
+  }
+
   const g = globalThis as GlobalCogWasmState;
   const override = g[MODULE_OVERRIDE_SYMBOL];
   if (override) {
@@ -336,7 +343,11 @@ export class CogWasmLayerManager {
     this.pendingTokens.set(opts.id, token);
 
     ensureCogWasmProtocol(this.addProtocolFn);
-    const mod = await loadCogTilerWasm(opts.cogTilerUrl || COG_TILER_WASM_URL);
+    const tilerUrl = opts.cogTilerUrl || COG_TILER_WASM_URL;
+    if (!isAllowedHttpsOrLocalhostUrl(tilerUrl)) {
+      throw new Error(`Refusing to load cog-tiler-wasm from disallowed URL: ${tilerUrl}`);
+    }
+    const mod = await loadCogTilerWasm(tilerUrl);
     if (this.destroyed || this.pendingTokens.get(opts.id) !== token) {
       return null;
     }

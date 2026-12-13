@@ -77,8 +77,9 @@ def _redact_url_secrets(value: Any) -> Any:
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:^|[_-])(?:api[_-]?keys?|access[_-]?token|mapbox[_-]?token|cesium[_-]?token|"
-    r"google[_-]?(?:maps[_-]?)?api[_-]?key|token|secret|password)(?:$|[_-])|"
-    r"(?:ApiKey|ApiKeys|AccessToken|Secret|Password)$",
+    r"google[_-]?(?:maps[_-]?)?api[_-]?key|subscription[_-]?key|azure[_-]?key|"
+    r"token|secret|password)(?:$|[_-])|"
+    r"(?:ApiKey|ApiKeys|AccessToken|SubscriptionKey|AzureKey|Secret|Password)$",
     re.IGNORECASE,
 )
 
@@ -1571,21 +1572,21 @@ class MapWidget(anywidget.AnyWidget):
                 src = self._sources[src_name]
                 if isinstance(src, dict):
                     if "data" in src:
-                        entry["data"] = src["data"]
+                        entry["data"] = _redact_sensitive_value(src["data"])
                     if "tiles" in src:
-                        entry["tiles"] = src["tiles"]
+                        entry["tiles"] = _redact_url_secrets(src["tiles"])
             if "data" not in entry and layer_id in inline_geojson:
-                entry["data"] = inline_geojson[layer_id]
+                entry["data"] = _redact_sensitive_value(inline_geojson[layer_id])
             elif (
                 "data" not in entry
                 and isinstance(src_name, str)
                 and src_name in inline_geojson
             ):
-                entry["data"] = inline_geojson[src_name]
+                entry["data"] = _redact_sensitive_value(inline_geojson[src_name])
             if isinstance(cfg.get("paint"), dict):
-                entry["style"] = dict(cfg["paint"])
+                entry["style"] = _redact_sensitive_mapping(dict(cfg["paint"]))
             elif isinstance(cfg.get("style"), dict):
-                entry["style"] = dict(cfg["style"])
+                entry["style"] = _redact_sensitive_mapping(dict(cfg["style"]))
             geolibre_layers.append(entry)
 
         view_state = {

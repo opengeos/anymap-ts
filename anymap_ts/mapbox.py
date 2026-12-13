@@ -10,7 +10,12 @@ from urllib.parse import urlencode
 import traitlets
 
 from .adapters import is_xarray_dataarray
-from .base import MapWidget, _redact_calls
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .basemaps import get_basemap_url
 from .mixins import (
     AnimationMixin,
@@ -126,6 +131,8 @@ class MapboxMap(
                 "Warning: No Mapbox access token provided. "
                 "Set MAPBOX_TOKEN environment variable or pass access_token parameter."
             )
+
+        self._include_api_key_in_html: bool = False
 
         super().__init__(
             center=list(center),
@@ -1561,10 +1568,12 @@ class MapboxMap(
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add a single marker to the map."""
         marker_id = name or self._next_id("marker")
+        allow_html_flag = kwargs.pop("allowHtml", allow_html)
 
         self.call_js_method(
             "addMarker",
@@ -1578,6 +1587,7 @@ class MapboxMap(
             scale=scale,
             popupMaxWidth=popup_max_width,
             tooltipMaxWidth=tooltip_max_width,
+            allowHtml=bool(allow_html_flag),
             **kwargs,
         )
 
@@ -1605,6 +1615,7 @@ class MapboxMap(
         tooltip_max_width: str = "240px",
         draggable: bool = False,
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add multiple markers from data."""
@@ -1671,6 +1682,7 @@ class MapboxMap(
         if not markers:
             raise ValueError("No valid point data found in input")
 
+        allow_html_flag = kwargs.pop("allowHtml", allow_html)
         self.call_js_method(
             "addMarkers",
             id=layer_id,
@@ -1680,6 +1692,7 @@ class MapboxMap(
             popupMaxWidth=popup_max_width,
             tooltipMaxWidth=tooltip_max_width,
             draggable=draggable,
+            allowHtml=bool(allow_html_flag),
             **kwargs,
         )
 
@@ -1702,24 +1715,75 @@ class MapboxMap(
     # HTML Export
     # -------------------------------------------------------------------------
 
+    def _to_html_for_capture(
+        self,
+        title: str = "Mapbox Map",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+    ) -> str | None:
+        """Internal HTML export including ``access_token`` for short-lived Playwright capture."""
+        return self.to_html(
+            filepath=None,
+            title=title,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+            include_api_key=True,
+        )
+
+    def to_html(
+        self,
+        filepath: str | Path | None = None,
+        title: str = "Mapbox Map",
+        use_cdn: bool | None = None,
+        cdn_url: str | None = None,
+        *,
+        include_api_key: bool = False,
+    ) -> str | None:
+        """Export the map to standalone HTML with ``access_token`` redacted by default.
+
+        Pass ``include_api_key=True`` if you explicitly want the Mapbox access
+        token embedded in the exported HTML file so basemap tiles render
+        offline without supplying a token externally.
+        """
+        prev = self._include_api_key_in_html
+        self._include_api_key_in_html = bool(include_api_key)
+        try:
+            return super().to_html(
+                filepath=filepath,
+                title=title,
+                use_cdn=use_cdn,
+                cdn_url=cdn_url,
+            )
+        finally:
+            self._include_api_key_in_html = prev
+
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built Mapbox bundle."""
+        redacted_style = (
+            _redact_url_secrets(self.style)
+            if isinstance(self.style, str)
+            else (
+                _redact_sensitive_mapping(dict(self.style))
+                if isinstance(self.style, dict)
+                else self.style
+            )
+        )
         state = {
             "center": self.center,
             "zoom": self.zoom,
-            "style": self.style,
+            "style": redacted_style,
             "bearing": self.bearing,
             "pitch": self.pitch,
             "max_pitch": self.max_pitch,
             "max_zoom": self.max_zoom,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "sources": self._sources,
-            "controls": self._controls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
             "draw_data": self._draw_data,
-            "plugins": self._plugins,
+            "plugins": _redact_sensitive_mapping(dict(self._plugins)),
             "js_calls": _redact_calls(self._get_export_js_calls()),
-            "access_token": self.access_token,
+            "access_token": self.access_token if self._include_api_key_in_html else "",
         }
         return self._generate_bundle_html(state)

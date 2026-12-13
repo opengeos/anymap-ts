@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .mixins import DataPipelineMixin
 from .ogc import OGCMixin
@@ -3047,9 +3047,13 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
             "hover_tooltip": self.hover_tooltip,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "controls": _redact_controls_for_export(self._controls),
-            "deckLayers": self._deck_layers,
-            "js_calls": _redact_calls_for_export(self._get_export_js_calls()),
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "controls": _redact_sensitive_mapping(
+                _redact_controls_for_export(self._controls)
+            ),
+            "deckLayers": _redact_sensitive_mapping(dict(self._deck_layers)),
+            "js_calls": _redact_calls(
+                _redact_calls_for_export(self._get_export_js_calls())
+            ),
         }
         return self._generate_bundle_html(state)
