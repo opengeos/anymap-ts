@@ -144,11 +144,13 @@ vi.mock('leaflet', () => {
   const tileLayerFn: any = vi.fn().mockImplementation(() => ({
     addTo: vi.fn().mockReturnThis(),
     setOpacity: vi.fn().mockReturnThis(),
+    bringToBack: vi.fn().mockReturnThis(),
     remove: vi.fn(),
   }));
   tileLayerFn.wms = vi.fn().mockImplementation(() => ({
     addTo: vi.fn().mockReturnThis(),
     setOpacity: vi.fn().mockReturnThis(),
+    bringToBack: vi.fn().mockReturnThis(),
     remove: vi.fn(),
   }));
 
@@ -360,10 +362,14 @@ vi.mock('maplibre-gl-lidar/style.css', () => ({}));
 vi.mock('maplibre-gl/dist/maplibre-gl.css', () => ({}));
 vi.mock('../../src/styles/maplibre.css', () => ({}));
 
-// Mock window.URL.createObjectURL
-if (typeof global.URL.createObjectURL === 'undefined') {
-  global.URL.createObjectURL = vi.fn();
-}
+// Mock window.URL.createObjectURL / revokeObjectURL unconditionally in jsdom.
+// Vitest 5.1.x's jsdom Blob bridge fails on jsdom >= 31.3.0 when reading bytes
+// from a jsdom Blob passed to URL.createObjectURL (e.g., maplibreWorker.ts).
+let mockObjectUrlCounter = 0;
+globalThis.URL.createObjectURL = vi.fn(
+  () => `blob:vitest-mock-${++mockObjectUrlCounter}`,
+);
+globalThis.URL.revokeObjectURL = vi.fn();
 
 // Mock ResizeObserver (not available in jsdom)
 if (typeof global.ResizeObserver === 'undefined') {
