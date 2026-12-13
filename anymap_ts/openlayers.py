@@ -849,17 +849,41 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             del controls[control_type]
             self._controls = controls
 
-    def add_layer_control(self, collapsed: bool = True) -> None:
-        """Add a layer visibility control panel.
+    def add_layer_control(
+        self,
+        collapsed: bool = True,
+        position: str = "top-right",
+        layers: list[str] | None = None,
+    ) -> None:
+        """Add an interactive layer control panel.
 
         Args:
             collapsed: Whether the panel starts collapsed.
+            position: Corner position ('top-left', 'top-right', 'bottom-left', 'bottom-right').
+            layers: Optional list of layer IDs to display.
         """
-        self.call_js_method("addLayerControl", collapsed=collapsed)
+        self.call_js_method(
+            "addLayerControl",
+            collapsed=collapsed,
+            position=position,
+            layers=layers,
+        )
+        self._controls = {
+            **self._controls,
+            "layer-control": {
+                "type": "layer-control",
+                "position": position,
+                "collapsed": collapsed,
+            },
+        }
 
     def remove_layer_control(self) -> None:
         """Remove the layer control panel."""
         self.call_js_method("removeLayerControl")
+        if "layer-control" in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls["layer-control"]
+            self._controls = ctrls
 
     # -------------------------------------------------------------------------
     # Navigation

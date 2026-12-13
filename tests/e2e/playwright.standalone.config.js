@@ -4,6 +4,7 @@ module.exports = defineConfig({
   testDir: '.',
   testMatch: [
     'standalone-backends.test.ts',
+    'layer-control.test.ts',
     'visual-regression.test.ts',
     'googlemaps.test.ts',
     'rustgis.test.ts',

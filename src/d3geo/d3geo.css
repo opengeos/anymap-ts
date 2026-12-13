@@ -36,7 +36,6 @@
   white-space: pre-line;
 }
 
-.anymap-d3geo-layer-control,
 .anymap-d3geo-legend {
   position: absolute;
   z-index: 1000;

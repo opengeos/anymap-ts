@@ -18,7 +18,6 @@
   display: block;
 }
 
-.anymap-globegl-layer-control,
 .anymap-globegl-legend {
   position: absolute;
   z-index: 1000;

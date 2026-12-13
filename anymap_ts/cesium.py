@@ -737,12 +737,21 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         self,
         position: str = "top-right",
         collapsed: bool = False,
+        layers: list[str] | None = None,
     ) -> None:
-        """Add an interactive HTML layer control toggling imagery, tilesets, and data sources."""
-        self.call_js_method("addLayerControl", position=position, collapsed=collapsed)
+        """Add an interactive collapsible layer control toggling imagery, tilesets, and data sources."""
+        self.call_js_method(
+            "addLayerControl",
+            position=position,
+            collapsed=collapsed,
+            layers=layers,
+        )
         self._controls = {
             **self._controls,
-            "layer-control": {"position": position, "collapsed": collapsed},
+            "layer-control": {
+                "position": position,
+                "collapsed": collapsed,
+            },
         }
 
     def remove_layer_control(self) -> None:

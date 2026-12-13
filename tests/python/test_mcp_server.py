@@ -874,14 +874,15 @@ def test_mcp_backend_adapters_redaction_geolibre_roundtrip_and_svg_guard(
                 },
             },
         )
-    with pytest.raises(ValueError, match="does not accept a 'position' argument"):
-        server.call_tool(
-            "apply_map_action",
-            {
-                "map_id": "ol",
-                "action": {"type": "add_layer_control", "position": "bottom-left"},
-            },
-        )
+    res_ol_pos = server.call_tool(
+        "apply_map_action",
+        {
+            "map_id": "ol",
+            "action": {"type": "add_layer_control", "position": "bottom-left"},
+        },
+    )
+    assert res_ol_pos["ok"] is True
+    assert server.maps["ol"]._controls["layer-control"]["position"] == "bottom-left"
 
     # 20. Heatmap array input works on MapLibreMap via apply_map_action
     hm_arr = server.call_tool(

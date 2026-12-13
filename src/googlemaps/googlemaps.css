@@ -37,34 +37,19 @@
   color: #475569;
 }
 
-.anymap-googlemaps-layer-control {
-  position: absolute;
-  z-index: 1000;
-  background: rgba(255, 255, 255, 0.95);
-  color: #0f172a;
-  border: 1px solid rgba(15, 23, 42, 0.15);
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.15);
-  padding: 8px 10px;
-  min-width: 160px;
-  max-width: 240px;
-  font-size: 12px;
-  pointer-events: auto;
+/* Offset layer control below Google Maps native top controls */
+.anymap-googlemaps-layer-control.anymap-lc-pos-top-left,
+.anymap-googlemaps-layer-control.anymap-lc-pos-top-right {
+  top: 56px;
 }
 
-.anymap-googlemaps-layer-control-title {
-  font-weight: 600;
-  margin-bottom: 6px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.1);
+.anymap-googlemaps-layer-control.anymap-lc-pos-bottom-left {
+  bottom: 32px;
 }
 
-.anymap-googlemaps-layer-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 0;
-  cursor: pointer;
+.anymap-googlemaps-layer-control.anymap-lc-pos-bottom-right {
+  bottom: 26px;
+  right: 56px;
 }
 
 .anymap-googlemaps-legend {

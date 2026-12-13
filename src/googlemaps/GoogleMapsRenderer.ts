@@ -7,8 +7,12 @@
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import {
   createErrorBanner,
-  createLayerControlPanel,
   createLegendPanel,
   normalizeCornerPosition,
 } from '../core/overlayUi';
@@ -78,6 +82,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
   private trafficLayer: GoogleOverlayInstance | null = null;
   private transitLayer: GoogleOverlayInstance | null = null;
   private bicyclingLayer: GoogleOverlayInstance | null = null;
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLElement | null = null;
   private legendElements: globalThis.Map<string, HTMLElement> = new globalThis.Map();
   private projectionOverlay: GoogleOverlayViewInstance | null = null;
@@ -1200,6 +1205,7 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
         entry.overlay.setOptions({ opacity, fillOpacity: opacity, strokeOpacity: opacity });
       }
     }
+    this.refreshLayerControl();
   }
 
   // -------------------------------------------------------------------------
@@ -1210,38 +1216,82 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     if (!this.mapContainer) return;
     this.handleRemoveLayerControl([], {});
     const pos = normalizeCornerPosition(kwargs.position, 'top-right');
-    const el = document.createElement('div');
-    el.className = 'anymap-googlemaps-layer-control';
-    el.style.cssText = POSITION_STYLES[pos];
-    this.mapContainer.appendChild(el);
-    this.layerControlEl = el;
-    this.refreshLayerControl();
-  }
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
 
-  private refreshLayerControl(): void {
-    if (!this.layerControlEl) return;
-    const layers = Array.from(this.trackedLayers.entries()).map(([id, entry]) => ({
-      id,
-      visible: entry.visible,
-    }));
-    const panel = createLayerControlPanel({
+    const lc = new AnymapLayerControl({
       title: 'Layers',
-      layers,
-      className: this.layerControlEl.className,
-      styleText: this.layerControlEl.style.cssText,
-      titleClassName: 'anymap-googlemaps-layer-control-title',
-      rowClassName: 'anymap-googlemaps-layer-row',
+      position: pos,
+      collapsed,
+      theme: 'light',
+      positioned: true,
+      className: 'anymap-googlemaps-layer-control',
       emptyText: 'No overlay layers',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
       onToggle: (id, visible) => {
         this.handleSetVisibility([id, visible], {});
       },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity([id, opacity], {});
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer([id], {});
+      },
     });
-    this.layerControlEl.replaceWith(panel);
-    this.layerControlEl = panel;
+    this.layerControl = lc;
+    this.layerControlEl = lc.getElement();
+    this.mapContainer.appendChild(this.layerControlEl);
+    this.refreshLayerControl();
+  }
+
+  private googleLayerMeta(kind: TrackedLayer['kind']): { symbol: LayerSymbolKind; badge: string } {
+    switch (kind) {
+      case 'geojson':
+        return { symbol: 'vector', badge: 'GeoJSON' };
+      case 'tile':
+        return { symbol: 'raster', badge: 'Tile' };
+      case 'image':
+        return { symbol: 'raster', badge: 'Image' };
+      case 'heatmap':
+        return { symbol: 'heatmap', badge: 'Heatmap' };
+      default:
+        return { symbol: 'polygon', badge: 'Shape' };
+    }
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControl) return;
+    const entries: LayerControlEntry[] = Array.from(this.trackedLayers.entries()).map(
+      ([id, entry]) => {
+        const meta = this.googleLayerMeta(entry.kind);
+        const color =
+          typeof entry.style?.fillColor === 'string'
+            ? entry.style.fillColor
+            : typeof entry.style?.strokeColor === 'string'
+              ? entry.style.strokeColor
+              : undefined;
+        return {
+          id,
+          label: id,
+          visible: entry.visible,
+          opacity: entry.opacity,
+          hasOpacity: true,
+          badge: meta.badge,
+          symbol: meta.symbol,
+          color,
+          group: 'layer',
+          removable: true,
+        };
+      },
+    );
+    this.layerControl.update(entries);
   }
 
   private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (this.layerControlEl) {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlEl = null;
+    } else if (this.layerControlEl) {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }

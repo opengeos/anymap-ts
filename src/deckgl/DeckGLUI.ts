@@ -4,6 +4,11 @@
  */
 
 import type { PickingInfo } from '@deck.gl/core';
+import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
 import { escapeHtml, sanitizeHtml } from '../utils/html';
 import type {
   ControlPosition,
@@ -20,6 +25,8 @@ export interface DeckGLUIActions {
   resetView: () => void;
   toggleLayerVisibility: (id: string, visible: boolean) => void;
   setLayerOpacity: (id: string, opacity: number) => void;
+  removeLayer?: (id: string) => void;
+  reorderLayers?: (orderedIds: string[]) => void;
 }
 
 const VALID_POSITIONS: ControlPosition[] = [
@@ -38,6 +45,33 @@ function normalizePosition(pos?: string, fallback: ControlPosition = 'top-right'
 
 function shortLayerType(type: string): string {
   return type.replace(/Layer$/, '');
+}
+
+function deckLayerSymbol(type: string, isBasemap: boolean): LayerSymbolKind {
+  if (isBasemap) return 'basemap';
+  const t = type.toLowerCase();
+  if (t.includes('arc')) return 'arc';
+  if (t.includes('heat')) return 'heatmap';
+  if (t.includes('scatter') || t.includes('icon') || t.includes('text')) return 'point';
+  if (t.includes('path') || t.includes('line') || t.includes('trip')) return 'line';
+  if (
+    t.includes('hexagon') ||
+    t.includes('column') ||
+    t.includes('grid') ||
+    t.includes('mesh') ||
+    t.includes('pointcloud') ||
+    t.includes('scenegraph') ||
+    t.includes('tile3d')
+  ) {
+    return '3d';
+  }
+  if (t.includes('polygon') || t.includes('geojson') || t.includes('h3') || t.includes('s2')) {
+    return 'polygon';
+  }
+  if (t.includes('tile') || t.includes('bitmap') || t.includes('cog') || t.includes('raster')) {
+    return 'raster';
+  }
+  return 'layer';
 }
 
 /**
@@ -243,13 +277,11 @@ export class DeckGLUI {
   private scaleEl: HTMLDivElement | null = null;
   private scaleUnit: 'metric' | 'imperial' = 'metric';
   private attributionEl: HTMLDivElement | null = null;
-  private layerControlPanel: HTMLDivElement | null = null;
-  private layerControlFilter: Set<string> | null = null;
+  private layerControl: AnymapLayerControl | null = null;
   private tooltipEl: HTMLDivElement;
   private popupEl: HTMLDivElement;
   private popupContentEl: HTMLDivElement;
   private currentLayers: DeckLayerMeta[] = [];
-  private lastLayerControlSignature: string = '';
   private appliedTooltipStyleKeys: string[] = [];
 
   constructor(root: HTMLElement, actions: DeckGLUIActions) {
@@ -334,9 +366,10 @@ export class DeckGLUI {
     if (controlId === 'scale') this.scaleEl = null;
     if (controlId === 'attribution') this.attributionEl = null;
     if (controlId === 'layer-control') {
-      this.layerControlPanel = null;
-      this.layerControlFilter = null;
-      this.lastLayerControlSignature = '';
+      if (this.layerControl) {
+        this.layerControl.destroy();
+        this.layerControl = null;
+      }
     }
   }
 
@@ -467,36 +500,36 @@ export class DeckGLUI {
     collapsed: boolean = true,
     filterLayers?: string[],
   ): void {
-    const wrapper = document.createElement('div');
-    wrapper.className = 'anymap-deckgl-layer-control';
-    wrapper.setAttribute('data-control', 'layer-control');
+    this.removeControl('layer-control');
 
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = 'anymap-deckgl-layer-toggle';
-    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
-    toggleBtn.innerHTML =
-      '<span>Layers</span><span aria-hidden="true">' + (collapsed ? '\u25be' : '\u25b4') + '</span>';
-
-    const panel = document.createElement('div');
-    panel.className = `anymap-deckgl-layer-panel${collapsed ? ' collapsed' : ''}`;
-
-    toggleBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isNowCollapsed = panel.classList.toggle('collapsed');
-      toggleBtn.setAttribute('aria-expanded', String(!isNowCollapsed));
-      const arrow = toggleBtn.querySelector('span:last-child');
-      if (arrow) arrow.textContent = isNowCollapsed ? '\u25be' : '\u25b4';
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position,
+      collapsed,
+      theme: 'dark',
+      positioned: false,
+      className: 'anymap-deckgl-layer-control',
+      filterLayers,
+      onToggle: (id, visible) => {
+        this.actions.toggleLayerVisibility(id, visible);
+      },
+      onOpacityChange: (id, opacity) => {
+        this.actions.setLayerOpacity(id, opacity);
+      },
+      onRemove: this.actions.removeLayer
+        ? (id) => {
+            this.actions.removeLayer?.(id);
+          }
+        : undefined,
+      onReorder: this.actions.reorderLayers
+        ? (orderedIds) => {
+            this.actions.reorderLayers?.(orderedIds);
+          }
+        : undefined,
     });
 
-    wrapper.appendChild(toggleBtn);
-    wrapper.appendChild(panel);
-
-    this.mountControl('layer-control', wrapper, position);
-    this.layerControlPanel = panel;
-    this.layerControlFilter =
-      Array.isArray(filterLayers) && filterLayers.length > 0 ? new Set(filterLayers) : null;
-    this.lastLayerControlSignature = '';
+    this.mountControl('layer-control', lc.getElement(), position);
+    this.layerControl = lc;
     this.renderLayerControl();
   }
 
@@ -622,130 +655,37 @@ export class DeckGLUI {
   }
 
   private renderLayerControl(): void {
-    if (!this.layerControlPanel) return;
+    if (!this.layerControl) return;
 
-    const visibleLayers = this.layerControlFilter
-      ? this.currentLayers.filter((l) => this.layerControlFilter!.has(l.id))
-      : this.currentLayers;
+    const dataLayers = this.currentLayers.filter((l) => !l.isBasemap).reverse();
+    const basemaps = this.currentLayers.filter((l) => l.isBasemap);
 
-    const signature = visibleLayers
-      .map((l) => `${l.id}|${l.label}|${l.type}|${l.isBasemap ? 1 : 0}`)
-      .join(';;');
+    const entries: LayerControlEntry[] = [
+      ...dataLayers.map((meta): LayerControlEntry => ({
+        id: meta.id,
+        label: meta.label,
+        visible: meta.visible,
+        opacity: meta.opacity,
+        hasOpacity: true,
+        badge: shortLayerType(meta.type),
+        symbol: deckLayerSymbol(meta.type, false),
+        group: 'layer',
+        removable: true,
+      })),
+      ...basemaps.map((meta): LayerControlEntry => ({
+        id: meta.id,
+        label: meta.label,
+        visible: meta.visible,
+        opacity: meta.opacity,
+        hasOpacity: true,
+        badge: 'Basemap',
+        symbol: 'basemap',
+        group: 'basemap',
+        removable: false,
+      })),
+    ];
 
-    // If the set/order of layers is unchanged, update controls in-place so active
-    // checkboxes and opacity sliders never lose focus or detach mid-interaction.
-    if (signature === this.lastLayerControlSignature && signature !== '') {
-      for (const meta of visibleLayers) {
-        const escapedId =
-          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-            ? CSS.escape(meta.id)
-            : meta.id.replace(/["\\]/g, '\\$&');
-        const card = this.layerControlPanel.querySelector(`[data-layer-id="${escapedId}"]`);
-        if (!card) continue;
-        const checkbox = card.querySelector<HTMLInputElement>('input[type="checkbox"]');
-        if (checkbox && checkbox.checked !== meta.visible) {
-          checkbox.checked = meta.visible;
-        }
-        const slider = card.querySelector<HTMLInputElement>('input[type="range"]');
-        const pct = Math.round(meta.opacity * 100);
-        if (slider && document.activeElement !== slider && Number(slider.value) !== pct) {
-          slider.value = String(pct);
-          const valueLabel = card.querySelector('.anymap-deckgl-layer-opacity span');
-          if (valueLabel) valueLabel.textContent = `${pct}%`;
-        }
-      }
-      return;
-    }
-
-    this.lastLayerControlSignature = signature;
-    this.layerControlPanel.innerHTML = '';
-
-    if (visibleLayers.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'anymap-deckgl-layer-empty';
-      empty.textContent = 'No layers added';
-      this.layerControlPanel.appendChild(empty);
-      return;
-    }
-
-    const dataLayers = visibleLayers.filter((l) => !l.isBasemap);
-    const basemaps = visibleLayers.filter((l) => l.isBasemap);
-
-    const appendSection = (title: string, items: DeckLayerMeta[]) => {
-      if (items.length === 0) return;
-      const heading = document.createElement('div');
-      heading.className = 'anymap-deckgl-layer-section-title';
-      heading.textContent = title;
-      this.layerControlPanel!.appendChild(heading);
-
-      for (const meta of items) {
-        const card = document.createElement('div');
-        card.className = 'anymap-deckgl-layer-item';
-        card.setAttribute('data-layer-id', meta.id);
-
-        const row = document.createElement('div');
-        row.className = 'anymap-deckgl-layer-row';
-
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = meta.visible;
-        checkbox.setAttribute('aria-label', `Toggle ${meta.label}`);
-        checkbox.addEventListener('change', () => {
-          this.actions.toggleLayerVisibility(meta.id, checkbox.checked);
-        });
-
-        const nameSpan = document.createElement('span');
-        nameSpan.className = 'anymap-deckgl-layer-name';
-        nameSpan.textContent = meta.label;
-        nameSpan.title = meta.label;
-
-        const badge = document.createElement('span');
-        badge.className = 'anymap-deckgl-layer-badge';
-        badge.textContent = shortLayerType(meta.type);
-
-        row.appendChild(checkbox);
-        row.appendChild(nameSpan);
-        row.appendChild(badge);
-        card.appendChild(row);
-
-        const opacityRow = document.createElement('div');
-        opacityRow.className = 'anymap-deckgl-layer-opacity';
-        const slider = document.createElement('input');
-        slider.type = 'range';
-        slider.min = '0';
-        slider.max = '100';
-        slider.value = String(Math.round(meta.opacity * 100));
-        slider.setAttribute('aria-label', `${meta.label} opacity`);
-
-        const valueLabel = document.createElement('span');
-        valueLabel.textContent = `${Math.round(meta.opacity * 100)}%`;
-
-        slider.addEventListener('input', () => {
-          const pct = Number(slider.value);
-          valueLabel.textContent = `${pct}%`;
-          this.actions.setLayerOpacity(meta.id, pct / 100);
-        });
-
-        slider.addEventListener('blur', () => {
-          const latest = this.currentLayers.find((l) => l.id === meta.id);
-          if (!latest) return;
-          const pct = Math.round(latest.opacity * 100);
-          if (Number(slider.value) !== pct) {
-            slider.value = String(pct);
-            valueLabel.textContent = `${pct}%`;
-          }
-        });
-
-        opacityRow.appendChild(slider);
-        opacityRow.appendChild(valueLabel);
-        card.appendChild(opacityRow);
-
-        this.layerControlPanel!.appendChild(card);
-      }
-    };
-
-    appendSection('Layers', dataLayers);
-    appendSection('Basemaps', basemaps);
+    this.layerControl.update(entries);
   }
 
   private clearTooltipStyleOverrides(): void {
@@ -849,6 +789,10 @@ export class DeckGLUI {
   }
 
   destroy(): void {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+    }
     this.controls.clear();
     for (const corner of this.corners.values()) {
       corner.remove();
@@ -859,6 +803,5 @@ export class DeckGLUI {
     this.compassSvg = null;
     this.scaleEl = null;
     this.attributionEl = null;
-    this.layerControlPanel = null;
   }
 }

@@ -4,7 +4,11 @@
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import {
-  createLayerControlPanel,
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import {
   createLegendPanel,
   normalizeCornerPosition,
 } from '../core/overlayUi';
@@ -43,6 +47,7 @@ interface ManagedLayerEntry {
   id: string;
   kind: 'tile' | 'geojson' | 'heatmap' | 'weather';
   visible: boolean;
+  opacity?: number;
   source?: AtlasDataSource;
   layers: AtlasLayer[];
   clickHandlers?: Array<{ layer: AtlasLayer; handler: (e: Record<string, unknown>) => void }>;
@@ -96,6 +101,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private nativeControls = new Map<string, AtlasControl>();
   private legends = new Map<string, LegendConfig>();
   private legendEls = new Map<string, HTMLDivElement>();
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
   private layerControlPosition: string | null = null;
   private sharedPopup: AtlasPopup | null = null;
@@ -126,8 +132,9 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.registerMethod('addControl', (_args, kwargs) => this.handleAddControl(kwargs));
     this.registerMethod('removeControl', (args) => this.handleRemoveControl(String(args[0] ?? '')));
     this.registerMethod('addLayerControl', (_args, kwargs) =>
-      this.handleAddLayerControl(String(kwargs.position ?? 'top-right'))
+      this.handleAddLayerControl(kwargs)
     );
+    this.registerMethod('removeLayerControl', () => this.handleRemoveLayerControl());
     this.registerMethod('addLegend', (_args, kwargs) => this.handleAddLegend(kwargs));
     this.registerMethod('setVisibility', (args) =>
       this.handleSetVisibility(String(args[0] ?? ''), Boolean(args[1]))
@@ -615,9 +622,57 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.nativeControls.delete(key);
   }
 
-  private handleAddLayerControl(position: string): void {
-    this.layerControlPosition = normalizeCornerPosition(position, 'top-right');
+  private isDarkStyle(style: string): boolean {
+    return (
+      style === 'night' ||
+      style === 'grayscale_dark' ||
+      style === 'high_contrast_dark' ||
+      style === 'satellite' ||
+      style === 'satellite_road_labels'
+    );
+  }
+
+  private handleAddLayerControl(kwargs: Record<string, unknown>): void {
+    this.handleRemoveLayerControl();
+    const position = normalizeCornerPosition(kwargs.position, 'top-right');
+    this.layerControlPosition = position;
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
+
+    if (!this.rootEl) return;
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position,
+      collapsed,
+      theme: this.isDarkStyle(this.mapStyle) ? 'dark' : 'light',
+      positioned: true,
+      className: 'anymap-azuremaps-panel anymap-azuremaps-layer-control',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
+      onToggle: (id, visible) => {
+        this.handleSetVisibility(id, visible);
+      },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity(id, opacity);
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer(id);
+      },
+    });
+    this.layerControl = lc;
+    this.layerControlEl = lc.getElement();
+    this.rootEl.appendChild(this.layerControlEl);
     this.renderLayerControl();
+  }
+
+  private handleRemoveLayerControl(): void {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlEl = null;
+    } else if (this.layerControlEl) {
+      this.layerControlEl.remove();
+      this.layerControlEl = null;
+    }
+    this.layerControlPosition = null;
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
@@ -647,6 +702,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     const entry = this.managedLayers.get(id);
     if (!entry || !Number.isFinite(opacity)) return;
     const clamped = Math.max(0, Math.min(1, opacity));
+    entry.opacity = clamped;
     entry.layers.forEach((l) => {
       if (entry.kind === 'tile' || entry.kind === 'heatmap' || entry.kind === 'weather') {
         l.setOptions({ opacity: clamped });
@@ -654,6 +710,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
         l.setOptions({ fillOpacity: clamped, strokeOpacity: clamped, opacity: clamped });
       }
     });
+    this.renderLayerControl();
   }
 
   private handleRemoveLayer(id: string): void {
@@ -716,33 +773,41 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     }
   }
 
-  private renderLayerControl(): void {
-    if (!this.rootEl || !this.layerControlPosition) return;
-    if (this.layerControlEl) {
-      this.layerControlEl.remove();
-      this.layerControlEl = null;
+  private azureLayerMeta(kind: ManagedLayerEntry['kind']): { symbol: LayerSymbolKind; badge: string } {
+    switch (kind) {
+      case 'geojson':
+        return { symbol: 'vector', badge: 'GeoJSON' };
+      case 'heatmap':
+        return { symbol: 'heatmap', badge: 'Heatmap' };
+      case 'weather':
+        return { symbol: 'raster', badge: 'Weather' };
+      default:
+        return { symbol: 'raster', badge: 'Tile' };
     }
-    const items = this.layerOrder
+  }
+
+  private renderLayerControl(): void {
+    if (!this.layerControl) return;
+    const items: LayerControlEntry[] = this.layerOrder
       .map((id) => this.managedLayers.get(id))
       .filter((entry): entry is ManagedLayerEntry => Boolean(entry))
-      .map((entry) => ({ id: entry.id, visible: entry.visible }));
-
-    const panel = createLayerControlPanel({
-      title: 'Layers',
-      layers: items,
-      className: `anymap-azuremaps-panel anymap-azuremaps-pos-${this.layerControlPosition}`,
-      titleClassName: 'anymap-azuremaps-panel-title',
-      rowClassName: 'anymap-azuremaps-layer-row',
-      onToggle: (id, visible) => {
-        const entry = this.managedLayers.get(id);
-        if (!entry) return;
-        entry.visible = visible;
-        entry.layers.forEach((l) => l.setOptions({ visible }));
-      },
-    });
-
-    this.rootEl.appendChild(panel);
-    this.layerControlEl = panel;
+      .reverse()
+      .map((entry) => {
+        const meta = this.azureLayerMeta(entry.kind);
+        return {
+          id: entry.id,
+          label: entry.id,
+          visible: entry.visible,
+          opacity: entry.opacity ?? 1,
+          hasOpacity: true,
+          badge: meta.badge,
+          symbol: meta.symbol,
+          group: 'layer' as const,
+          removable: true,
+        };
+      });
+    this.layerControl.setTheme(this.isDarkStyle(this.mapStyle) ? 'dark' : 'light');
+    this.layerControl.update(items);
   }
 
   private renderLegends(): void {
@@ -797,10 +862,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.layerOrder = [];
     this.markers.clear();
     this.nativeControls.clear();
-    if (this.layerControlEl) {
-      this.layerControlEl.remove();
-      this.layerControlEl = null;
-    }
+    this.handleRemoveLayerControl();
     for (const el of this.legendEls.values()) {
       el.remove();
     }

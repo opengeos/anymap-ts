@@ -9,6 +9,7 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import { AnymapLayerControl, type LayerControlEntry } from '../core/LayerControl';
 import {
   createErrorBanner,
   createLegendPanel,
@@ -79,6 +80,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
   private blobUrls: globalThis.Map<string, string> = new globalThis.Map();
   private markersMap: globalThis.Map<string, Record<string, unknown>> = new globalThis.Map();
   private uiWidgets: globalThis.Map<string, { component: unknown; destroy(): void }> = new globalThis.Map();
+  private layerControl: AnymapLayerControl | null = null;
   private handles: ArcGISHandle[] = [];
   private isSyncingFromMap = false;
   private isDestroyed = false;
@@ -316,6 +318,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     this.registerMethod('removeLayer', this.handleRemoveLayer.bind(this));
 
     this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', () => this.handleRemoveControl(['layer-control'], {}));
     this.registerMethod('addLegend', this.handleAddLegend.bind(this));
     this.registerMethod('addBasemapGallery', this.handleAddBasemapGallery.bind(this));
     this.registerMethod('addSearchControl', this.handleAddSearchControl.bind(this));
@@ -381,6 +384,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     this.handleRemoveLayer([id], {});
     this.esriMap.add(layer);
     this.trackedLayers.set(id, layer);
+    this.refreshLayerControl();
   }
 
   private handleAddTileLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -613,14 +617,20 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     const visible = Boolean(args[1] ?? kwargs.visible ?? true);
     const layer = this.trackedLayers.get(id);
-    if (layer) layer.visible = visible;
+    if (layer) {
+      layer.visible = visible;
+      this.refreshLayerControl();
+    }
   }
 
   private handleSetOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     const opacity = Math.max(0, Math.min(1, Number(args[1] ?? kwargs.opacity ?? 1)));
     const layer = this.trackedLayers.get(id);
-    if (layer) layer.opacity = opacity;
+    if (layer) {
+      layer.opacity = opacity;
+      this.refreshLayerControl();
+    }
   }
 
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -635,6 +645,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
       URL.revokeObjectURL(blobUrl);
       this.blobUrls.delete(id);
     }
+    this.refreshLayerControl();
   }
 
   // -------------------------------------------------------------------------
@@ -664,10 +675,73 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
   }
 
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map || !this.esri?.LayerList) return;
+    if (!this.map) return;
+    this.handleRemoveControl(['layer-control'], {});
     const pos = normalizeUiPosition(kwargs.position, 'top-right');
-    const widget = new this.esri.LayerList({ view: this.map });
-    this.mountUiWidget('layer-control', widget, pos, kwargs.collapsed !== false);
+    const cornerPos = normalizeCornerPosition(pos, 'top-right');
+    const theme = String(this.model.get('theme') || 'light') === 'dark' ? 'dark' : 'light';
+
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position: cornerPos,
+      collapsed: kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : true,
+      theme,
+      positioned: false,
+      className: 'anymap-arcgis-layer-control',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
+      onToggle: (id, visible) => {
+        this.handleSetVisibility([id, visible], {});
+      },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity([id, opacity], {});
+      },
+      onZoomTo: (id) => {
+        const layer = this.trackedLayers.get(id) as (ArcGISLayer & { fullExtent?: unknown }) | undefined;
+        if (layer?.fullExtent && this.map) {
+          this.map.goTo(layer.fullExtent).catch(() => {});
+        }
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer([id], {});
+      },
+    });
+    this.layerControl = lc;
+    const el = lc.getElement();
+    this.map.ui.add(el, pos);
+    this.uiWidgets.set('layer-control', {
+      component: el,
+      destroy: () => {
+        lc.destroy();
+        if (this.layerControl === lc) {
+          this.layerControl = null;
+        }
+      },
+    });
+    this.refreshLayerControl();
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControl) return;
+    const entries: LayerControlEntry[] = Array.from(this.trackedLayers.entries())
+      .reverse()
+      .map(([id, layer]) => {
+        const typed = layer as ArcGISLayer & { title?: string; type?: string; fullExtent?: unknown };
+        const layerType = String(typed.type || '').toLowerCase();
+        const isRaster = layerType.includes('tile') || layerType.includes('wms') || layerType.includes('image');
+        return {
+          id,
+          label: typed.title || id,
+          visible: layer.visible !== false,
+          opacity: typeof layer.opacity === 'number' ? layer.opacity : 1,
+          hasOpacity: true,
+          badge: layerType ? layerType.replace(/-/g, ' ') : 'Layer',
+          symbol: isRaster ? 'raster' : 'vector',
+          group: 'layer' as const,
+          zoomable: Boolean(typed.fullExtent),
+          removable: true,
+        };
+      });
+    this.layerControl.update(entries);
   }
 
   private buildCustomLegendPanel(

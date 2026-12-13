@@ -36,8 +36,12 @@ import type { GeometryCollection, Topology } from 'topojson-specification';
 import type { Feature, FeatureCollection, Geometry, Position } from 'geojson';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import {
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import {
   CORNER_POSITION_STYLES,
-  createLayerControlPanel,
   createLegendPanel,
   normalizeCornerPosition,
 } from '../core/overlayUi';
@@ -187,6 +191,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
   private layers: globalThis.Map<string, VectorLayerRecord> = new globalThis.Map();
   private markers: globalThis.Map<string, MarkerRecord> = new globalThis.Map();
   private tooltipEl: HTMLDivElement | null = null;
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
   private legendElements: globalThis.Map<string, HTMLDivElement> = new globalThis.Map();
   private resizeObserver: ResizeObserver | null = null;
@@ -721,6 +726,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     this.registerMethod('removeLayer', this.handleRemoveLayer.bind(this));
 
     this.registerMethod('addLayerControl', this.handleAddLayerControl.bind(this));
+    this.registerMethod('removeLayerControl', this.handleRemoveLayerControl.bind(this));
     this.registerMethod('addLegend', this.handleAddLegend.bind(this));
     this.registerMethod('removeLegend', this.handleRemoveLegend.bind(this));
   }
@@ -1034,6 +1040,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     const lyr = this.layers.get(id);
     if (lyr) {
       lyr.opacity = opacity;
+      this.refreshLayerControl();
       this.redraw();
     }
   }
@@ -1055,35 +1062,103 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
 
   private handleAddLayerControl(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.mapContainer) return;
-    if (this.layerControlEl) this.layerControlEl.remove();
+    this.handleRemoveLayerControl([], {});
     const pos = normalizeCornerPosition(kwargs.position, 'top-right');
-    const el = document.createElement('div');
-    el.className = 'anymap-d3geo-layer-control';
-    el.style.cssText = CORNER_POSITION_STYLES[pos];
-    this.mapContainer.appendChild(el);
-    this.layerControlEl = el;
-    this.refreshLayerControl();
-  }
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
 
-  private refreshLayerControl(): void {
-    if (!this.layerControlEl) return;
-    const layers = Array.from(this.layers.values()).map((layer) => ({
-      id: layer.id,
-      visible: layer.visible,
-    }));
-    const panel = createLayerControlPanel({
+    const lc = new AnymapLayerControl({
       title: 'Layers',
-      layers,
-      className: this.layerControlEl.className,
-      styleText: this.layerControlEl.style.cssText,
-      titleClassName: 'anymap-d3geo-panel-title',
-      rowClassName: 'anymap-d3geo-layer-row',
+      position: pos,
+      collapsed,
+      theme: 'light',
+      positioned: true,
+      className: 'anymap-d3geo-layer-control',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
       onToggle: (id, visible) => {
         this.handleSetVisibility([id, visible], {});
       },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity([id, opacity], {});
+      },
+      onZoomTo: (id) => {
+        const lyr = this.layers.get(id);
+        if (lyr) {
+          this.fitFeatureCollection = lyr.fc;
+          this.fitLayerId = lyr.id;
+          this.zoomScale = 1.0;
+          this.panOffset = [0, 0];
+          this.redraw();
+        }
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer([id], {});
+      },
+      onReorder: (orderedIds) => {
+        // UI topmost -> last rendered in SVG
+        const renderOrder = [...orderedIds].reverse();
+        const next = new globalThis.Map<string, VectorLayerRecord>();
+        for (const id of renderOrder) {
+          const rec = this.layers.get(id);
+          if (rec) next.set(id, rec);
+        }
+        for (const [id, rec] of this.layers.entries()) {
+          if (!next.has(id)) next.set(id, rec);
+        }
+        this.layers = next;
+        this.refreshLayerControl();
+        this.redraw();
+      },
     });
-    this.layerControlEl.replaceWith(panel);
-    this.layerControlEl = panel;
+
+    this.layerControl = lc;
+    this.layerControlEl = lc.getElement();
+    this.mapContainer.appendChild(this.layerControlEl);
+    this.refreshLayerControl();
+  }
+
+  private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlEl = null;
+    } else if (this.layerControlEl) {
+      this.layerControlEl.remove();
+      this.layerControlEl = null;
+    }
+  }
+
+  private d3LayerMeta(layer: VectorLayerRecord): { symbol: LayerSymbolKind; badge: string; color?: string } {
+    if (layer.kind === 'bubbles') {
+      return { symbol: 'point', badge: 'Bubbles', color: layer.fillColor };
+    }
+    if (layer.kind === 'choropleth') {
+      const midColor = layer.colors?.[Math.floor((layer.colors?.length ?? 0) / 2)] || layer.fillColor;
+      return { symbol: 'polygon', badge: 'Choropleth', color: midColor };
+    }
+    return { symbol: 'vector', badge: 'GeoJSON', color: layer.fillColor };
+  }
+
+  private refreshLayerControl(): void {
+    if (!this.layerControl) return;
+    const entries: LayerControlEntry[] = Array.from(this.layers.values())
+      .reverse()
+      .map((layer) => {
+        const meta = this.d3LayerMeta(layer);
+        return {
+          id: layer.id,
+          label: layer.id,
+          visible: layer.visible,
+          opacity: layer.opacity,
+          hasOpacity: true,
+          badge: meta.badge,
+          symbol: meta.symbol,
+          color: meta.color,
+          group: 'layer' as const,
+          zoomable: true,
+          removable: true,
+        };
+      });
+    this.layerControl.update(entries);
   }
 
   private handleAddLegend(_args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1134,8 +1209,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     this.resizeObserver = null;
     this.layers.clear();
     this.markers.clear();
-    this.layerControlEl?.remove();
-    this.layerControlEl = null;
+    this.handleRemoveLayerControl([], {});
     for (const el of this.legendElements.values()) el.remove();
     this.legendElements.clear();
     this.tooltipEl?.remove();

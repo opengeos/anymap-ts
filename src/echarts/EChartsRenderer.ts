@@ -22,7 +22,11 @@ import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 import type { ECharts, EChartsCoreOption } from 'echarts/core';
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
 import {
-  createLayerControlPanel,
+  AnymapLayerControl,
+  type LayerControlEntry,
+  type LayerSymbolKind,
+} from '../core/LayerControl';
+import {
   createLegendPanel,
   normalizeCornerPosition,
 } from '../core/overlayUi';
@@ -56,6 +60,7 @@ interface LayerRecord {
   id: string;
   kind: 'choropleth' | 'flow_lines' | 'effect_scatter' | 'scatter' | 'heatmap' | 'geojson';
   visible: boolean;
+  opacity?: number;
   mapName?: string;
   series: Record<string, unknown>;
   visualMap?: Record<string, unknown>;
@@ -248,6 +253,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private markers = new Map<string, MarkerItem>();
   private legends = new Map<string, LegendConfig>();
   private legendEls = new Map<string, HTMLDivElement>();
+  private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
   private layerControlPosition: string | null = null;
 
@@ -308,6 +314,9 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.registerMethod('setVisibility', (args) =>
       this.handleSetVisibility(String(args[0] ?? ''), Boolean(args[1]))
     );
+    this.registerMethod('setOpacity', (args) =>
+      this.handleSetOpacity(String(args[0] ?? ''), Number(args[1]))
+    );
     this.registerMethod('removeLayer', (args) => this.handleRemoveLayer(String(args[0] ?? '')));
     this.registerMethod('setTheme', (args, kwargs) =>
       this.handleSetTheme(String(kwargs.theme ?? args[0] ?? 'dark'))
@@ -315,8 +324,9 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.registerMethod('setTitle', (_args, kwargs) => this.handleSetTitle(kwargs));
     this.registerMethod('addToolbox', (_args, kwargs) => this.handleAddToolbox(kwargs));
     this.registerMethod('addLayerControl', (_args, kwargs) =>
-      this.handleAddLayerControl(String(kwargs.position ?? 'top-right'))
+      this.handleAddLayerControl(kwargs)
     );
+    this.registerMethod('removeLayerControl', () => this.handleRemoveLayerControl());
     this.registerMethod('addLegend', (_args, kwargs) => this.handleAddLegend(kwargs));
     this.registerMethod('setOption', (_args, kwargs) => this.handleSetOption(kwargs));
     this.registerMethod('flyTo', (args, kwargs) => this.handleFlyTo(args, kwargs));
@@ -1228,6 +1238,22 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.renderLayerControl();
   }
 
+  private handleSetOpacity(id: string, opacity: number): void {
+    const rec = this.layers.get(id);
+    if (!rec || !Number.isFinite(opacity)) return;
+    const clamped = Math.max(0, Math.min(1, opacity));
+    rec.opacity = clamped;
+    if (rec.companionIds) {
+      for (const cid of rec.companionIds) {
+        const comp = this.layers.get(cid);
+        if (comp) comp.opacity = clamped;
+      }
+    }
+    this.rawReplaceMode = false;
+    this.renderOption();
+    this.renderLayerControl();
+  }
+
   private handleSetTheme(theme: string): void {
     this.syncCameraFromChart();
     this.theme = theme.toLowerCase() === 'light' ? 'light' : 'dark';
@@ -1235,6 +1261,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.rootEl.dataset.theme = this.theme;
       this.rootEl.style.background = this.resolveBackground();
     }
+    this.layerControl?.setTheme(this.theme);
     this.rawReplaceMode = false;
     this.renderOption();
   }
@@ -1256,9 +1283,47 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     this.renderOption();
   }
 
-  private handleAddLayerControl(position: string): void {
-    this.layerControlPosition = normalizeCornerPosition(position, 'top-right');
+  private handleAddLayerControl(kwargs: Record<string, unknown>): void {
+    this.handleRemoveLayerControl();
+    const position = normalizeCornerPosition(kwargs.position, 'top-right');
+    this.layerControlPosition = position;
+    const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
+
+    if (!this.rootEl) return;
+    const lc = new AnymapLayerControl({
+      title: 'Layers',
+      position,
+      collapsed,
+      theme: this.theme,
+      positioned: true,
+      className: 'anymap-echarts-panel anymap-echarts-layer-control',
+      filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
+      onToggle: (id, visible) => {
+        this.handleSetVisibility(id, visible);
+      },
+      onOpacityChange: (id, opacity) => {
+        this.handleSetOpacity(id, opacity);
+      },
+      onRemove: (id) => {
+        this.handleRemoveLayer(id);
+      },
+    });
+    this.layerControl = lc;
+    this.layerControlEl = lc.getElement();
+    this.rootEl.appendChild(this.layerControlEl);
     this.renderLayerControl();
+  }
+
+  private handleRemoveLayerControl(): void {
+    if (this.layerControl) {
+      this.layerControl.destroy();
+      this.layerControl = null;
+      this.layerControlEl = null;
+    } else if (this.layerControlEl) {
+      this.layerControlEl.remove();
+      this.layerControlEl = null;
+    }
+    this.layerControlPosition = null;
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
@@ -1398,6 +1463,23 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
           seriesCopy.itemStyle = {
             ...(seriesCopy.itemStyle as Record<string, unknown>),
             borderColor: rec.customBorderColor || (isDark ? '#334155' : '#cbd5e1'),
+          };
+        }
+      }
+
+      if (rec.opacity !== undefined && rec.opacity < 1) {
+        seriesCopy.itemStyle = {
+          ...(typeof seriesCopy.itemStyle === 'object' && seriesCopy.itemStyle !== null
+            ? (seriesCopy.itemStyle as Record<string, unknown>)
+            : {}),
+          opacity: rec.opacity,
+        };
+        if (rec.kind === 'flow_lines') {
+          seriesCopy.lineStyle = {
+            ...(typeof seriesCopy.lineStyle === 'object' && seriesCopy.lineStyle !== null
+              ? (seriesCopy.lineStyle as Record<string, unknown>)
+              : {}),
+            opacity: rec.opacity,
           };
         }
       }
@@ -1543,30 +1625,45 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
     }
   }
 
-  private renderLayerControl(): void {
-    if (!this.rootEl || !this.layerControlPosition) return;
-    if (this.layerControlEl) {
-      this.layerControlEl.remove();
-      this.layerControlEl = null;
+  private echartsLayerMeta(kind: LayerRecord['kind']): { symbol: LayerSymbolKind; badge: string; color: string } {
+    switch (kind) {
+      case 'choropleth':
+        return { symbol: 'polygon', badge: 'Choropleth', color: '#14b8a6' };
+      case 'flow_lines':
+        return { symbol: 'arc', badge: 'Flows', color: '#38bdf8' };
+      case 'effect_scatter':
+        return { symbol: 'point', badge: 'Hubs', color: '#f59e0b' };
+      case 'scatter':
+        return { symbol: 'point', badge: 'Scatter', color: '#60a5fa' };
+      case 'heatmap':
+        return { symbol: 'heatmap', badge: 'Heatmap', color: '#f97316' };
+      default:
+        return { symbol: 'vector', badge: 'GeoJSON', color: '#38bdf8' };
     }
-    const items = this.layerOrder
+  }
+
+  private renderLayerControl(): void {
+    if (!this.layerControl) return;
+    const items: LayerControlEntry[] = this.layerOrder
       .map((id) => this.layers.get(id))
       .filter((rec): rec is LayerRecord => Boolean(rec && !rec.hiddenFromControl))
-      .map((rec) => ({ id: rec.id, visible: rec.visible }));
-
-    const panel = createLayerControlPanel({
-      title: 'Layers',
-      layers: items,
-      className: `anymap-echarts-panel anymap-echarts-pos-${this.layerControlPosition}`,
-      titleClassName: 'anymap-echarts-panel-title',
-      rowClassName: 'anymap-echarts-layer-row',
-      onToggle: (id, visible) => {
-        this.handleSetVisibility(id, visible);
-      },
-    });
-
-    this.rootEl.appendChild(panel);
-    this.layerControlEl = panel;
+      .map((rec) => {
+        const meta = this.echartsLayerMeta(rec.kind);
+        return {
+          id: rec.id,
+          label: rec.id,
+          visible: rec.visible,
+          opacity: rec.opacity ?? 1,
+          hasOpacity: true,
+          badge: meta.badge,
+          symbol: meta.symbol,
+          color: meta.color,
+          group: 'layer' as const,
+          removable: true,
+        };
+      });
+    this.layerControl.setTheme(this.theme);
+    this.layerControl.update(items);
   }
 
   private renderLegends(): void {
@@ -1605,10 +1702,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.map.dispose();
       this.map = null;
     }
-    if (this.layerControlEl) {
-      this.layerControlEl.remove();
-      this.layerControlEl = null;
-    }
+    this.handleRemoveLayerControl();
     for (const el of this.legendEls.values()) {
       el.remove();
     }

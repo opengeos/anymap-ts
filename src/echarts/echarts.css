@@ -34,6 +34,16 @@
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
 }
 
+.anymap-lc.anymap-echarts-panel,
+.anymap-echarts-root[data-theme='light'] .anymap-lc.anymap-echarts-panel {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  max-width: none;
+  backdrop-filter: none;
+}
+
 .anymap-echarts-pos-top-left {
   top: 12px;
   left: 12px;

@@ -603,12 +603,26 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
             self._layers = layers
         self.call_js_method("removeLayer", layer_id)
 
-    def add_layer_control(self, position: str = "top-right") -> None:
-        """Add an interactive overlay layer toggle panel."""
-        self.call_js_method("addLayerControl", position=position)
+    def add_layer_control(
+        self,
+        position: str = "top-right",
+        collapsed: bool = False,
+        layers: list[str] | None = None,
+    ) -> None:
+        """Add an interactive collapsible overlay layer control panel."""
+        self.call_js_method(
+            "addLayerControl",
+            position=position,
+            collapsed=collapsed,
+            layers=layers,
+        )
         self._controls = {
             **self._controls,
-            "layer-control": {"type": "layer-control", "position": position},
+            "layer-control": {
+                "type": "layer-control",
+                "position": position,
+                "collapsed": collapsed,
+            },
         }
 
     def remove_layer_control(self) -> None:

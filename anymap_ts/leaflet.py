@@ -479,14 +479,22 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         self,
         position: str = "topright",
         collapsed: bool = True,
+        layers: list[str] | None = None,
     ) -> None:
-        """Add a layer control for toggling layer visibility.
+        """Add an interactive layer control for visibility, opacity, zoom, and removal.
 
         Args:
             position: Control position.
             collapsed: Whether control starts collapsed.
+            layers: Optional list of layer IDs to display.
         """
-        self.add_control("layers", position=position, collapsed=collapsed)
+        self.add_control(
+            "layers", position=position, collapsed=collapsed, layers=layers
+        )
+
+    def remove_layer_control(self) -> None:
+        """Remove the layer control panel."""
+        self.remove_control("layers")
 
     # -------------------------------------------------------------------------
     # Markers
