@@ -82,7 +82,7 @@
     "potree-core": "^2.0.17",
     "proj4": "^2.22.0",
     "shpjs": "^6.2.0",
-    "three": "^0.178.0",
+    "three": "^0.187.0",
     "topojson-client": "^3.1.0"
   },
   "devDependencies": {
