@@ -111,6 +111,11 @@ class TestLoadFeatureCollection:
         geo_file.write_text(json.dumps(fc), encoding="utf-8")
         assert load_feature_collection(geo_file) == fc
 
+        bad_file = tmp_path / "bad.geojson"
+        bad_file.write_text("{not-valid-json", encoding="utf-8")
+        with pytest.raises(ValueError, match="Invalid GeoJSON file"):
+            load_feature_collection(bad_file)
+
         # Overly long JSON string should not crash Path.is_file() with OSError
         big_fc = {
             "type": "FeatureCollection",

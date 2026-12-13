@@ -122,9 +122,9 @@ def main() -> int:
             errors.append(
                 f"Backend {backend!r} missing from BACKEND_WIDGET_CLASSES in scripts/check_release_sync.py"
             )
-        elif cls_name not in test_init_text:
+        elif f'("{backend}", {cls_name},' not in test_init_text:
             errors.append(
-                f"Backend {backend!r} ({cls_name}) is not tested in tests/python/test_init.py"
+                f"Backend {backend!r} ({cls_name}) is not tested in ALL_WIDGET_SPECS in tests/python/test_init.py"
             )
 
         bundle_key = f"'{backend}.js'"

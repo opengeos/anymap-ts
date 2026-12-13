@@ -238,7 +238,12 @@ def load_feature_collection(data: Any) -> dict[str, Any]:
     elif isinstance(data, (str, Path)) and _safe_is_file(data):
         p = Path(data)
         if p.suffix.lower() in {".json", ".geojson"}:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid GeoJSON file: {exc}") from exc
+            if isinstance(raw, dict) and "crs" in raw and HAS_GEOPANDAS:
+                raw = to_geojson(data)
         else:
             raw = to_geojson(data)
     else:
