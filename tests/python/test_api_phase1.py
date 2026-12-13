@@ -391,8 +391,10 @@ class TestTypingAndApiPaperCuts:
         lf.layer("pts").add_popup(properties=["name"]).remove_popup()
         assert lf._js_calls[-2]["method"] == "addPopup"
         assert lf._js_calls[-1]["method"] == "removePopup"
+        assert lf._js_calls[-1]["args"] == ["pts"]
 
         ol = OpenLayersMap(controls={})
         ol.layer("pts").add_popup(template="<b>{name}</b>").remove_popup()
         assert ol._js_calls[-2]["method"] == "addPopup"
         assert ol._js_calls[-1]["method"] == "removePopup"
+        assert ol._js_calls[-1]["args"] == ["pts"]

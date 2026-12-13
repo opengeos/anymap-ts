@@ -152,7 +152,7 @@ class LayerHandle(str):
 
     def remove_popup(self) -> LayerHandle:
         """Remove click popup from this layer."""
-        self._widget.call_js_method("removePopup", layerId=self._layer_id)
+        self._widget.call_js_method("removePopup", self._layer_id)
         return self
 
     def add_hover_effect(
