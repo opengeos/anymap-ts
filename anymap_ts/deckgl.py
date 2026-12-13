@@ -822,7 +822,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
     def add_tile_layer(
         self,
-        data: str | list[str],
+        data: str | list[str] | None = None,
         name: str | None = None,
         min_zoom: int = 0,
         max_zoom: int = 19,
@@ -830,8 +830,10 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = False,
         visible: bool = True,
         opacity: float = 1.0,
+        *,
+        url: str | list[str] | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a tile layer for raster tile visualization.
 
         Args:
@@ -843,14 +845,22 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             pickable: Whether layer responds to hover/click.
             visible: Whether layer is visible.
             opacity: Layer opacity (0-1).
+            url: Canonical cross-backend alias for ``data``.
             **kwargs: Additional TileLayer props.
         """
+        if data is not None and url is not None and data != url:
+            raise ValueError(
+                "Conflicting tile URL arguments: pass either 'data' or 'url'."
+            )
+        resolved_data = data if data is not None else url
+        if resolved_data is None:
+            raise ValueError("Either 'data' or 'url' must be provided")
         layer_id = name or self._next_id("tile")
 
         self.call_js_method(
             "addTileLayer",
             id=layer_id,
-            data=data,
+            data=resolved_data,
             minZoom=min_zoom,
             maxZoom=max_zoom,
             tileSize=tile_size,
@@ -864,6 +874,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **self._deck_layers,
             layer_id: {"type": "TileLayer", "id": layer_id},
         }
+        return self.layer(layer_id)
 
     def add_mvt_layer(
         self,

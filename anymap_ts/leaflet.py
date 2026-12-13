@@ -8,10 +8,12 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .base import MapWidget, _normalize_bounds, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
 from .mixins import RasterOverlayMixin
 from .ogc import OGCMixin
+from .styling import normalize_colormap_colors
 from .utils import fetch_geojson, get_bounds, load_feature_collection, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -401,16 +403,24 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
     # -------------------------------------------------------------------------
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer from the map.
+        """Remove a layer or marker from the map.
 
         Args:
-            layer_id: Layer identifier to remove.
+            layer_id: Layer or marker identifier to remove.
         """
-        if layer_id in self._layers:
+        lid = str(layer_id)
+        layer_type: str | None = None
+        if lid in self._layers:
+            meta = self._layers[lid]
+            if isinstance(meta, dict):
+                layer_type = meta.get("type")
             layers = dict(self._layers)
-            del layers[layer_id]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("removeLayer", layer_id)
+        if layer_type == "marker":
+            self.call_js_method("removeMarker", lid)
+        else:
+            self.call_js_method("removeLayer", lid)
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Set layer visibility.
@@ -513,7 +523,9 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         icon_size: tuple[int, int] | None = None,
         icon_anchor: tuple[int, int] | None = None,
         allow_html: bool = False,
-    ) -> None:
+        *,
+        name: str | None = None,
+    ) -> LayerHandle:
         """Add a marker to the map.
 
         Args:
@@ -529,7 +541,10 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             icon_anchor: Icon anchor point as (x, y) in pixels.
             allow_html: Allow sanitized rich HTML in popup/tooltip (default ``False``).
         """
-        kw: dict[str, Any] = {"popup": popup, "id": marker_id}
+        if name is not None and marker_id is not None and name != marker_id:
+            raise ValueError("Provide either 'name' or 'marker_id', not both")
+        resolved_id = name or marker_id or self._next_id("marker")
+        kw: dict[str, Any] = {"popup": popup, "id": resolved_id}
         if tooltip:
             kw["tooltip"] = tooltip
         if allow_html:
@@ -546,6 +561,11 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
                 kw["iconAnchor"] = list(icon_anchor)
 
         self.call_js_method("addMarker", lng, lat, **kw)
+        self._layers = {
+            **self._layers,
+            resolved_id: {"id": resolved_id, "type": "marker"},
+        }
+        return self.layer(resolved_id)
 
     def add_markers(
         self,
@@ -575,7 +595,12 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         Args:
             marker_id: Marker ID to remove.
         """
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            layers = dict(self._layers)
+            del layers[mid]
+            self._layers = layers
+        self.call_js_method("removeMarker", mid)
 
     # -------------------------------------------------------------------------
     # Shapes (Circle, CircleMarker, Polyline, Polygon, Rectangle)
@@ -826,7 +851,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         interactive: bool = False,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an image overlay to the map.
 
         Args:
@@ -849,6 +874,53 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "image_overlay"},
         }
+        return self.layer(layer_id)
+
+    def add_image_layer(
+        self,
+        url: str,
+        bounds: tuple[float, float, float, float] | list[float] | None = None,
+        name: str | None = None,
+        opacity: float = 1.0,
+        interactive: bool = False,
+        *,
+        coordinates: list[list[float]] | None = None,
+    ) -> LayerHandle:
+        """Cross-backend alias for :meth:`add_image_overlay`.
+
+        Accepts either ``bounds`` (``[west, south, east, north]``) or 4-corner
+        ``coordinates`` (``[[lng, lat], ...]``).
+        """
+        if bounds is not None and coordinates is not None:
+            raise ValueError("Provide either 'bounds' or 'coordinates', not both")
+        if bounds is None:
+            if coordinates is None or len(coordinates) != 4:
+                raise ValueError(
+                    "Either 'bounds' or 4-corner 'coordinates' must be provided"
+                )
+            lngs = [pt[0] for pt in coordinates]
+            lats = [pt[1] for pt in coordinates]
+            resolved_bounds: tuple[float, float, float, float] = (
+                float(min(lngs)),
+                float(min(lats)),
+                float(max(lngs)),
+                float(max(lats)),
+            )
+        else:
+            norm = _normalize_bounds(bounds)
+            resolved_bounds = (
+                float(norm[0]),
+                float(norm[1]),
+                float(norm[2]),
+                float(norm[3]),
+            )
+        return self.add_image_overlay(
+            url=url,
+            bounds=resolved_bounds,
+            name=name,
+            opacity=opacity,
+            interactive=interactive,
+        )
 
     def add_video_overlay(
         self,
@@ -1020,7 +1092,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
     def add_choropleth(
         self,
         data: Any,
-        value_column: str,
+        value_column: str | None = None,
         name: str | None = None,
         colors: list[str] | None = None,
         thresholds: list[float] | None = None,
@@ -1034,7 +1106,12 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         fit_bounds: bool = True,
         legend_title: str | None = None,
         legend_position: str = "bottomright",
-    ) -> None:
+        *,
+        column: str | None = None,
+        colormap: str | None = None,
+        cmap: str | None = None,
+        k: int | None = None,
+    ) -> LayerHandle:
         """Add an interactive choropleth layer.
 
         Inspired by the `Leaflet Interactive Choropleth
@@ -1059,16 +1136,41 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             legend_title: Title for the legend (shows legend if provided).
             legend_position: Legend position on the map.
         """
+        if value_column is not None and column is not None and value_column != column:
+            raise ValueError(
+                f"Conflicting choropleth column aliases: "
+                f"value_column={value_column!r}, column={column!r}"
+            )
+        resolved_column = value_column or column
+        if not resolved_column:
+            raise ValueError("Either 'value_column' or 'column' must be provided")
+        effective_n = k if k is not None else n_classes
+        if (
+            isinstance(effective_n, bool)
+            or not isinstance(effective_n, int)
+            or not (1 <= effective_n <= 256)
+        ):
+            raise ValueError(
+                f"n_classes must be an integer between 1 and 256, got {effective_n!r}"
+            )
+        if colormap is not None and cmap is not None and colormap != cmap:
+            raise ValueError(
+                f"Conflicting colormap aliases: colormap={colormap!r}, cmap={cmap!r}"
+            )
         geojson = load_feature_collection(data)
         layer_id = name or self._next_id("choropleth")
 
         if colors is None:
-            colors = COLORS_YLGNBU
+            palette_name = colormap or cmap
+            if palette_name is not None:
+                colors = normalize_colormap_colors(palette_name, n=effective_n)
+            else:
+                colors = COLORS_YLGNBU
 
         if thresholds is None:
             values = []
             for feat in geojson.get("features", []):
-                val = feat.get("properties", {}).get(value_column)
+                val = feat.get("properties", {}).get(resolved_column)
                 if val is not None:
                     try:
                         values.append(float(val))
@@ -1076,13 +1178,13 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
                         pass
             # _compute_thresholds(v, n) returns n-1 thresholds → n bins.
             # getColor needs len(colors) bins, so n = len(colors).
-            n = len(colors) if colors else n_classes
+            n = len(colors) if colors else effective_n
             thresholds = _compute_thresholds(values, n)
 
         kw: dict[str, Any] = {
             "data": geojson,
             "name": layer_id,
-            "valueProperty": value_column,
+            "valueProperty": resolved_column,
             "colors": colors,
             "thresholds": thresholds,
             "fillOpacity": fill_opacity,
@@ -1104,6 +1206,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "choropleth"},
         }
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Popups
@@ -1155,19 +1258,35 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
 
     def add_legend(
         self,
-        items: list[dict[str, str]],
+        items: list[dict[str, str]] | None = None,
         title: str | None = None,
         name: str = "legend",
         position: str = "bottomright",
+        *,
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
     ) -> None:
         """Add a custom legend to the map.
 
+        Accepts either ``items`` (list of ``{"color": ..., "label": ...}`` dicts)
+        or parallel ``labels`` and ``colors`` lists matching ``MapLibreMap.add_legend``.
+
         Args:
-            items: List of dicts with "color" and "label" keys.
-            title: Legend title.
-            name: Legend identifier (for removal).
-            position: Position on the map.
+            items: List of ``{"color": ..., "label": ...}`` legend entries.
+            title: Optional legend title.
+            name: Legend identifier.
+            position: Corner position (e.g., ``'bottomright'``).
+            labels: Parallel list of legend labels (used when ``items`` is None).
+            colors: Parallel list of legend colors (used when ``items`` is None).
         """
+        if items is None:
+            if labels is None or colors is None:
+                raise ValueError("Provide either 'items' or both 'labels' and 'colors'")
+            if len(labels) != len(colors):
+                raise ValueError("Number of labels must match number of colors")
+            items = [
+                {"label": label, "color": color} for label, color in zip(labels, colors)
+            ]
         self.call_js_method(
             "addLegend",
             name=name,

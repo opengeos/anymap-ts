@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from datetime import datetime, timezone
 from importlib import import_module
 from pathlib import Path
@@ -15,6 +16,7 @@ import traitlets
 from .adapters import is_xarray_dataarray
 from .base import (
     MapWidget,
+    _normalize_bounds,
     _redact_calls,
     _redact_sensitive_mapping,
     _redact_url_secrets,
@@ -30,6 +32,12 @@ from .mixins import (
     LidarMixin,
 )
 from .ogc import OGCMixin
+from .options import ControlGridOptions, RasterRenderOptions
+from .styling import (
+    normalize_colormap_colors,
+    normalize_colormap_stops,
+    resolve_vector_style,
+)
 from .typing import (
     ClassificationMethod,
     ColormapName,
@@ -44,6 +52,18 @@ from .utils import (
     infer_layer_type,
     to_geojson,
 )
+
+
+def _resolve_id_alias(
+    name: str | None,
+    alias: str | None,
+    alias_label: str = "layer_id",
+) -> str | None:
+    """Resolve canonical ``name`` and legacy alias (e.g. ``layer_id``)."""
+    if name is not None and alias is not None and name != alias:
+        raise ValueError(f"Provide either 'name' or '{alias_label}', not both")
+    return name or alias
+
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -444,6 +464,47 @@ class MapLibreMap(
     # Vector Data Methods
     # -------------------------------------------------------------------------
 
+    def _apply_vector_interactivity(
+        self,
+        layer_id: str,
+        tooltip: bool | list[str] | str | None,
+        popup: bool | list[str] | str | None,
+        hover: bool,
+    ) -> None:
+        """Apply tooltip, popup, and hover interactions consistently to a vector layer.
+
+        For ``tooltip`` and ``popup``:
+        - ``True`` enables all feature properties.
+        - ``list[str]`` displays the specified property names.
+        - ``str`` containing ``"{"`` is treated as an HTML/format ``template``
+          (e.g. ``"{name}: {value}"``); otherwise it is treated as a single
+          property name (equivalent to ``[value]``).
+        """
+        if tooltip:
+            if isinstance(tooltip, str):
+                if "{" in tooltip:
+                    self.add_tooltip(layer_id, template=tooltip)
+                else:
+                    self.add_tooltip(layer_id, properties=[tooltip])
+            elif isinstance(tooltip, list):
+                self.add_tooltip(layer_id, properties=tooltip)
+            else:
+                self.add_tooltip(layer_id)
+
+        if popup:
+            if isinstance(popup, str):
+                if "{" in popup:
+                    self.add_popup(layer_id, template=popup)
+                else:
+                    self.add_popup(layer_id, properties=[popup])
+            elif isinstance(popup, list):
+                self.add_popup(layer_id, properties=popup)
+            else:
+                self.add_popup(layer_id)
+
+        if hover:
+            self.add_hover_effect(layer_id)
+
     def add_vector(
         self,
         data: Any,
@@ -453,40 +514,122 @@ class MapLibreMap(
         fit_bounds: bool = True,
         auto_vector_tile: bool = False,
         vector_tile_threshold_mb: float = 50.0,
+        *,
+        before_id: str | None = None,
+        opacity: float | None = None,
+        visible: bool = True,
+        encoding: Any | None = None,
+        color: str | None = None,
+        colormap: ColormapName | str | None = None,
+        classification: ClassificationMethod = "quantile",
+        k: int | None = None,
+        legend: bool = False,
+        legend_title: str | None = None,
+        tooltip: bool | list[str] | str | None = None,
+        popup: bool | list[str] | str | None = None,
+        hover: bool = False,
         **kwargs,
     ) -> LayerHandle:
         """Add vector data to the map.
 
-        Supports GeoJSON, GeoDataFrame, or file paths to vector formats.
+        Supports GeoJSON, GeoDataFrame, file paths, or a declarative
+        :class:`~anymap_ts.explore.Layer` specification. Accepts either a raw
+        MapLibre ``paint`` dict or declarative styling shorthands (``color``,
+        ``encoding``, ``colormap``, ``classification``, ``k``, ``opacity``,
+        ``tooltip``, ``popup``, ``hover``, ``legend``).
+
         When ``auto_vector_tile=True`` and a local dataset exceeds
         ``vector_tile_threshold_mb`` (default 50 MB), the layer is automatically
         indexed and served via :meth:`add_local_vector_tiles`.
 
         Args:
-            data: GeoJSON dict, GeoDataFrame, or path to vector file
-            layer_type: MapLibre layer type ('circle', 'line', 'fill', 'symbol')
-            paint: MapLibre paint properties
-            name: Layer name
-            fit_bounds: Whether to fit map to data bounds
-            auto_vector_tile: Opt-in automatic routing of oversized local datasets to
-                local vector tiling (default False).
-            vector_tile_threshold_mb: File/memory threshold in MiB triggering
-                automatic local vector tiling when ``auto_vector_tile=True`` (default 50.0).
-            **kwargs: Additional layer options
+            data: GeoJSON dict, GeoDataFrame, URL, local file path, or
+                :class:`~anymap_ts.explore.Layer`.
+            layer_type: MapLibre layer type (``'circle'``, ``'line'``, ``'fill'``,
+                ``'fill-extrusion'``, ``'symbol'``, ``'heatmap'``). Inferred from
+                geometry when omitted.
+            paint: Explicit MapLibre GL paint dict (overrides declarative defaults).
+            name: Layer identifier. Auto-generated when omitted.
+            fit_bounds: Whether to fit the viewport to the data bounds.
+            auto_vector_tile: Serve large local files as dynamic vector tiles.
+            vector_tile_threshold_mb: File-size threshold (MB) for auto tiling.
+            before_id: Optional existing layer ID to insert this layer before.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            encoding: Optional :class:`~anymap_ts.explore.Encoding` specification.
+            color: Property name (graduated/categorical) or flat CSS color string.
+            colormap: Colormap/palette name for data-driven ``color`` styling.
+            classification: Break method for numeric columns (default ``'quantile'``).
+            k: Number of classes for numeric classification (default 5).
+            legend: Whether to automatically add a legend for data-driven styling.
+            legend_title: Optional title for the auto-generated legend.
+            tooltip: ``True`` (all properties), list of property names, single
+                property name string, or format template containing ``'{'``.
+            popup: Same accepted formats as ``tooltip``.
+            hover: Whether to attach a hover highlight effect.
+            **kwargs: Additional options forwarded to ``addGeoJSON`` or
+                ``add_local_vector_tiles``.
         """
+        from .explore import Encoding as ExploreEncoding
+        from .explore import Layer as ExploreLayer
         from .vector_tiles import should_auto_vector_tile
+
+        if isinstance(data, ExploreLayer):
+            spec_layer = data
+            data = spec_layer.data
+            if name is None and spec_layer.name is not None:
+                name = spec_layer.name
+            if paint is None and spec_layer.paint is not None:
+                paint = dict(spec_layer.paint)
+            if encoding is None:
+                encoding = spec_layer.encoding
+            if tooltip is None and spec_layer.tooltip is not False:
+                tooltip = spec_layer.tooltip
+            if popup is None and spec_layer.popup is not False:
+                popup = spec_layer.popup
+
+        if isinstance(encoding, ExploreEncoding):
+            if color is None and encoding.color is not None:
+                color = encoding.color
+            if colormap is None and encoding.cmap:
+                colormap = encoding.cmap
+            if opacity is None:
+                opacity = encoding.opacity
+            if k is None and encoding.k:
+                k = encoding.k
+
+        resolved_k: int = k if k is not None else 5
+
+        if opacity is not None:
+            self._validate_opacity(opacity)
 
         if auto_vector_tile and should_auto_vector_tile(
             data, threshold_mb=vector_tile_threshold_mb
         ):
-            return self.add_local_vector_tiles(
+            if color is not None or legend:
+                raise ValueError(
+                    "Declarative 'color' and 'legend' styling are not supported with "
+                    "auto_vector_tile=True; pass auto_vector_tile=False or provide "
+                    "an explicit 'paint' dict."
+                )
+            tile_kwargs = dict(kwargs)
+            if before_id is not None and "before_id" not in tile_kwargs:
+                tile_kwargs["before_id"] = before_id
+            handle = self.add_local_vector_tiles(
                 data,
                 name=name,
                 layer_type=layer_type,
                 paint=paint,
                 fit_bounds=fit_bounds,
-                **kwargs,
+                **tile_kwargs,
             )
+            tile_id = str(handle)
+            if opacity is not None:
+                self.set_opacity(tile_id, opacity)
+            if not visible:
+                self.set_visibility(tile_id, False)
+            self._apply_vector_interactivity(tile_id, tooltip, popup, hover)
+            return handle
 
         geojson = to_geojson(data)
 
@@ -495,7 +638,6 @@ class MapLibreMap(
         # Handle URL data - fetch GeoJSON to get bounds and infer layer type
         if geojson.get("type") == "url":
             url = geojson["url"]
-            # Fetch the actual GeoJSON data from URL
             geojson = fetch_geojson(url)
 
         # Infer layer type if not specified
@@ -503,16 +645,26 @@ class MapLibreMap(
             layer_type if layer_type is not None else infer_layer_type(geojson)
         )
 
-        # Get default paint if not provided
-        if paint is None:
+        # Resolve declarative styling or fall back to default paint
+        legend_items: list[dict[str, str]] = []
+        if color is not None or opacity is not None:
+            paint, legend_items = resolve_vector_style(
+                geojson,
+                resolved_layer_type,
+                paint=paint,
+                color=color,
+                colormap=colormap,
+                classification=classification,
+                k=resolved_k,
+                opacity=opacity,
+            )
+        elif paint is None:
             paint = get_default_paint(resolved_layer_type)
 
         # Get bounds (use geojson dict, not original data which may be a URL)
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        # Call JavaScript
-        self.call_js_method(
-            "addGeoJSON",
+        js_kwargs: dict[str, Any] = dict(
             data=geojson,
             name=layer_id,
             layerType=resolved_layer_type,
@@ -521,6 +673,10 @@ class MapLibreMap(
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("addGeoJSON", **js_kwargs)
 
         # Track layer
         layer_meta: dict[str, Any] = {
@@ -531,11 +687,29 @@ class MapLibreMap(
         }
         if bounds is not None:
             layer_meta["bounds"] = bounds
+        if opacity is not None:
+            layer_meta["opacity"] = float(opacity)
+        if not visible:
+            layer_meta["visible"] = False
         self._layers = {
             **self._layers,
             layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
+
+        if not visible:
+            self.set_visibility(layer_id, False)
+
+        self._apply_vector_interactivity(layer_id, tooltip, popup, hover)
+
+        if legend and legend_items:
+            self.add_legend(
+                title=legend_title or (color or layer_id),
+                labels=[item["label"] for item in legend_items],
+                colors=[item["color"] for item in legend_items],
+                position="bottom-right",
+            )
+
         return self.layer(layer_id)
 
     def add_geojson(
@@ -545,17 +719,36 @@ class MapLibreMap(
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        before_id: str | None = None,
+        opacity: float | None = None,
+        visible: bool = True,
+        color: str | None = None,
+        colormap: ColormapName | str | None = None,
+        tooltip: bool | list[str] | str | None = None,
+        popup: bool | list[str] | str | None = None,
+        hover: bool = False,
         **kwargs,
     ) -> LayerHandle:
         """Add GeoJSON data to the map.
 
+        Delegates to :meth:`add_vector` with full declarative styling support.
+
         Args:
-            data: GeoJSON dict or URL to GeoJSON file
-            layer_type: MapLibre layer type
-            paint: MapLibre paint properties
-            name: Layer name
-            fit_bounds: Whether to fit map to data bounds
-            **kwargs: Additional layer options
+            data: GeoJSON dict, file path, or URL.
+            layer_type: MapLibre layer type. Inferred from geometry when omitted.
+            paint: Explicit MapLibre GL paint dict.
+            name: Layer identifier.
+            fit_bounds: Whether to fit the map to the data bounds.
+            before_id: Optional existing layer ID to insert this layer before.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            color: Property name (graduated/categorical) or flat CSS color string.
+            colormap: Colormap/palette name for data-driven ``color`` styling.
+            tooltip: Tooltip spec (bool, property list, property name, or template).
+            popup: Popup spec (bool, property list, property name, or template).
+            hover: Whether to attach a hover highlight effect.
+            **kwargs: Additional options forwarded to :meth:`add_vector`.
         """
         return self.add_vector(
             data,
@@ -563,6 +756,14 @@ class MapLibreMap(
             paint=paint,
             name=name,
             fit_bounds=fit_bounds,
+            before_id=before_id,
+            opacity=opacity,
+            visible=visible,
+            color=color,
+            colormap=colormap,
+            tooltip=tooltip,
+            popup=popup,
+            hover=hover,
             **kwargs,
         )
 
@@ -798,10 +999,13 @@ class MapLibreMap(
         weight_property: str | None = None,
         radius: int = 20,
         intensity: float = 1.0,
-        colormap: list | None = None,
+        colormap: ColormapName | str | list | None = None,
         opacity: float = 0.8,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        before_id: str | None = None,
+        visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
         """Add a heatmap layer to the map.
@@ -844,16 +1048,8 @@ class MapLibreMap(
             url = geojson["url"]
             geojson = fetch_geojson(url)
 
-        # Default colormap
-        if colormap is None:
-            colormap = [
-                [0, "rgba(33,102,172,0)"],
-                [0.2, "rgb(103,169,207)"],
-                [0.4, "rgb(209,229,240)"],
-                [0.6, "rgb(253,219,199)"],
-                [0.8, "rgb(239,138,98)"],
-                [1, "rgb(178,24,43)"],
-            ]
+        # Normalize colormap (palette name or explicit [stop, color] pairs)
+        stops = normalize_colormap_stops(colormap)
 
         # Build heatmap paint properties
         paint: dict[str, Any] = {
@@ -868,7 +1064,7 @@ class MapLibreMap(
         }
 
         # Add colormap stops
-        for stop, color in colormap:
+        for stop, color in stops:
             paint["heatmap-color"].extend([stop, color])
 
         # Add weight if specified
@@ -878,8 +1074,7 @@ class MapLibreMap(
         # Get bounds
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        self.call_js_method(
-            "addGeoJSON",
+        hm_kwargs: dict[str, Any] = dict(
             data=geojson,
             name=layer_id,
             layerType="heatmap",
@@ -888,20 +1083,28 @@ class MapLibreMap(
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None:
+            hm_kwargs["beforeId"] = str(before_id)
+        self.call_js_method("addGeoJSON", **hm_kwargs)
 
         heatmap_meta: dict[str, Any] = {
             "id": layer_id,
             "type": "heatmap",
             "source": f"{layer_id}-source",
             "paint": paint,
+            "opacity": float(opacity),
         }
         if bounds is not None:
             heatmap_meta["bounds"] = bounds
+        if not visible:
+            heatmap_meta["visible"] = False
         self._layers = {
             **self._layers,
             layer_id: heatmap_meta,
         }
         self._add_to_layer_dict(layer_id, "Heatmap")
+        if not visible:
+            self.set_visibility(layer_id, False)
         return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
@@ -912,21 +1115,23 @@ class MapLibreMap(
         self,
         source: Any,
         name: str | None = None,
-        attribution: str = "",
+        attribution: str | None = None,
         indexes: list[int] | None = None,
         colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
-        fit_bounds: bool = True,
+        fit_bounds: bool | None = None,
         backend: str = "auto",
-        opacity: float = 1.0,
+        opacity: float | None = None,
         stretch: str | None = None,
         gamma: float | None = None,
-        reversed: bool = False,
+        reversed: bool | None = None,
         rescale: list[float] | list[list[float]] | None = None,
         before_id: str | None = None,
         cog_tiler_url: str | None = None,
+        *,
+        options: RasterRenderOptions | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add a raster layer from a local file, COG bytes, or URL.
@@ -960,6 +1165,49 @@ class MapLibreMap(
             cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
             **kwargs: Additional options.
         """
+        if options is not None:
+            if indexes is None:
+                indexes = options.indexes
+            if colormap is None:
+                colormap = options.colormap
+            if vmin is None:
+                vmin = options.vmin
+            if vmax is None:
+                vmax = options.vmax
+            if nodata is None:
+                nodata = options.nodata
+            if rescale is None:
+                rescale = options.rescale
+            if stretch is None:
+                stretch = options.stretch
+            if gamma is None:
+                gamma = options.gamma
+            if before_id is None:
+                before_id = options.before_id
+            if cog_tiler_url is None:
+                cog_tiler_url = options.cog_tiler_url
+
+        resolved_attribution = (
+            attribution
+            if attribution is not None
+            else (options.attribution if options is not None else "")
+        )
+        resolved_fit_bounds = (
+            fit_bounds
+            if fit_bounds is not None
+            else (options.fit_bounds if options is not None else True)
+        )
+        resolved_opacity = (
+            opacity
+            if opacity is not None
+            else (options.opacity if options is not None else 1.0)
+        )
+        resolved_reversed = (
+            reversed
+            if reversed is not None
+            else (options.reversed if options is not None else False)
+        )
+
         if is_xarray_dataarray(source):
             return self.add_xarray(
                 source,
@@ -969,13 +1217,60 @@ class MapLibreMap(
                 vmax=vmax,
                 nodata=nodata,
                 indexes=indexes,
-                opacity=opacity,
-                fit_bounds=fit_bounds,
+                opacity=resolved_opacity,
+                fit_bounds=resolved_fit_bounds,
                 **kwargs,
             )
 
         normalized_backend = str(backend).strip().lower()
         is_bytes = isinstance(source, (bytes, bytearray, memoryview))
+
+        if normalized_backend == "deckgl":
+            is_local_file = isinstance(source, Path) or (
+                isinstance(source, str)
+                and not source.startswith(("http://", "https://", "data:", "blob:"))
+                and Path(source).exists()
+            )
+            if is_bytes or is_local_file:
+                raise ValueError(
+                    "backend='deckgl' requires a remote COG URL, not raw bytes or a "
+                    "local file path; use backend='wasm' or backend='auto'."
+                )
+            unsupported_deckgl = [
+                opt_name
+                for opt_name, opt_val in (
+                    ("indexes", indexes),
+                    ("colormap", colormap),
+                    ("vmin", vmin),
+                    ("vmax", vmax),
+                    ("rescale", rescale),
+                    ("nodata", nodata),
+                    ("stretch", stretch),
+                    ("gamma", gamma),
+                    ("reversed", True if resolved_reversed else None),
+                    ("cog_tiler_url", cog_tiler_url),
+                )
+                if opt_val is not None
+            ]
+            if unsupported_deckgl:
+                raise ValueError(
+                    "backend='deckgl' does not support server/WASM raster styling "
+                    f"options ({', '.join(unsupported_deckgl)}); use backend='wasm' "
+                    "or backend='localtileserver'."
+                )
+            return self.add_cog_layer(
+                url=source,
+                name=name,
+                opacity=resolved_opacity,
+                visible=options.visible if options is not None else True,
+                debug=options.debug if options is not None else False,
+                debug_opacity=options.debug_opacity if options is not None else 0.25,
+                max_error=options.max_error if options is not None else 0.125,
+                fit_bounds=resolved_fit_bounds,
+                before_id=before_id,
+                backend="deckgl",
+                **kwargs,
+            )
 
         if is_bytes or normalized_backend in ("wasm", "cog-tiler-wasm"):
             return self.add_cog_wasm_layer(
@@ -989,11 +1284,11 @@ class MapLibreMap(
                 nodata=nodata,
                 stretch=stretch,
                 gamma=gamma,
-                reversed=reversed,
-                opacity=opacity,
-                fit_bounds=fit_bounds,
+                reversed=resolved_reversed,
+                opacity=resolved_opacity,
+                fit_bounds=resolved_fit_bounds,
                 before_id=before_id,
-                attribution=attribution,
+                attribution=resolved_attribution,
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
@@ -1001,7 +1296,7 @@ class MapLibreMap(
         if normalized_backend not in ("auto", "localtileserver"):
             raise ValueError(
                 f"Invalid raster backend {backend!r}. "
-                "Expected 'auto', 'localtileserver', 'wasm', or 'cog-tiler-wasm'."
+                "Expected 'auto', 'localtileserver', 'deckgl', 'wasm', or 'cog-tiler-wasm'."
             )
 
         try:
@@ -1023,11 +1318,11 @@ class MapLibreMap(
                 nodata=nodata,
                 stretch=stretch,
                 gamma=gamma,
-                reversed=reversed,
-                opacity=opacity,
-                fit_bounds=fit_bounds,
+                reversed=resolved_reversed,
+                opacity=resolved_opacity,
+                fit_bounds=resolved_fit_bounds,
                 before_id=before_id,
-                attribution=attribution,
+                attribution=resolved_attribution,
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
@@ -1050,20 +1345,20 @@ class MapLibreMap(
 
         layer_name = name or Path(str(source)).stem
 
-        if opacity != 1.0 and "opacity" not in kwargs:
-            kwargs["opacity"] = opacity
+        if resolved_opacity != 1.0 and "opacity" not in kwargs:
+            kwargs["opacity"] = resolved_opacity
         if before_id is not None and "before_id" not in kwargs:
             kwargs["before_id"] = before_id
 
         handle = self.add_tile_layer(
             tile_url,
             name=layer_name,
-            attribution=attribution,
+            attribution=resolved_attribution,
             **kwargs,
         )
 
         # Fit bounds if requested
-        if fit_bounds:
+        if resolved_fit_bounds:
             bounds = client.bounds()
             if bounds:
                 norm_bounds = [bounds[0], bounds[1], bounds[2], bounds[3]]
@@ -1078,6 +1373,10 @@ class MapLibreMap(
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
+        *,
+        opacity: float = 1.0,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add an XYZ tile layer.
@@ -1088,30 +1387,44 @@ class MapLibreMap(
             attribution: Attribution text
             min_zoom: Minimum zoom level
             max_zoom: Maximum zoom level
+            opacity: Layer opacity (0-1)
+            visible: Initial layer visibility
+            before_id: Optional layer ID to insert before
             **kwargs: Additional options
         """
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tiles")
 
-        self.call_js_method(
-            "addTileLayer",
-            url,
+        tile_kwargs: dict[str, Any] = dict(
             name=layer_id,
             attribution=attribution,
             minZoom=min_zoom,
             maxZoom=max_zoom,
             **kwargs,
         )
+        if opacity != 1.0:
+            tile_kwargs["opacity"] = opacity
+        if before_id is not None:
+            tile_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("addTileLayer", url, **tile_kwargs)
 
         # Track layer
+        tile_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "raster",
+            "source": f"{layer_id}-source",
+            "opacity": float(opacity),
+        }
+        if not visible:
+            tile_meta["visible"] = False
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "raster",
-                "source": f"{layer_id}-source",
-            },
+            layer_id: tile_meta,
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        if not visible:
+            self.set_visibility(layer_id, False)
         return self.layer(layer_id)
 
     def add_stac_layer(
@@ -1126,6 +1439,8 @@ class MapLibreMap(
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "STAC",
         fit_bounds: bool = True,
+        *,
+        name: str | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add a STAC (SpatioTemporal Asset Catalog) layer to the map.
@@ -1214,7 +1529,8 @@ class MapLibreMap(
             f"/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}?{query_string}"
         )
 
-        layer_name = layer_id or self._next_id("stac")
+        resolved_stac_id = _resolve_id_alias(name, layer_id)
+        layer_name = resolved_stac_id or self._next_id("stac")
 
         # Add as tile layer. The URL is positional because DeckGLMap overrides
         # add_tile_layer with ``data`` as its first parameter.
@@ -1258,12 +1574,12 @@ class MapLibreMap(
         self,
         url: str | Path | bytes | bytearray | memoryview,
         name: str | None = None,
-        opacity: float = 1.0,
-        visible: bool = True,
-        debug: bool = False,
-        debug_opacity: float = 0.25,
-        max_error: float = 0.125,
-        fit_bounds: bool = True,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        debug: bool | None = None,
+        debug_opacity: float | None = None,
+        max_error: float | None = None,
+        fit_bounds: bool | None = None,
         before_id: str | None = None,
         backend: str = "deckgl",
         bidx: list[int] | None = None,
@@ -1274,8 +1590,10 @@ class MapLibreMap(
         nodata: float | None = None,
         stretch: str | None = None,
         gamma: float | None = None,
-        reversed: bool = False,
+        reversed: bool | None = None,
         cog_tiler_url: str | None = None,
+        *,
+        options: RasterRenderOptions | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add a Cloud Optimized GeoTIFF (COG) layer.
@@ -1312,6 +1630,64 @@ class MapLibreMap(
             cog_tiler_url: Optional override URL for loading ``cog-tiler-wasm``.
             **kwargs: Additional backend-specific props.
         """
+        if options is not None:
+            if before_id is None:
+                before_id = options.before_id
+            if bidx is None:
+                bidx = options.indexes
+            if colormap is None:
+                colormap = options.colormap
+            if vmin is None:
+                vmin = options.vmin
+            if vmax is None:
+                vmax = options.vmax
+            if rescale is None:
+                rescale = options.rescale
+            if nodata is None:
+                nodata = options.nodata
+            if stretch is None:
+                stretch = options.stretch
+            if gamma is None:
+                gamma = options.gamma
+            if cog_tiler_url is None:
+                cog_tiler_url = options.cog_tiler_url
+
+        opacity = (
+            opacity
+            if opacity is not None
+            else (options.opacity if options is not None else 1.0)
+        )
+        visible = (
+            visible
+            if visible is not None
+            else (options.visible if options is not None else True)
+        )
+        debug = (
+            debug
+            if debug is not None
+            else (options.debug if options is not None else False)
+        )
+        debug_opacity = (
+            debug_opacity
+            if debug_opacity is not None
+            else (options.debug_opacity if options is not None else 0.25)
+        )
+        max_error = (
+            max_error
+            if max_error is not None
+            else (options.max_error if options is not None else 0.125)
+        )
+        fit_bounds = (
+            fit_bounds
+            if fit_bounds is not None
+            else (options.fit_bounds if options is not None else True)
+        )
+        reversed = (
+            reversed
+            if reversed is not None
+            else (options.reversed if options is not None else False)
+        )
+
         if is_xarray_dataarray(url):
             return self.add_xarray(
                 url,
@@ -1398,14 +1774,16 @@ class MapLibreMap(
         nodata: float | None = None,
         stretch: str | None = None,
         gamma: float | None = None,
-        reversed: bool = False,
-        opacity: float = 1.0,
-        visible: bool = True,
-        fit_bounds: bool = True,
+        reversed: bool | None = None,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        fit_bounds: bool | None = None,
         before_id: str | None = None,
         tile_size: int = 256,
-        attribution: str = "",
+        attribution: str | None = None,
         cog_tiler_url: str | None = None,
+        *,
+        options: RasterRenderOptions | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add a client-side WASM-tiled COG layer using ``cog-tiler-wasm``.
@@ -1440,6 +1818,54 @@ class MapLibreMap(
             **kwargs: Additional options forwarded to JS.
         """
         import base64
+
+        if options is not None:
+            if bidx is None:
+                bidx = options.indexes
+            if colormap is None:
+                colormap = options.colormap
+            if vmin is None:
+                vmin = options.vmin
+            if vmax is None:
+                vmax = options.vmax
+            if rescale is None:
+                rescale = options.rescale
+            if nodata is None:
+                nodata = options.nodata
+            if stretch is None:
+                stretch = options.stretch
+            if gamma is None:
+                gamma = options.gamma
+            if before_id is None:
+                before_id = options.before_id
+            if cog_tiler_url is None:
+                cog_tiler_url = options.cog_tiler_url
+
+        reversed = (
+            reversed
+            if reversed is not None
+            else (options.reversed if options is not None else False)
+        )
+        opacity = (
+            opacity
+            if opacity is not None
+            else (options.opacity if options is not None else 1.0)
+        )
+        visible = (
+            visible
+            if visible is not None
+            else (options.visible if options is not None else True)
+        )
+        fit_bounds = (
+            fit_bounds
+            if fit_bounds is not None
+            else (options.fit_bounds if options is not None else True)
+        )
+        attribution = (
+            attribution
+            if attribution is not None
+            else (options.attribution if options is not None else "")
+        )
 
         is_base64 = False
         source_payload: str
@@ -1609,6 +2035,77 @@ class MapLibreMap(
             call_kwargs["bidx"] = list(bidx)
         self.call_js_method("queryCogWasmPoint", **call_kwargs)
 
+    async def get_visible_features_async(
+        self,
+        layers: list[str] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve all rendered features visible in the viewport."""
+        result = await self._call_js_rpc_async(
+            "rpcGetVisibleFeatures",
+            layers=layers,
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        if isinstance(result, list):
+            return {"type": "FeatureCollection", "features": result}
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetVisibleFeatures: {result!r}"
+        )
+
+    async def to_geojson_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve a layer/source's GeoJSON FeatureCollection via RPC."""
+        result = await self._call_js_rpc_async(
+            "rpcGetLayerData",
+            sourceId=str(layer_id),
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetLayerData for {layer_id!r}: {result!r}"
+        )
+
+    async def to_geopandas_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> Any:
+        """Asynchronously retrieve a layer/source's features as a GeoDataFrame."""
+        geojson = await self.to_geojson_async(layer_id, timeout=timeout)
+        try:
+            import geopandas as gpd
+
+            return gpd.GeoDataFrame.from_features(geojson.get("features", []))
+        except ImportError as exc:
+            raise ImportError("geopandas is required for to_geopandas_async()") from exc
+
+    async def query_cog_wasm_point_async(
+        self,
+        layer_id: str,
+        lng: float,
+        lat: float,
+        bidx: list[int] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any] | None:
+        """Asynchronously sample band value(s) at ``(lng, lat)`` on a WASM COG layer."""
+        rpc_kwargs: dict[str, Any] = {
+            "id": str(layer_id),
+            "lng": float(lng),
+            "lat": float(lat),
+        }
+        if bidx is not None:
+            rpc_kwargs["bidx"] = list(bidx)
+        result = await self._call_js_rpc_async(
+            "rpcQueryCogWasmPoint", timeout=timeout, **rpc_kwargs
+        )
+        return result if isinstance(result, dict) else None
+
     def remove_cog_layer(self, layer_id: str) -> None:
         """Remove a COG layer.
 
@@ -1626,7 +2123,7 @@ class MapLibreMap(
         url: str,
         variable: str,
         name: str | None = None,
-        colormap: list[str] | None = None,
+        colormap: ColormapName | str | list[str] | None = None,
         clim: tuple[float, float] | None = None,
         opacity: float = 1.0,
         selector: dict[str, Any] | None = None,
@@ -1677,13 +2174,14 @@ class MapLibreMap(
             ... )
         """
         layer_id = name or self._next_id("zarr")
+        resolved_colormap = normalize_colormap_colors(colormap)
 
         self.call_js_method(
             "addZarrLayer",
             id=layer_id,
             source=url,
             variable=variable,
-            colormap=colormap or ["#000000", "#ffffff"],
+            colormap=resolved_colormap,
             clim=list(clim) if clim else [0, 100],
             opacity=opacity,
             selector=selector or {},
@@ -1760,6 +2258,8 @@ class MapLibreMap(
         prefix: str = "PMTiles",
         popup: bool | list[str] | str | None = None,
         *,
+        name: str | None = None,
+        before_id: str | None = None,
         filter: list | None = None,
         **kwargs,
     ) -> LayerHandle:
@@ -1839,7 +2339,8 @@ class MapLibreMap(
             ...     filter=["==", ["get", "category"], "walking"],
             ... )
         """
-        layer_id = layer_id or self._next_id("pmtiles")
+        resolved_pm_id = _resolve_id_alias(name, layer_id)
+        layer_id = resolved_pm_id or self._next_id("pmtiles")
 
         # Normalize popup config to pass to JS
         popup_config: dict[str, Any] | None = None
@@ -1861,8 +2362,7 @@ class MapLibreMap(
                 )
             effective_style["filter"] = filter
 
-        self.call_js_method(
-            "addPMTilesLayer",
+        pm_kwargs: dict[str, Any] = dict(
             url=url,
             id=layer_id,
             style=effective_style,
@@ -1875,6 +2375,9 @@ class MapLibreMap(
             name=layer_id,
             **kwargs,
         )
+        if before_id is not None and "beforeId" not in pm_kwargs:
+            pm_kwargs["beforeId"] = str(before_id)
+        self.call_js_method("addPMTilesLayer", **pm_kwargs)
 
         # Listen for auto-discovered styles from JS
         if style is None and source_type == "vector":
@@ -1944,14 +2447,16 @@ class MapLibreMap(
         exclude: list[str] | None = None,
         rows: int | None = None,
         columns: int | None = None,
-        collapsed: bool = True,
-        collapsible: bool = True,
-        title: str = "",
-        show_row_column_controls: bool = True,
-        gap: int = 2,
+        collapsed: bool | None = None,
+        collapsible: bool | None = None,
+        title: str | None = None,
+        show_row_column_controls: bool | None = None,
+        gap: int | None = None,
         basemap_style_url: str | None = None,
         exclude_layers: list[str] | None = None,
         bookmark_options: dict[str, Any] | None = None,
+        *,
+        options: ControlGridOptions | None = None,
         **kwargs,
     ) -> None:
         """Add a ControlGrid with all default tools or a custom subset.
@@ -2002,6 +2507,44 @@ class MapLibreMap(
             ...     collapsed=True,
             ... )
         """
+        if options is not None:
+            if default_controls is None:
+                default_controls = options.default_controls
+            if exclude is None:
+                exclude = options.exclude
+            if rows is None:
+                rows = options.rows
+            if columns is None:
+                columns = options.columns
+            if basemap_style_url is None:
+                basemap_style_url = options.basemap_style_url
+            if exclude_layers is None:
+                exclude_layers = options.exclude_layers
+            if bookmark_options is None:
+                bookmark_options = options.bookmark_options
+
+        collapsed = (
+            collapsed
+            if collapsed is not None
+            else (options.collapsed if options is not None else True)
+        )
+        collapsible = (
+            collapsible
+            if collapsible is not None
+            else (options.collapsible if options is not None else True)
+        )
+        title = (
+            title
+            if title is not None
+            else (options.title if options is not None else "")
+        )
+        show_row_column_controls = (
+            show_row_column_controls
+            if show_row_column_controls is not None
+            else (options.show_row_column_controls if options is not None else True)
+        )
+        gap = gap if gap is not None else (options.gap if options is not None else 2)
+
         js_kwargs: dict[str, Any] = {
             "position": position,
             "collapsed": collapsed,
@@ -2435,9 +2978,11 @@ class MapLibreMap(
     def add_image_layer(
         self,
         url: str,
-        coordinates: list[list[float]],
+        coordinates: list[list[float]] | None = None,
         name: str | None = None,
         opacity: float = 1.0,
+        *,
+        bounds: list[float] | tuple[float, float, float, float] | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add a georeferenced image overlay.
@@ -2467,6 +3012,22 @@ class MapLibreMap(
         """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("image")
+
+        if coordinates is not None and bounds is not None:
+            raise ValueError("Provide either 'coordinates' or 'bounds', not both")
+        if coordinates is None:
+            if bounds is None:
+                raise ValueError("Either 'coordinates' or 'bounds' must be provided")
+            norm = _normalize_bounds(bounds)
+            if len(norm) != 4:
+                raise ValueError("bounds must be [west, south, east, north]")
+            west, south, east, north = (float(v) for v in norm)
+            coordinates = [
+                [west, north],
+                [east, north],
+                [east, south],
+                [west, south],
+            ]
 
         if len(coordinates) != 4:
             raise ValueError(
@@ -2670,6 +3231,8 @@ class MapLibreMap(
         position: ControlPosition = "bottom-right",
         opacity: float = 1.0,
         legend_id: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add a floating legend control to the map.
@@ -2709,7 +3272,8 @@ class MapLibreMap(
                     f"Color at index {i} must be a hex color string (e.g., '#ff0000')"
                 )
 
-        legend_id = legend_id or self._next_id("legend")
+        resolved_legend_id = _resolve_id_alias(name, legend_id, alias_label="legend_id")
+        legend_id = resolved_legend_id or self._next_id("legend")
 
         # Prepare legend data
         legend_items = []
@@ -2859,18 +3423,33 @@ class MapLibreMap(
             },
         }
 
-    def get_draw_data(self) -> dict:
-        """Get the current drawn features as GeoJSON.
-
-        Returns:
-            GeoJSON FeatureCollection of drawn features
-        """
+    def _fetch_draw_data_blocking(self) -> dict:
+        """Internal blocking helper to request draw data from the frontend."""
         self._call_js_method_ephemeral("getDrawData")
         # Small delay to allow JS to update the trait
         import time
 
         time.sleep(0.1)
         return self._draw_data or {"type": "FeatureCollection", "features": []}
+
+    def get_draw_data(self) -> dict:
+        """Get the current drawn features as GeoJSON.
+
+        .. deprecated::
+            Use the cached :attr:`draw_data` property or ``await m.get_draw_data_async()``
+            instead; ``get_draw_data()`` blocks the kernel thread with ``time.sleep()``.
+
+        Returns:
+            GeoJSON FeatureCollection of drawn features
+        """
+        warnings.warn(
+            "get_draw_data() uses blocking time.sleep() and is deprecated; "
+            "use m.draw_data for cached state or `await m.get_draw_data_async()` "
+            "for a fresh frontend RPC.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self._fetch_draw_data_blocking()
 
     @property
     def draw_data(self) -> dict:
@@ -2913,7 +3492,7 @@ class MapLibreMap(
                 "Install with: pip install anymap-ts[vector]"
             )
 
-        data = self.get_draw_data()
+        data = self._fetch_draw_data_blocking()
         if not data.get("features"):
             print("No features to save")
             return
@@ -3079,6 +3658,12 @@ class MapLibreMap(
         hover: bool = True,
         layer_id: str | None = None,
         fit_bounds: bool = True,
+        *,
+        name: str | None = None,
+        colormap: ColormapName | str | None = None,
+        opacity: float | None = None,
+        before_id: str | None = None,
+        visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
         """Add a choropleth (thematic) map layer with automatic classification.
@@ -3133,7 +3718,11 @@ class MapLibreMap(
             get_choropleth_colors,
         )
 
-        layer_name = layer_id or self._next_id("choropleth")
+        resolved_choro_id = _resolve_id_alias(name, layer_id)
+        layer_name = resolved_choro_id or self._next_id("choropleth")
+        effective_cmap = colormap if colormap is not None else cmap
+        effective_opacity = opacity if opacity is not None else fill_opacity
+        self._validate_opacity(effective_opacity)
 
         # Convert data to GeoJSON
         geojson = to_geojson(data)
@@ -3167,7 +3756,7 @@ class MapLibreMap(
         computed_breaks = compute_breaks(values, classification, effective_k, breaks)
 
         # Get colors matching the actual break classes
-        colors = get_choropleth_colors(cmap, len(computed_breaks) - 1)
+        colors = get_choropleth_colors(effective_cmap, len(computed_breaks) - 1)
 
         # Build step expression for MapLibre
         step_expr = build_step_expression(column, computed_breaks, colors)
@@ -3175,13 +3764,12 @@ class MapLibreMap(
         # Get bounds
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        self.call_js_method(
-            "addChoropleth",
+        choro_kwargs: dict[str, Any] = dict(
             data=geojson,
             name=layer_name,
             column=column,
             stepExpression=step_expr,
-            fillOpacity=fill_opacity,
+            fillOpacity=effective_opacity,
             lineColor=line_color,
             lineWidth=line_width,
             hover=hover,
@@ -3189,20 +3777,28 @@ class MapLibreMap(
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None and "beforeId" not in choro_kwargs:
+            choro_kwargs["beforeId"] = str(before_id)
+        self.call_js_method("addChoropleth", **choro_kwargs)
 
         choro_meta: dict[str, Any] = {
             "id": layer_name,
             "type": "choropleth",
             "source": f"{layer_name}-source",
             "column": column,
+            "opacity": float(effective_opacity),
         }
         if bounds is not None:
             choro_meta["bounds"] = bounds
+        if not visible:
+            choro_meta["visible"] = False
         self._layers = {
             **self._layers,
             layer_name: choro_meta,
         }
         self._add_to_layer_dict(layer_name, "Vector")
+        if not visible:
+            self.set_visibility(layer_name, False)
 
         # Add legend
         if legend:
@@ -3235,6 +3831,8 @@ class MapLibreMap(
         height_property: str = "render_height",
         base_property: str = "render_min_height",
         layer_id: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs,
     ) -> LayerHandle:
         """Add 3D building extrusions from vector tiles.
@@ -3280,7 +3878,8 @@ class MapLibreMap(
             ...     fill_extrusion_opacity=0.8
             ... )
         """
-        layer_name = layer_id or "3d-buildings"
+        resolved_bldg_id = _resolve_id_alias(name, layer_id)
+        layer_name = resolved_bldg_id or "3d-buildings"
 
         self.call_js_method(
             "add3DBuildings",

@@ -96,6 +96,8 @@ class GLControlsMixin:
         ticks: dict | None = None,
         opacity: float | None = None,
         colorbar_id: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add a continuous gradient colorbar to the map.
@@ -133,7 +135,9 @@ class GLControlsMixin:
         """
         self._validate_position(position)
 
-        cbar_id = colorbar_id or self._next_id("colorbar")
+        if name is not None and colorbar_id is not None and name != colorbar_id:
+            raise ValueError("Provide either 'name' or 'colorbar_id', not both")
+        cbar_id = name or colorbar_id or self._next_id("colorbar")
 
         js_kwargs: dict[str, Any] = {
             "colormap": colormap,

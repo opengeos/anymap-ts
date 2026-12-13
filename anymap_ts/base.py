@@ -25,18 +25,26 @@ from .handles import LayerHandle
 from .typing import ControlPosition, ViewState
 
 
+def _is_coord_pair(value: Any) -> bool:
+    if isinstance(value, (str, bytes, dict)):
+        return False
+    try:
+        return len(value) == 2
+    except TypeError:
+        return False
+
+
 def _normalize_bounds(bounds: Sequence[Any]) -> list[Any]:
     """Normalize bounds from ``[[w, s], [e, n]]`` or ``[w, s, e, n]`` to flat ``[w, s, e, n]``."""
     seq = list(bounds)
-    if (
-        len(seq) == 2
-        and isinstance(seq[0], (list, tuple))
-        and isinstance(seq[1], (list, tuple))
-        and len(seq[0]) == 2
-        and len(seq[1]) == 2
-    ):
-        return [seq[0][0], seq[0][1], seq[1][0], seq[1][1]]
-    return seq
+    if len(seq) == 2 and _is_coord_pair(seq[0]) and _is_coord_pair(seq[1]):
+        return [
+            float(seq[0][0]),
+            float(seq[0][1]),
+            float(seq[1][0]),
+            float(seq[1][1]),
+        ]
+    return [float(v) if not isinstance(v, (list, tuple)) else v for v in seq]
 
 
 # Characters that must not appear literally inside an inline <script> block.
@@ -995,16 +1003,37 @@ class MapWidget(anywidget.AnyWidget):
         layers: list[str] | None = None,
         filter_expr: list[Any] | None = None,
         timeout: float = 15.0,
-    ) -> list[dict[str, Any]]:
-        """Asynchronously query rendered features from the frontend."""
+        *,
+        filter: list[Any] | None = None,
+        as_feature_collection: bool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        """Asynchronously query rendered features from the frontend.
+
+        Args:
+            geometry: Optional screen point or bounding box.
+            layers: Optional list of layer IDs to restrict the query.
+            filter_expr: Optional MapLibre filter expression (alias: ``filter``).
+            timeout: RPC timeout in seconds.
+            filter: Canonical alias for ``filter_expr``.
+            as_feature_collection: When ``True``, wrap results in a GeoJSON
+                ``FeatureCollection`` dict instead of returning a raw list.
+        """
+        if filter_expr is not None and filter is not None and filter_expr != filter:
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expr' or 'filter'."
+            )
+        effective_filter = filter if filter is not None else filter_expr
         result = await self._call_js_rpc_async(
             "rpcQueryRenderedFeatures",
             geometry=geometry,
             layers=layers,
-            filter=filter_expr,
+            filter=effective_filter,
             timeout=timeout,
         )
-        return list(result) if isinstance(result, list) else []
+        features = list(result) if isinstance(result, list) else []
+        if as_feature_collection:
+            return {"type": "FeatureCollection", "features": features}
+        return features
 
     async def query_source_features_async(
         self,
@@ -1012,16 +1041,27 @@ class MapWidget(anywidget.AnyWidget):
         source_layer: str | None = None,
         filter_expr: list[Any] | None = None,
         timeout: float = 15.0,
-    ) -> list[dict[str, Any]]:
+        *,
+        filter: list[Any] | None = None,
+        as_feature_collection: bool = False,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """Asynchronously query source features from the frontend."""
+        if filter_expr is not None and filter is not None and filter_expr != filter:
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expr' or 'filter'."
+            )
+        effective_filter = filter if filter is not None else filter_expr
         result = await self._call_js_rpc_async(
             "rpcQuerySourceFeatures",
-            sourceId=source_id,
+            sourceId=str(source_id),
             sourceLayer=source_layer,
-            filter=filter_expr,
+            filter=effective_filter,
             timeout=timeout,
         )
-        return list(result) if isinstance(result, list) else []
+        features = list(result) if isinstance(result, list) else []
+        if as_feature_collection:
+            return {"type": "FeatureCollection", "features": features}
+        return features
 
     async def get_draw_data_async(self, timeout: float = 15.0) -> dict[str, Any]:
         """Asynchronously retrieve current drawn GeoJSON features."""

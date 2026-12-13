@@ -209,6 +209,8 @@ class GLLayersMixin:
         self,
         layer_id: str,
         filter_expression: list | None = None,
+        *,
+        filter: list | None = None,
     ) -> None:
         """Set or clear a filter on a map layer.
 
@@ -218,17 +220,27 @@ class GLLayersMixin:
             layer_id: The layer to apply the filter to.
             filter_expression: A MapLibre filter expression (list).
                 Pass None to clear the filter.
+            filter: Canonical alias for ``filter_expression``.
 
         Example:
             >>> m.set_filter("states-layer", [">=", ["get", "density"], 100])
             >>> m.set_filter("states-layer", None)  # Clear filter
         """
         lid = str(layer_id)
-        self._update_layer_meta(lid, filter=filter_expression)
+        if (
+            filter_expression is not None
+            and filter is not None
+            and filter_expression != filter
+        ):
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expression' or 'filter'."
+            )
+        effective = filter if filter is not None else filter_expression
+        self._update_layer_meta(lid, filter=effective)
         self.call_js_method(
             "setFilter",
             layerId=lid,
-            filter=filter_expression,
+            filter=effective,
         )
 
     def move_layer(self, layer_id: str, before_id: str | None = None) -> None:
@@ -440,10 +452,13 @@ class GLLayersMixin:
         geometry: Any | None = None,
         layers: list[str] | None = None,
         filter_expression: list | None = None,
+        *,
+        filter: list | None = None,
     ) -> dict:
         """Query features currently rendered on the map.
 
-        Results are stored in the `queried_features` property.
+        Results are stored in the `queried_features` property. For single-cell
+        awaitable results in Jupyter, prefer :meth:`query_rendered_features_async`.
 
         Args:
             geometry: Optional point {x, y} or bounding box [[x1, y1], [x2, y2]]
@@ -452,6 +467,7 @@ class GLLayersMixin:
                 layers.
             filter_expression: Optional MapLibre filter expression to further
                 filter results.
+            filter: Canonical alias for ``filter_expression``.
 
         Returns:
             The current queried features dict (may not yet reflect this query
@@ -461,13 +477,22 @@ class GLLayersMixin:
             >>> m.query_rendered_features(layers=["states-layer"])
             >>> features = m.queried_features
         """
+        if (
+            filter_expression is not None
+            and filter is not None
+            and filter_expression != filter
+        ):
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expression' or 'filter'."
+            )
+        effective_filter = filter if filter is not None else filter_expression
         kwargs: dict[str, Any] = {}
         if geometry is not None:
             kwargs["geometry"] = geometry
         if layers is not None:
             kwargs["layers"] = layers
-        if filter_expression is not None:
-            kwargs["filter"] = filter_expression
+        if effective_filter is not None:
+            kwargs["filter"] = effective_filter
 
         self._call_js_method_ephemeral("queryRenderedFeatures", **kwargs)
         return self._queried_features
@@ -477,15 +502,19 @@ class GLLayersMixin:
         source_id: str,
         source_layer: str | None = None,
         filter_expression: list | None = None,
+        *,
+        filter: list | None = None,
     ) -> dict:
         """Query features from a source, including features not currently visible.
 
-        Results are stored in the `queried_features` property.
+        Results are stored in the `queried_features` property. For single-cell
+        awaitable results in Jupyter, prefer :meth:`query_source_features_async`.
 
         Args:
             source_id: The source to query.
             source_layer: Optional source layer for vector tile sources.
             filter_expression: Optional MapLibre filter expression.
+            filter: Canonical alias for ``filter_expression``.
 
         Returns:
             The current queried features dict.
@@ -494,11 +523,20 @@ class GLLayersMixin:
             >>> m.query_source_features("states-source")
             >>> features = m.queried_features
         """
-        kwargs: dict[str, Any] = {"sourceId": source_id}
+        if (
+            filter_expression is not None
+            and filter is not None
+            and filter_expression != filter
+        ):
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expression' or 'filter'."
+            )
+        effective_filter = filter if filter is not None else filter_expression
+        kwargs: dict[str, Any] = {"sourceId": str(source_id)}
         if source_layer is not None:
             kwargs["sourceLayer"] = source_layer
-        if filter_expression is not None:
-            kwargs["filter"] = filter_expression
+        if effective_filter is not None:
+            kwargs["filter"] = effective_filter
 
         self._call_js_method_ephemeral("querySourceFeatures", **kwargs)
         return self._queried_features
