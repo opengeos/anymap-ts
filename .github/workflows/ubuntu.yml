@@ -53,6 +53,8 @@ jobs:
     python-tests:
         needs: js-checks
         runs-on: ubuntu-latest
+        env:
+            SKIP_JUPYTER_BUILDER: "1"
 
         strategy:
             fail-fast: false
@@ -77,8 +79,6 @@ jobs:
               run: uv python install ${{ matrix.python-version }}
 
             - name: Install dependencies
-              env:
-                  SKIP_JUPYTER_BUILDER: "1"
               run: |
                   uv venv --python ${{ matrix.python-version }}
                   uv pip install ".[all]"
@@ -89,18 +89,18 @@ jobs:
 
             - name: Run Python lint, typecheck, and release sync checks
               run: |
-                  uv run ruff check anymap_ts tests
-                  uv run mypy anymap_ts
-                  uv run python scripts/check_release_sync.py
+                  uv run --no-sync ruff check anymap_ts tests
+                  uv run --no-sync mypy anymap_ts
+                  uv run --no-sync python scripts/check_release_sync.py
 
             - name: Test import
               run: |
-                  uv run python -c "from anymap_ts import Map; print('anymap import successful')"
+                  uv run --no-sync python -c "from anymap_ts import Map; print('anymap import successful')"
 
             - name: Running pytest
               run: |
-                  uv run pytest . --verbose
+                  uv run --no-sync pytest . --verbose
 
             - name: Run notebook integration tests
               run: |
-                  uv run pytest --nbmake tests/notebooks/ --nbmake-timeout=120 --verbose
+                  uv run --no-sync pytest --nbmake tests/notebooks/ --nbmake-timeout=120 --verbose

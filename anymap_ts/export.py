@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .base import MapWidget
@@ -167,7 +167,7 @@ def _render_via_playwright_python(
                         print_background=True,
                     )
                 else:
-                    img_type = (
+                    img_type: Literal["jpeg", "png"] = (
                         "jpeg"
                         if out_path.suffix.lower() in {".jpg", ".jpeg"}
                         else "png"

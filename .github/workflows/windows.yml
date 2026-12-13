@@ -38,12 +38,12 @@ jobs:
             - name: Install dependencies
               run: |
                   uv venv --python ${{ matrix.python-version }}
-                  uv pip install . pytest pytest-cov
+                  uv pip install ".[all]" pytest pytest-cov
 
             - name: Test import
               run: |
-                  uv run python -c "from anymap_ts import Map; print('anymap import successful')"
+                  uv run --no-sync python -c "from anymap_ts import Map; print('anymap import successful')"
 
             - name: Run Python tests
               run: |
-                  uv run pytest tests/python -q
+                  uv run --no-sync pytest tests/python -q
