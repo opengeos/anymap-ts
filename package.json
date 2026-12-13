@@ -66,7 +66,7 @@
     "d3-geo-projection": "^4.0.1",
     "echarts": "^6.1.0",
     "geotiff-geokeys-to-proj4": "^2026.12.10",
-    "globe.gl": "2.45.0",
+    "globe.gl": "2.46.2",
     "jspdf": "^4.1.0",
     "leaflet": "^1.9.4",
     "leaflet.heat": "^1.0.1",
