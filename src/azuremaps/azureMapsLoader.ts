@@ -63,14 +63,14 @@ export function loadAzureMapsSdk(options: LoadAzureMapsOptions = {}): Promise<At
     return g[LOAD_KEY];
   }
 
+  if (typeof document === 'undefined' || !document.head) {
+    return Promise.reject(new Error('Azure Maps Web SDK requires a browser DOM environment.'));
+  }
+
   const { scriptUrl, cssUrl } = buildAzureMapsAssetUrls(options);
   ensureCss(cssUrl);
 
   const promise = new Promise<AtlasNamespace>((resolve, reject) => {
-    if (typeof document === 'undefined' || !document.head) {
-      reject(new Error('Azure Maps Web SDK requires a browser DOM environment.'));
-      return;
-    }
     const existingScript = document.head.querySelector<HTMLScriptElement>(
       'script[data-anymap-azuremaps-js]'
     );
@@ -79,11 +79,14 @@ export function loadAzureMapsSdk(options: LoadAzureMapsOptions = {}): Promise<At
         if (g.atlas && typeof g.atlas.Map === 'function') {
           resolve(g.atlas);
         } else {
+          delete g[LOAD_KEY];
+          existingScript.remove();
           reject(new Error('Azure Maps SDK loaded but global `atlas` namespace was not found.'));
         }
       });
       existingScript.addEventListener('error', () => {
         delete g[LOAD_KEY];
+        existingScript.remove();
         reject(new Error(`Failed to load Azure Maps Web SDK from ${scriptUrl}`));
       });
       return;
@@ -98,6 +101,7 @@ export function loadAzureMapsSdk(options: LoadAzureMapsOptions = {}): Promise<At
         resolve(g.atlas);
       } else {
         delete g[LOAD_KEY];
+        script.remove();
         reject(new Error('Azure Maps SDK loaded but global `atlas` namespace was not found.'));
       }
     };

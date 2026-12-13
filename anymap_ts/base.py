@@ -415,6 +415,7 @@ class MapWidget(anywidget.AnyWidget):
         "removeColorbar": "colorbar",
         "removeGeoArrowLayer": "layer",
         "removeGeoParquetLayer": "layer",
+        "removeStreamLayer": "layer",
     }
 
     @classmethod
@@ -447,6 +448,7 @@ class MapWidget(anywidget.AnyWidget):
             "updateGeoJSONSource",
             "setDeckLayerVisibility",
             "setDeckLayerOpacity",
+            "setTimeControlStep",
         }
     )
 
@@ -461,11 +463,26 @@ class MapWidget(anywidget.AnyWidget):
         """Prune superseded replay calls to keep memory and HTML exports lean."""
         method = call.get("method", "")
         target = self._extract_call_target(call)
-        if not target:
+        if not target and method not in self._COALESCE_SINGLE_KEY_METHODS:
             return
 
-        if method in self._REMOVE_METHODS:
+        if method in self._REMOVE_METHODS and target:
             ns = self._method_namespace(method)
+            referenced_sources: set[str] = set()
+            for prev in self._js_calls:
+                prev_target = self._extract_call_target(prev)
+                prev_method = prev.get("method", "")
+                if (
+                    prev_target == target
+                    and prev_method != method
+                    and self._method_namespace(prev_method) == ns
+                ):
+                    continue
+                kw = prev.get("kwargs") or {}
+                src_ref = kw.get("source") or kw.get("sourceId")
+                if isinstance(src_ref, str) and src_ref:
+                    referenced_sources.add(src_ref)
+
             kept: list[dict[str, Any]] = []
             for prev in self._js_calls:
                 prev_target = self._extract_call_target(prev)
@@ -475,29 +492,40 @@ class MapWidget(anywidget.AnyWidget):
                     and prev_method != method
                     and self._method_namespace(prev_method) == ns
                 ):
+                    if prev_method in ("addGeoJSON", "addVector") and (
+                        target in referenced_sources
+                        or f"{target}-source" in referenced_sources
+                    ):
+                        kept.append(prev)
+                        continue
                     prev_id = prev.get("id")
                     if isinstance(prev_id, int):
                         self._binary_replay_buffers.pop(prev_id, None)
+                        self._no_html_fallback_call_ids.discard(prev_id)
                     continue
                 kept.append(prev)
             self._js_calls = kept
         elif method in self._COALESCE_SINGLE_KEY_METHODS:
-            self._js_calls = [
-                prev
-                for prev in self._js_calls
-                if not (
+            kept = []
+            for prev in self._js_calls:
+                if (
                     prev.get("method") == method
                     and self._extract_call_target(prev) == target
-                )
-            ]
-        elif method in self._COALESCE_PROP_METHODS:
+                ):
+                    prev_id = prev.get("id")
+                    if isinstance(prev_id, int):
+                        self._binary_replay_buffers.pop(prev_id, None)
+                        self._no_html_fallback_call_ids.discard(prev_id)
+                    continue
+                kept.append(prev)
+            self._js_calls = kept
+        elif method in self._COALESCE_PROP_METHODS and target:
             args = call.get("args") or []
             prop_name = args[1] if len(args) > 1 else call.get("kwargs", {}).get("name")
             if isinstance(prop_name, str):
-                self._js_calls = [
-                    prev
-                    for prev in self._js_calls
-                    if not (
+                kept = []
+                for prev in self._js_calls:
+                    if (
                         prev.get("method") == method
                         and self._extract_call_target(prev) == target
                         and (
@@ -507,8 +535,14 @@ class MapWidget(anywidget.AnyWidget):
                             )
                             or (prev.get("kwargs") or {}).get("name") == prop_name
                         )
-                    )
-                ]
+                    ):
+                        prev_id = prev.get("id")
+                        if isinstance(prev_id, int):
+                            self._binary_replay_buffers.pop(prev_id, None)
+                            self._no_html_fallback_call_ids.discard(prev_id)
+                        continue
+                    kept.append(prev)
+                self._js_calls = kept
 
     def _get_compacted_js_calls(self) -> list[dict[str, Any]]:
         """Return a compacted copy of ``_js_calls`` in O(n) without mutating it."""
@@ -553,6 +587,11 @@ class MapWidget(anywidget.AnyWidget):
                         if pkey in seen_prop:
                             continue
                         seen_prop.add(pkey)
+            elif method in self._COALESCE_SINGLE_KEY_METHODS:
+                key = (method, "")
+                if key in seen_single:
+                    continue
+                seen_single.add(key)
             # Record any source referenced by a surviving call
             kw = call.get("kwargs") or {}
             src_ref = kw.get("source") or kw.get("sourceId")
@@ -580,6 +619,7 @@ class MapWidget(anywidget.AnyWidget):
         for cid in list(self._binary_replay_buffers):
             if cid not in kept_ids:
                 self._binary_replay_buffers.pop(cid, None)
+        self._no_html_fallback_call_ids.intersection_update(kept_ids)
         self._js_calls = compacted
         return before - len(self._js_calls)
 
@@ -1000,7 +1040,7 @@ class MapWidget(anywidget.AnyWidget):
         """Get current view state."""
         return {
             "center": self.current_center or self.center,
-            "zoom": self.current_zoom or self.zoom,
+            "zoom": self.current_zoom if self.current_center else self.zoom,
             "bounds": self.current_bounds,
         }
 

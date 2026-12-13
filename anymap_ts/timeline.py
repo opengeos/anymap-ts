@@ -32,7 +32,14 @@ class TimelineController:
             raise ValueError("TimelineController requires at least one time step.")
         self.widget = widget
         self.steps = list(steps)
-        self.labels = labels or [str(s) for s in self.steps]
+        if labels is not None:
+            if len(labels) != len(self.steps):
+                raise ValueError(
+                    f"labels length ({len(labels)}) must match steps length ({len(self.steps)})."
+                )
+            self.labels = list(labels)
+        else:
+            self.labels = [str(s) for s in self.steps]
         self.target_layer = target_layer
         self.time_property = time_property
         self.mode = mode
@@ -164,18 +171,23 @@ def export_animation(
     from PIL import Image
 
     out = Path(output_path)
-    frames = [Image.open(Path(p)).convert("RGBA") for p in frame_paths]
-    duration_ms = max(20, int(round(1000.0 / max(fps, 0.1))))
-    frames[0].save(
-        out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=duration_ms,
-        loop=loop,
-        optimize=True,
-    )
-    for img in frames:
-        img.close()
+    frames = []
+    try:
+        for p in frame_paths:
+            with Image.open(Path(p)) as im:
+                frames.append(im.convert("RGBA"))
+        duration_ms = max(20, int(round(1000.0 / max(fps, 0.1))))
+        frames[0].save(
+            out,
+            save_all=True,
+            append_images=frames[1:],
+            duration=duration_ms,
+            loop=loop,
+            optimize=True,
+        )
+    finally:
+        for img in frames:
+            img.close()
     return out
 
 

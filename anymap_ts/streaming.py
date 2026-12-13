@@ -14,12 +14,14 @@ def normalize_stream_feature(item: Any) -> dict[str, Any] | None:
     if not isinstance(item, dict):
         return None
     if item.get("type") == "Feature" and isinstance(item.get("geometry"), dict):
-        return {
+        feat: dict[str, Any] = {
             "type": "Feature",
-            "id": item.get("id"),
             "geometry": item["geometry"],
             "properties": dict(item.get("properties") or {}),
         }
+        if item.get("id") is not None:
+            feat["id"] = item["id"]
+        return feat
     lng = item.get("lng", item.get("lon", item.get("longitude")))
     lat = item.get("lat", item.get("latitude"))
     if lng is not None and lat is not None:
@@ -34,12 +36,14 @@ def normalize_stream_feature(item: Any) -> dict[str, Any] | None:
             for k, v in item.items()
             if k not in ("lng", "lon", "longitude", "lat", "latitude")
         }
-        return {
+        feat = {
             "type": "Feature",
-            "id": item.get("id"),
             "geometry": {"type": "Point", "coordinates": [fx, fy]},
             "properties": props,
         }
+        if item.get("id") is not None:
+            feat["id"] = item["id"]
+        return feat
     return None
 
 
@@ -112,10 +116,15 @@ class StreamLayerHandle:
                 if self.trail_length > 1 and geom.get("type") == "Point":
                     coords = geom.get("coordinates")
                     if isinstance(coords, (list, tuple)) and len(coords) >= 2:
-                        trail = self._trails.setdefault(
-                            key_str, deque(maxlen=self.trail_length)
-                        )
-                        trail.append([float(coords[0]), float(coords[1])])
+                        try:
+                            fx, fy = float(coords[0]), float(coords[1])
+                        except (TypeError, ValueError):
+                            fx = fy = float("nan")
+                        if math.isfinite(fx) and math.isfinite(fy):
+                            trail = self._trails.setdefault(
+                                key_str, deque(maxlen=self.trail_length)
+                            )
+                            trail.append([fx, fy])
             else:
                 normalized.append(feat)
                 self._features.append(feat)
@@ -143,7 +152,11 @@ class StreamLayerHandle:
         self._features.clear()
         self._by_id.clear()
         self._trails.clear()
-        self._widget.call_js_method("removeStreamLayer", id=self.layer_id)
+        remove_fn = getattr(self._widget, "remove_stream_layer", None)
+        if callable(remove_fn):
+            remove_fn(self.layer_id)
+        else:
+            self._widget.call_js_method("removeStreamLayer", id=self.layer_id)
 
     def to_feature_collection(self) -> dict[str, Any]:
         """Return a GeoJSON FeatureCollection snapshot of buffered features."""

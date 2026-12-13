@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import functools
 import http.server
+import os
+import re
 import socket
 import socketserver
 import threading
@@ -18,9 +20,21 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 _ALLOWED_ASSET_EXTENSIONS: frozenset[str] = frozenset(
-    {".js", ".mjs", ".css", ".map", ".wasm", ".png", ".svg", ".woff2"}
+    {
+        ".js",
+        ".mjs",
+        ".css",
+        ".map",
+        ".wasm",
+        ".png",
+        ".svg",
+        ".woff2",
+        ".pmtiles",
+        ".json",
+    }
 )
 _ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
@@ -43,13 +57,90 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
             return False
         return True
 
+    def _serve_byte_range(self, send_body: bool) -> bool:
+        """Handle single HTTP byte-range requests (206 / 416). Returns True if handled."""
+        range_header = (self.headers.get("Range") or "").strip()
+        if not range_header:
+            return False
+
+        path = self.translate_path(self.path)
+        if not os.path.isfile(path):
+            return False
+
+        try:
+            fs = os.stat(path)
+        except OSError:
+            return False
+        file_size = fs.st_size
+
+        match = _BYTE_RANGE_RE.match(range_header)
+        if not match:
+            self.send_response(416, "Range Not Satisfiable")
+            self.send_header("Content-Range", f"bytes */{file_size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
+        start_str, end_str = match.group(1), match.group(2)
+        if not start_str and not end_str:
+            self.send_response(416, "Range Not Satisfiable")
+            self.send_header("Content-Range", f"bytes */{file_size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+
+        if not start_str:
+            suffix = int(end_str)
+            if suffix <= 0 or file_size == 0:
+                self.send_response(416, "Range Not Satisfiable")
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+            start = max(0, file_size - suffix)
+            end = file_size - 1
+        else:
+            start = int(start_str)
+            end = int(end_str) if end_str else file_size - 1
+            if start >= file_size or end < start:
+                self.send_response(416, "Range Not Satisfiable")
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+            end = min(end, file_size - 1)
+
+        length = end - start + 1
+        ctype = self.guess_type(path)
+        self.send_response(206, "Partial Content")
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Last-Modified", self.date_time_string(fs.st_mtime))
+        self.end_headers()
+        if send_body:
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        return True
+
     def do_GET(self) -> None:  # noqa: N802
         if not self._validate_request():
+            return
+        if self._serve_byte_range(send_body=True):
             return
         super().do_GET()
 
     def do_HEAD(self) -> None:  # noqa: N802
         if not self._validate_request():
+            return
+        if self._serve_byte_range(send_body=False):
             return
         super().do_HEAD()
 
@@ -74,8 +165,13 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
                 ):
                     self.send_header("Access-Control-Allow-Origin", origin)
                     self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header(
+            "Access-Control-Expose-Headers",
+            "Content-Range, Content-Length, Accept-Ranges",
+        )
         self.send_header("Cache-Control", "public, max-age=3600")
         super().end_headers()
 

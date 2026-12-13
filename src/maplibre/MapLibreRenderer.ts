@@ -1124,12 +1124,14 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     // Add layer
     if (!this.map.getLayer(layerId)) {
-      const layerConfig = {
+      const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : undefined;
+      const layerConfig: maplibregl.RasterLayerSpecification = {
         id: layerId,
         type: 'raster' as const,
         source: sourceId,
         minzoom: minZoom,
         maxzoom: maxZoom,
+        ...(opacity !== undefined ? { paint: { 'raster-opacity': opacity } } : {}),
       };
       this.map.addLayer(layerConfig);
       // Persist layer state for multi-cell rendering
@@ -1688,12 +1690,25 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     });
   }
 
+  private normalizeCornerPosition(
+    pos: unknown,
+    fallback: ControlPosition = 'top-right',
+  ): ControlPosition {
+    const valid: ReadonlySet<string> = new Set([
+      'top-left',
+      'top-right',
+      'bottom-left',
+      'bottom-right',
+    ]);
+    return typeof pos === 'string' && valid.has(pos) ? (pos as ControlPosition) : fallback;
+  }
+
   private handleAddLegend(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const legendId = (kwargs.id as string) || `legend-${Date.now()}`;
     const title = (kwargs.title as string) || 'Legend';
     const items = kwargs.items as Array<{ label: string; color: string }> || [];
-    const position = (kwargs.position as string) || 'bottom-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-right');
     const opacity = (kwargs.opacity as number) ?? 1.0;
 
     // Remove existing legend with the same ID
@@ -3303,7 +3318,10 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   }
 
   private tooltipPopup: maplibregl.Popup | null = null;
-  private tooltipLayerHandlers: Map<string, (e: any) => void> = new Map();
+  private tooltipLayerHandlers: Map<
+    string,
+    { mousemove: (e: any) => void; mouseleave: () => void; popup: Popup }
+  > = new Map();
 
   protected handleAddTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
@@ -3313,9 +3331,11 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     if (!layerId) return;
 
     // Remove existing tooltip for this layer
-    if (this.tooltipLayerHandlers.has(layerId)) {
-      const oldHandler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, oldHandler);
+    const old = this.tooltipLayerHandlers.get(layerId);
+    if (old) {
+      this.map.off('mousemove', layerId, old.mousemove);
+      this.map.off('mouseleave', layerId, old.mouseleave);
+      old.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
 
@@ -3363,19 +3383,26 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       }
     };
 
+    const leaveHandler = () => {
+      popup.remove();
+    };
+
     this.map.on('mousemove', layerId, handler);
-    this.map.on('mouseleave', layerId, () => { popup.remove(); });
-    this.tooltipLayerHandlers.set(layerId, handler);
+    this.map.on('mouseleave', layerId, leaveHandler);
+    this.tooltipLayerHandlers.set(layerId, { mousemove: handler, mouseleave: leaveHandler, popup });
   }
 
   protected handleRemoveTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
     const layerId = kwargs.layerId as string;
     if (!layerId) return;
 
-    if (this.tooltipLayerHandlers.has(layerId)) {
-      const handler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, handler);
+    const entry = this.tooltipLayerHandlers.get(layerId);
+    if (entry) {
+      if (this.map) {
+        this.map.off('mousemove', layerId, entry.mousemove);
+        this.map.off('mouseleave', layerId, entry.mouseleave);
+      }
+      entry.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
   }
@@ -3385,7 +3412,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
   protected handleAddCoordinatesControl(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
-    const position = kwargs.position as string || 'bottom-left';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-left');
 
     // Remove existing
     if (this.coordinatesControl) {
@@ -3444,7 +3471,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     const min = kwargs.min as number ?? 0;
     const max = kwargs.max as number ?? 100;
     const step = kwargs.step as number ?? 1;
-    const position = kwargs.position as string || 'bottom-left';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-left');
     const label = kwargs.label as string || 'Time';
     const autoPlay = kwargs.autoPlay as boolean ?? false;
     const interval = kwargs.interval as number ?? 500;
@@ -3558,7 +3585,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   protected handleAddOpacitySlider(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const layerId = kwargs.layerId as string;
-    const position = kwargs.position as string || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     const label = kwargs.label as string || layerId;
     if (!layerId) return;
 
@@ -3646,7 +3673,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   protected handleAddStyleSwitcher(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const styles = kwargs.styles as Record<string, string>;
-    const position = kwargs.position as string || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     if (!styles || Object.keys(styles).length === 0) return;
 
     // Remove existing
@@ -7675,6 +7702,20 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     }
     for (const layerId of Array.from(this.popupLayerHandlers.keys())) {
       this.removeLayerPopupHandlers(layerId);
+    }
+    for (const layerId of Array.from(this.tooltipLayerHandlers.keys())) {
+      this.handleRemoveTooltip([], { layerId });
+    }
+    for (const [, legendDiv] of this.legendsMap) {
+      if (legendDiv.parentNode) {
+        legendDiv.parentNode.removeChild(legendDiv);
+      }
+    }
+    this.legendsMap.clear();
+
+    if (this.layerControlOrderSyncTimer !== null) {
+      window.clearTimeout(this.layerControlOrderSyncTimer);
+      this.layerControlOrderSyncTimer = null;
     }
 
     // Clean up split map

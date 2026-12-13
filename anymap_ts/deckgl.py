@@ -2563,6 +2563,9 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
         Args:
             layer_id: Layer identifier to remove.
         """
+        from .vector_tiles import unregister_local_vector_layer
+
+        unregister_local_vector_layer(layer_id)
         if layer_id in self._deck_layers:
             layers = dict(self._deck_layers)
             del layers[layer_id]
@@ -2614,6 +2617,12 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
 
     def clear_layers(self) -> None:
         """Remove all deck.gl data layers (keeping basemaps)."""
+        from .vector_tiles import unregister_local_vector_layer
+
+        for lid in set(self._deck_layers) | {
+            k for k, v in self._layers.items() if v.get("type") != "basemap"
+        }:
+            unregister_local_vector_layer(lid)
         self._deck_layers = {}
         self._layers = {
             k: v for k, v in self._layers.items() if v.get("type") == "basemap"

@@ -18,7 +18,15 @@ def _haversine_m(lng1: float, lat1: float, lng2: float, lat2: float) -> float:
         math.sin(dphi / 2) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
     )
+    a = max(0.0, min(1.0, a))
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def _extract_features(fc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return a list of GeoJSON Feature dicts from a FeatureCollection or single Feature."""
+    if fc.get("type") == "Feature":
+        return [fc]
+    return list(fc.get("features") or [])
 
 
 def buffer_features(data: Any, distance_meters: float) -> dict[str, Any]:
@@ -26,7 +34,7 @@ def buffer_features(data: Any, distance_meters: float) -> dict[str, Any]:
     import geopandas as gpd
 
     fc = to_geojson(data)
-    features = fc.get("features", [])
+    features = _extract_features(fc)
     if not features:
         return {"type": "FeatureCollection", "features": []}
 
@@ -48,10 +56,12 @@ def clip_features(data: Any, mask: Any) -> dict[str, Any]:
 
     fc = to_geojson(data)
     mask_fc = to_geojson(mask)
-    gdf = gpd.GeoDataFrame.from_features(fc.get("features", []), crs="EPSG:4326")
-    mask_gdf = gpd.GeoDataFrame.from_features(
-        mask_fc.get("features", [mask_fc]), crs="EPSG:4326"
-    )
+    features = _extract_features(fc)
+    mask_features = _extract_features(mask_fc)
+    if not features or not mask_features:
+        return {"type": "FeatureCollection", "features": []}
+    gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
+    mask_gdf = gpd.GeoDataFrame.from_features(mask_features, crs="EPSG:4326")
     clipped = gpd.clip(gdf, mask_gdf)
     return gdf_to_geojson(clipped)
 
@@ -69,12 +79,12 @@ def spatial_join(
 
     left_fc = to_geojson(left)
     right_fc = to_geojson(right)
-    left_gdf = gpd.GeoDataFrame.from_features(
-        left_fc.get("features", []), crs="EPSG:4326"
-    )
-    right_gdf = gpd.GeoDataFrame.from_features(
-        right_fc.get("features", []), crs="EPSG:4326"
-    )
+    left_features = _extract_features(left_fc)
+    right_features = _extract_features(right_fc)
+    if not left_features or not right_features:
+        return {"type": "FeatureCollection", "features": []}
+    left_gdf = gpd.GeoDataFrame.from_features(left_features, crs="EPSG:4326")
+    right_gdf = gpd.GeoDataFrame.from_features(right_features, crs="EPSG:4326")
     joined = gpd.sjoin(left_gdf, right_gdf, how=how, predicate=predicate)
     if "index_right" in joined.columns:
         joined = joined.drop(columns=["index_right"])
@@ -161,6 +171,10 @@ def viewshed_analysis(
     samples_per_ray: int = 20,
 ) -> dict[str, Any]:
     """Compute a radial line-of-sight viewshed point grid as GeoJSON."""
+    if not math.isfinite(float(radius_m)) or float(radius_m) <= 0.0:
+        raise ValueError(f"radius_m must be a positive finite number, got {radius_m!r}")
+    if num_rays < 1 or samples_per_ray < 1:
+        raise ValueError("num_rays and samples_per_ray must be positive integers")
     obs_elev = float(elevation_fn(observer_lng, observer_lat)) + observer_height
     cos_lat = max(0.1, math.cos(math.radians(observer_lat)))
     features: list[dict[str, Any]] = []
@@ -208,7 +222,23 @@ def inspect_raster_point(source: Any, lng: float, lat: float) -> dict[str, Any]:
             raise ValueError(
                 "xarray DataArray lacks recognizable x/y or lon/lat coordinates"
             )
-        sampled = source.sel({x_name: lng, y_name: lat}, method="nearest")
+        sample_x, sample_y = float(lng), float(lat)
+        rio_acc = getattr(source, "rio", None)
+        crs = getattr(rio_acc, "crs", None) if rio_acc is not None else None
+        if crs is not None and str(crs).upper() not in ("EPSG:4326", "WGS84"):
+            if not getattr(crs, "is_geographic", False):
+                try:
+                    from pyproj import Transformer
+
+                    transformer = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+                    tx, ty = transformer.transform(sample_x, sample_y)
+                    sample_x, sample_y = float(tx), float(ty)
+                except ImportError:
+                    from rasterio.warp import transform
+
+                    xs, ys = transform("EPSG:4326", crs, [sample_x], [sample_y])
+                    sample_x, sample_y = float(xs[0]), float(ys[0])
+        sampled = source.sel({x_name: sample_x, y_name: sample_y}, method="nearest")
         vals = sampled.values.tolist()
         return {
             "lng": lng,

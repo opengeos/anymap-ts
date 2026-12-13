@@ -16,6 +16,7 @@ import { loadPMTiles, loadTurfRouteHelpers } from '../gl/lazyPlugins';
 import { StateManager } from '../core/StateManager';
 import { unpackGeoArrow, binaryToGeoJSON } from '../core/geoarrow';
 import { queryRemoteGeoParquet, executeDuckDBSpatialSql } from '../core/duckdbGeoParquet';
+import { StreamLayerInstance } from '../core/streamLayer';
 import { pointInPolygon, type ScreenSelectionGeometry } from '../core/selectionControl';
 import { escapeHtml } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
@@ -68,6 +69,11 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
 
   // PMTiles sub-layer tracking for auto-discovery removal
   private pmtilesSubLayers: globalThis.Map<string, string[]> = new globalThis.Map();
+  private pmtilesPopupHandlers: globalThis.Map<
+    string,
+    Array<{ event: string; layer?: string; handler: (...args: unknown[]) => void }>
+  > = new globalThis.Map();
+  private streamLayers: globalThis.Map<string, StreamLayerInstance> = new globalThis.Map();
 
   // maplibre-gl-components controls
   protected pmtilesLayerControl: PMTilesLayerControl | null = null;
@@ -127,7 +133,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private splitActive: boolean = false;
 
   // Tooltip and coordinates
-  private tooltipLayerHandlers: Map<string, (e: mapboxgl.MapMouseEvent & { features?: GeoJSON.Feature[] }) => void> = new Map();
+  private tooltipLayerHandlers: Map<
+    string,
+    {
+      mousemove: (e: mapboxgl.MapMouseEvent & { features?: GeoJSON.Feature[] }) => void;
+      mouseleave: () => void;
+      popup: Popup;
+    }
+  > = new Map();
   private coordinatesControl: HTMLDivElement | null = null;
   private coordinatesHandler: ((e: mapboxgl.MapMouseEvent) => void) | null = null;
 
@@ -335,6 +348,10 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.registerMethod('addGeoParquetLayer', this.handleAddGeoParquetLayer.bind(this));
     this.registerMethod('removeGeoParquetLayer', this.handleRemoveLayer.bind(this));
     this.registerMethod('querySql', this.handleQuerySql.bind(this));
+    this.registerMethod('addStreamLayer', this.handleAddStreamLayer.bind(this));
+    this.registerMethod('pushStreamFeatures', this.handlePushStreamFeatures.bind(this));
+    this.registerMethod('clearStreamLayer', this.handleClearStreamLayer.bind(this));
+    this.registerMethod('removeStreamLayer', this.handleRemoveStreamLayer.bind(this));
 
     // Raster data
     this.registerMethod('addTileLayer', this.handleAddTileLayer.bind(this));
@@ -911,12 +928,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     }
 
     if (!this.map.getLayer(layerId)) {
+      const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : undefined;
       const tileLayerConfig = {
         id: layerId,
         type: 'raster' as const,
         source: sourceId,
         minzoom: minZoom,
         maxzoom: maxZoom,
+        ...(opacity !== undefined ? { paint: { 'raster-opacity': opacity } } : {}),
       };
       this.map.addLayer(tileLayerConfig);
       this.stateManager.addLayer(layerId, tileLayerConfig as unknown as LayerConfig);
@@ -1019,6 +1038,19 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     }
   }
 
+  private normalizeCornerPosition(
+    pos: unknown,
+    fallback: ControlPosition = 'top-right',
+  ): ControlPosition {
+    const valid: ReadonlySet<string> = new Set([
+      'top-left',
+      'top-right',
+      'bottom-left',
+      'bottom-right',
+    ]);
+    return typeof pos === 'string' && valid.has(pos) ? (pos as ControlPosition) : fallback;
+  }
+
   private handleAddLayerControl(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     let layers = kwargs.layers as string[] | undefined;
@@ -1026,7 +1058,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       const modelLayers = this.model.get('_layers') || {};
       layers = Object.keys(modelLayers);
     }
-    const position = (kwargs.position as ControlPosition) || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     const collapsed = (kwargs.collapsed as boolean) || false;
 
     const container = document.createElement('div');
@@ -1354,7 +1386,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const legendId = (kwargs.id as string) || `legend-${Date.now()}`;
     const title = (kwargs.title as string) || 'Legend';
     const items = (kwargs.items as Array<{ label: string; color: string }>) || [];
-    const position = (kwargs.position as string) || 'bottom-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-right');
     if (this.legendsMap.has(legendId)) {
       const old = this.legendsMap.get(legendId);
       if (old?.parentNode) old.parentNode.removeChild(old);
@@ -2292,12 +2324,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     if (!this.map) return;
     const layerId = kwargs.layerId as string;
     const template = (kwargs.template as string) || '';
-    const _properties = kwargs.properties as string[] | undefined;
+    const properties = kwargs.properties as string[] | undefined;
     if (!layerId) return;
 
-    if (this.tooltipLayerHandlers.has(layerId)) {
-      const old = this.tooltipLayerHandlers.get(layerId)!;
-      this.map.off('mousemove', layerId, old);
+    const old = this.tooltipLayerHandlers.get(layerId);
+    if (old) {
+      this.map.off('mousemove', layerId, old.mousemove);
+      this.map.off('mouseleave', layerId, old.mouseleave);
+      old.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
 
@@ -2308,28 +2342,44 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         return;
       }
       const props = e.features[0].properties || {};
-      const html = template
-        ? template.replace(/\{(\w+)\}/g, (_, k) => (props[k] !== undefined ? escapeHtml(props[k]) : ''))
-        : Object.entries(props).map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`).join('<br>');
+      let html: string;
+      if (template) {
+        html = template.replace(/\{(\w+)\}/g, (_, k) =>
+          props[k] !== undefined ? escapeHtml(props[k]) : '',
+        );
+      } else if (properties && properties.length > 0) {
+        html = properties
+          .map((p) => `<b>${escapeHtml(p)}:</b> ${props[p] !== undefined ? escapeHtml(props[p]) : 'N/A'}`)
+          .join('<br>');
+      } else {
+        html = Object.entries(props)
+          .map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`)
+          .join('<br>');
+      }
       popup.setLngLat(e.lngLat).setHTML(`<div style="font-size:12px">${html}</div>`).addTo(this.map!);
     };
+    const leaveHandler = () => {
+      popup.remove();
+    };
     this.map.on('mousemove', layerId, handler);
-    this.map.on('mouseleave', layerId, () => popup.remove());
-    this.tooltipLayerHandlers.set(layerId, handler);
+    this.map.on('mouseleave', layerId, leaveHandler);
+    this.tooltipLayerHandlers.set(layerId, { mousemove: handler, mouseleave: leaveHandler, popup });
   }
 
   private handleRemoveTooltip(args: unknown[], kwargs: Record<string, unknown>): void {
     const layerId = kwargs.layerId as string;
     if (layerId && this.tooltipLayerHandlers.has(layerId)) {
-      const handler = this.tooltipLayerHandlers.get(layerId)!;
-      this.map?.off('mousemove', layerId, handler);
+      const entry = this.tooltipLayerHandlers.get(layerId)!;
+      this.map?.off('mousemove', layerId, entry.mousemove);
+      this.map?.off('mouseleave', layerId, entry.mouseleave);
+      entry.popup.remove();
       this.tooltipLayerHandlers.delete(layerId);
     }
   }
 
   private handleAddCoordinatesControl(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
-    const position = (kwargs.position as string) || 'bottom-left';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-left');
     if (this.coordinatesControl) {
       this.coordinatesControl.remove();
       if (this.coordinatesHandler) this.map.off('mousemove', this.coordinatesHandler);
@@ -2366,7 +2416,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const min = (kwargs.min as number) ?? 0;
     const max = (kwargs.max as number) ?? 100;
     const _step = (kwargs.step as number) ?? 1;
-    const position = (kwargs.position as string) || 'bottom-left';
+    const position = this.normalizeCornerPosition(kwargs.position, 'bottom-left');
 
     this.handleRemoveTimeSlider([], {});
 
@@ -2412,8 +2462,10 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private handleAddOpacitySlider(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const layerId = kwargs.layerId as string;
-    const position = (kwargs.position as string) || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     if (!layerId) return;
+
+    this.handleRemoveOpacitySlider([], { layerId });
 
     const container = document.createElement('div');
     container.className = 'mapboxgl-ctrl anymap-opacity-slider';
@@ -2456,7 +2508,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private handleAddStyleSwitcher(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const styles = kwargs.styles as Record<string, string>;
-    const position = (kwargs.position as string) || 'top-right';
+    const position = this.normalizeCornerPosition(kwargs.position, 'top-right');
     if (!styles || !Object.keys(styles).length) return;
     this.handleRemoveStyleSwitcher([], {});
 
@@ -2834,7 +2886,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         this.map.addLayer(layerConfig as mapboxgl.AnyLayer);
 
         if (popupConfig?.enabled && sourceType === 'vector') {
-          this.registerPMTilesPopup(layerId, popupConfig);
+          this.registerPMTilesPopup(layerId, layerId, popupConfig);
         }
 
         if (fitBounds) {
@@ -3025,7 +3077,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
 
     // Register a single grouped popup for all sub-layers
     if (popupConfig?.enabled) {
-      this.registerPMTilesGroupPopup(subLayerIds, popupConfig);
+      this.registerPMTilesGroupPopup(layerId, subLayerIds, popupConfig);
     }
 
     if (fitBounds && this.map) {
@@ -3051,9 +3103,32 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     });
   }
 
+  private removePMTilesPopupHandlers(layerId: string): void {
+    const popupHandlers = this.pmtilesPopupHandlers.get(layerId);
+    if (!popupHandlers) return;
+    if (this.map) {
+      for (const { event, layer, handler } of popupHandlers) {
+        if (layer) {
+          this.map.off(
+            event as 'click' | 'mouseenter' | 'mouseleave',
+            layer,
+            handler as (e: mapboxgl.MapLayerMouseEvent) => void,
+          );
+        } else {
+          this.map.off(
+            event as 'click',
+            handler as (e: mapboxgl.MapMouseEvent) => void,
+          );
+        }
+      }
+    }
+    this.pmtilesPopupHandlers.delete(layerId);
+  }
+
   private handleRemovePMTilesLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [layerId] = args as [string];
     this.cancelAsyncLayerOp(layerId);
+    this.removePMTilesPopupHandlers(layerId);
     if (!this.map) return;
     const sourceId = `${layerId}-source`;
 
@@ -3128,12 +3203,16 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
    * Register a click popup for a single PMTiles layer (non-auto-discovery).
    */
   private registerPMTilesPopup(
+    parentLayerId: string,
     targetLayerId: string,
     config: Record<string, unknown>,
   ): void {
     if (!this.map) return;
+    this.removePMTilesPopupHandlers(parentLayerId);
 
-    this.map.on('click', targetLayerId, (e: mapboxgl.MapLayerMouseEvent) => {
+    const handlers: Array<{ event: string; layer?: string; handler: (...args: unknown[]) => void }> = [];
+
+    const clickHandler = ((e: mapboxgl.MapLayerMouseEvent) => {
       if (!e.features || e.features.length === 0) return;
       const feature = e.features[0];
       const props = feature.properties || {};
@@ -3143,14 +3222,23 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         .setLngLat(e.lngLat)
         .setHTML(content)
         .addTo(this.map!);
-    });
+    }) as (...args: unknown[]) => void;
+    this.map.on('click', targetLayerId, clickHandler as (e: mapboxgl.MapLayerMouseEvent) => void);
+    handlers.push({ event: 'click', layer: targetLayerId, handler: clickHandler });
 
-    this.map.on('mouseenter', targetLayerId, () => {
+    const enterHandler = (() => {
       if (this.map) this.map.getCanvas().style.cursor = 'pointer';
-    });
-    this.map.on('mouseleave', targetLayerId, () => {
+    }) as (...args: unknown[]) => void;
+    this.map.on('mouseenter', targetLayerId, enterHandler as (e: mapboxgl.MapLayerMouseEvent) => void);
+    handlers.push({ event: 'mouseenter', layer: targetLayerId, handler: enterHandler });
+
+    const leaveHandler = (() => {
       if (this.map) this.map.getCanvas().style.cursor = '';
-    });
+    }) as (...args: unknown[]) => void;
+    this.map.on('mouseleave', targetLayerId, leaveHandler as (e: mapboxgl.MapLayerMouseEvent) => void);
+    handlers.push({ event: 'mouseleave', layer: targetLayerId, handler: leaveHandler });
+
+    this.pmtilesPopupHandlers.set(parentLayerId, handlers);
   }
 
   /**
@@ -3159,12 +3247,16 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
    * one popup, avoiding stacked popups when layers overlap.
    */
   private registerPMTilesGroupPopup(
+    parentLayerId: string,
     subLayerIds: string[],
     config: Record<string, unknown>,
   ): void {
     if (!this.map) return;
+    this.removePMTilesPopupHandlers(parentLayerId);
 
-    this.map.on('click', (e: mapboxgl.MapMouseEvent) => {
+    const handlers: Array<{ event: string; layer?: string; handler: (...args: unknown[]) => void }> = [];
+
+    const clickHandler = ((e: mapboxgl.MapMouseEvent) => {
       if (!this.map) return;
 
       const allFeatures: Array<{ layer: string; props: Record<string, unknown> }> = [];
@@ -3198,16 +3290,26 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         .setLngLat(e.lngLat)
         .setHTML(content)
         .addTo(this.map!);
-    });
+    }) as (...args: unknown[]) => void;
+
+    this.map.on('click', clickHandler as (e: mapboxgl.MapMouseEvent) => void);
+    handlers.push({ event: 'click', handler: clickHandler });
 
     for (const subId of subLayerIds) {
-      this.map.on('mouseenter', subId, () => {
+      const enterHandler = (() => {
         if (this.map) this.map.getCanvas().style.cursor = 'pointer';
-      });
-      this.map.on('mouseleave', subId, () => {
+      }) as (...args: unknown[]) => void;
+      this.map.on('mouseenter', subId, enterHandler as (e: mapboxgl.MapLayerMouseEvent) => void);
+      handlers.push({ event: 'mouseenter', layer: subId, handler: enterHandler });
+
+      const leaveHandler = (() => {
         if (this.map) this.map.getCanvas().style.cursor = '';
-      });
+      }) as (...args: unknown[]) => void;
+      this.map.on('mouseleave', subId, leaveHandler as (e: mapboxgl.MapLayerMouseEvent) => void);
+      handlers.push({ event: 'mouseleave', layer: subId, handler: leaveHandler });
     }
+
+    this.pmtilesPopupHandlers.set(parentLayerId, handlers);
   }
 
   /**
@@ -4437,12 +4539,128 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.setSelectedFeatures(matched);
   }
 
+  protected override executeWorkbenchSql(sql: string): Promise<FeatureCollection> {
+    return executeDuckDBSpatialSql(sql);
+  }
+
+  private handleAddStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = (kwargs.id as string) || `stream-${++this.fallbackIdCounter}`;
+    this.handleRemoveStreamLayer([], { id });
+
+    const trailId = `${id}-trails`;
+    const color = (kwargs.color as string) || '#22d3ee';
+    const radius = typeof kwargs.radius === 'number' ? kwargs.radius : 6;
+    const trailLength = typeof kwargs.trailLength === 'number' ? kwargs.trailLength : 0;
+
+    const emptyFc: FeatureCollection = { type: 'FeatureCollection', features: [] };
+    if (!this.map.getSource(id)) {
+      this.map.addSource(id, { type: 'geojson', data: emptyFc });
+    }
+    if (!this.map.getLayer(id)) {
+      this.map.addLayer({
+        id,
+        type: 'circle',
+        source: id,
+        paint: {
+          'circle-color': color,
+          'circle-radius': radius,
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-opacity': typeof kwargs.opacity === 'number' ? kwargs.opacity : 0.9,
+        },
+      });
+    }
+    if (trailLength > 1) {
+      if (!this.map.getSource(trailId)) {
+        this.map.addSource(trailId, { type: 'geojson', data: emptyFc });
+      }
+      if (!this.map.getLayer(trailId)) {
+        this.map.addLayer(
+          {
+            id: trailId,
+            type: 'line',
+            source: trailId,
+            paint: {
+              'line-color': (kwargs.trailColor as string) || color,
+              'line-width': typeof kwargs.trailWidth === 'number' ? kwargs.trailWidth : 2.5,
+              'line-opacity': 0.65,
+            },
+          },
+          id,
+        );
+      }
+    }
+
+    const instance = new StreamLayerInstance({
+      id,
+      url: kwargs.url as string | undefined,
+      protocol: kwargs.protocol as 'push' | 'websocket' | 'sse' | undefined,
+      maxFeatures: typeof kwargs.maxFeatures === 'number' ? kwargs.maxFeatures : 1000,
+      trailLength,
+      idField: kwargs.idField as string | undefined,
+      onUpdate: (fc, trails) => {
+        if (!this.map) return;
+        const src = this.map.getSource(id) as mapboxgl.GeoJSONSource | undefined;
+        src?.setData(fc);
+        if (trailLength > 1) {
+          const tSrc = this.map.getSource(trailId) as mapboxgl.GeoJSONSource | undefined;
+          tSrc?.setData(trails);
+        }
+      },
+    });
+    this.streamLayers.set(id, instance);
+
+    if (kwargs.initialFeatures) {
+      instance.push(kwargs.initialFeatures);
+    }
+  }
+
+  private handlePushStreamFeatures(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = kwargs.id as string;
+    const inst = this.streamLayers.get(id);
+    if (!inst) return;
+    inst.push(kwargs.features);
+  }
+
+  private handleClearStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = kwargs.id as string;
+    this.streamLayers.get(id)?.clear();
+  }
+
+  private handleRemoveStreamLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = (kwargs.id as string) || (args[0] as string);
+    if (!id) return;
+    const inst = this.streamLayers.get(id);
+    if (inst) {
+      inst.dispose();
+      this.streamLayers.delete(id);
+    }
+    const trailId = `${id}-trails`;
+    if (this.map) {
+      if (this.map.getLayer(trailId)) this.map.removeLayer(trailId);
+      if (this.map.getSource(trailId)) this.map.removeSource(trailId);
+      if (this.map.getLayer(id)) this.map.removeLayer(id);
+      if (this.map.getSource(id)) this.map.removeSource(id);
+    }
+  }
+
   destroy(): void {
     this.destroyed = true;
     this.pendingAsyncOps.clear();
     this.styleChangeToken++;
+    for (const stream of this.streamLayers.values()) {
+      stream.dispose();
+    }
+    this.streamLayers.clear();
     for (const layerId of Array.from(this.popupLayerHandlers.keys())) {
       this.removeLayerPopupHandlers(layerId);
+    }
+    for (const layerId of Array.from(this.tooltipLayerHandlers.keys())) {
+      this.handleRemoveTooltip([], { layerId });
+    }
+    for (const layerId of Array.from(this.pmtilesPopupHandlers.keys())) {
+      this.removePMTilesPopupHandlers(layerId);
     }
     if (this.splitActive) this.handleRemoveSplitMap([], {});
     this.removeModelListeners();

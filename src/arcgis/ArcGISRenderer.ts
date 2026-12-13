@@ -124,12 +124,6 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     this.map = this.createMap();
     this.setupViewEvents();
     this.setupModelListeners();
-    this.isMapReady = true;
-
-    this.processJsCalls();
-    this.processPendingCalls();
-    await this.flushCallQueue();
-    if (this.isDestroyed || !this.map) return;
 
     try {
       await this.map.when();
@@ -140,6 +134,12 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
       this.sendEvent('error', { message: msg });
       return;
     }
+    if (this.isDestroyed || !this.map) return;
+
+    this.isMapReady = true;
+    this.processJsCalls();
+    this.processPendingCalls();
+    await this.flushCallQueue();
     if (this.isDestroyed || !this.map) return;
 
     this.syncCameraToModel(false);

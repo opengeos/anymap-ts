@@ -450,14 +450,32 @@ def xarray_to_image_overlay(
 
     arr = np.asarray(da.values, dtype=float)
     if arr.ndim == 3 and indexes is not None:
-        if isinstance(indexes, int):
+        n_bands = arr.shape[0]
+        if isinstance(indexes, int) and not isinstance(indexes, bool):
+            if indexes < 1 or indexes > n_bands:
+                raise ValueError(
+                    f"Band index {indexes} out of range for 1-based bands 1..{n_bands}"
+                )
             arr = arr[indexes - 1]
         elif isinstance(indexes, (list, tuple)):
-            sel = [int(i) - 1 for i in indexes]
+            if not indexes:
+                raise ValueError("indexes must not be empty")
+            sel: list[int] = []
+            for i in indexes:
+                if isinstance(i, bool):
+                    raise ValueError("Band indexes must be 1-based integers")
+                idx_int = int(i)
+                if idx_int < 1 or idx_int > n_bands:
+                    raise ValueError(
+                        f"Band index {idx_int} out of range for 1-based bands 1..{n_bands}"
+                    )
+                sel.append(idx_int - 1)
             if len(sel) == 1:
                 arr = arr[sel[0]]
             else:
                 arr = arr[sel]
+        else:
+            raise ValueError(f"Unsupported indexes type: {type(indexes).__name__}")
     if arr.ndim == 3:
         # Take first band or convert (C, H, W) RGB to (H, W, C)
         if arr.shape[0] in (3, 4):
@@ -529,10 +547,14 @@ def _colorize_2d_array(
 
     valid_vals = arr[~mask]
     lo = (
-        float(np.min(valid_vals)) if vmin is None and valid_vals.size else (vmin or 0.0)
+        float(vmin)
+        if vmin is not None
+        else (float(np.min(valid_vals)) if valid_vals.size else 0.0)
     )
     hi = (
-        float(np.max(valid_vals)) if vmax is None and valid_vals.size else (vmax or 1.0)
+        float(vmax)
+        if vmax is not None
+        else (float(np.max(valid_vals)) if valid_vals.size else 1.0)
     )
     span = hi - lo if hi > lo else 1.0
     norm = np.clip((np.where(mask, lo, arr) - lo) / span, 0.0, 1.0)

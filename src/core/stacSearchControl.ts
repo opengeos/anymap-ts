@@ -102,6 +102,9 @@ export function createStacSearchControl(
   listEl.style.cssText = 'max-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;';
   root.appendChild(listEl);
 
+  let activeController: AbortController | null = null;
+  let destroyed = false;
+
   searchBtn.addEventListener('click', async () => {
     const rawUrl = urlInput.value.trim().replace(/\/+$/, '');
     if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
@@ -119,6 +122,10 @@ export function createStacSearchControl(
     if (cols.length) body.collections = cols;
     if (dtInput.value.trim()) body.datetime = dtInput.value.trim();
 
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+
     searchBtn.disabled = true;
     statusEl.textContent = 'Searching STAC...';
     listEl.textContent = '';
@@ -128,9 +135,12 @@ export function createStacSearchControl(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
+      if (destroyed || controller.signal.aborted) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const fc = (await resp.json()) as FeatureCollection;
+      if (destroyed || controller.signal.aborted) return;
       const features = Array.isArray(fc.features) ? fc.features : [];
       statusEl.textContent = `Found ${features.length} item(s)`;
       options.onResults({ type: 'FeatureCollection', features });
@@ -146,14 +156,29 @@ export function createStacSearchControl(
         listEl.appendChild(itemBtn);
       }
     } catch (err) {
+      if (
+        destroyed ||
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       statusEl.textContent = err instanceof Error ? err.message : String(err);
     } finally {
-      searchBtn.disabled = false;
+      if (activeController === controller) {
+        activeController = null;
+        searchBtn.disabled = false;
+      }
     }
   });
 
   return {
     element: root,
-    destroy: () => root.remove(),
+    destroy: () => {
+      destroyed = true;
+      activeController?.abort();
+      activeController = null;
+      root.remove();
+    },
   };
 }

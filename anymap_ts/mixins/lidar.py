@@ -181,11 +181,15 @@ class LidarMixin:
                 layers = dict(self._layers)
                 del layers[layer_id]
                 self._layers = layers
+            self._remove_from_layer_dict(layer_id)
             self.call_js_method("removeLidarLayer", id=layer_id)
         else:
             # Remove all lidar layers
             layers = dict(self._layers)
+            removed_ids = [k for k, v in layers.items() if v.get("type") == "lidar"]
             self._layers = {k: v for k, v in layers.items() if v.get("type") != "lidar"}
+            for rid in removed_ids:
+                self._remove_from_layer_dict(rid)
             self.call_js_method("removeLidarLayer")
 
     def set_lidar_color_scheme(self, color_scheme: str) -> None:

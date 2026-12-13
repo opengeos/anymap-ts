@@ -81,9 +81,21 @@ async function getDuckDB(): Promise<DuckDBInstance> {
       const worker = new Worker(workerUrl);
       const logger = new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING);
       const db = new duckdb.AsyncDuckDB(logger, worker);
-      await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+      try {
+        await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+      } catch (err) {
+        worker.terminate();
+        URL.revokeObjectURL(workerUrl);
+        throw err;
+      }
       URL.revokeObjectURL(workerUrl);
-      const conn = await db.connect();
+      let conn;
+      try {
+        conn = await db.connect();
+      } catch (err) {
+        worker.terminate();
+        throw err;
+      }
       try {
         await conn.query('INSTALL spatial; LOAD spatial;');
       } catch {

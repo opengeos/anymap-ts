@@ -25,24 +25,24 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
         "source": "remote",
         "files": {
             "duckdb/package.json": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
-                "sha256": "e5815bbbf2c99425e06b4ed7085a33ebf28f23ec65ade403eed5cdb835dbcd76",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/package.json",
+                "sha256": "825e3d7ce1166ff2d6fa6bd4fe709f097b499b65a44c19cfa85191b3fcda9718",
             },
             "duckdb/duckdb-mvp.wasm": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-mvp.wasm",
-                "sha256": "79c530032e746177e0406f3f1c4fa9f69fd7437e17a18587b1f8ab38dc5132ea",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-mvp.wasm",
+                "sha256": "45d72a81fba8e57693d890da837c7041310e385e75619a8559839b15388dfe97",
             },
             "duckdb/duckdb-browser-mvp.worker.js": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-mvp.worker.js",
-                "sha256": "f798d151c3db03d3f277f884acb882c7a324d5249ef540bdebb82d3cdafbbc37",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-browser-mvp.worker.js",
+                "sha256": "b0387027f174e2b60c2d5cfa31cecca9b89d8a9762346b6449a784cd1c4dde3c",
             },
             "duckdb/duckdb-eh.wasm": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-eh.wasm",
-                "sha256": "00d45e5e074b7f7e17e45daabacb0fb67248eac8bd638a72cd1b42dad23788e4",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-eh.wasm",
+                "sha256": "4c221bfa59c11f24dbd750e70c90b9252eca6eec5633936e6a2ec766e55fd879",
             },
             "duckdb/duckdb-browser-eh.worker.js": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-eh.worker.js",
-                "sha256": "260b4773d2d78e5ab1106bc163ffd5b0b6eaeddedacf23190e9cafc9cc010d3d",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-browser-eh.worker.js",
+                "sha256": "f8ab72b6b90b3ad83077d47426d4a99d5d9a4c7e07cba1a2be37d655adc7c1ab",
             },
         },
     },
@@ -511,6 +511,8 @@ def main(argv: list[str] | None = None) -> int:
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
+            pass
+        finally:
             stop_static_server()
         return 0
 
