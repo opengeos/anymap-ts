@@ -746,8 +746,40 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     }
 
     const beforeId = kwargs.beforeId as string | undefined;
-    this.map.addLayer(config as maplibregl.LayerSpecification, beforeId);
-    this.stateManager.addLayer(config.id, config);
+    // Strip non-MapLibre-spec metadata keys (such as visible, opacity, bounds,
+    // beforeId, or null filter) so replayed _layers state never fails style validation.
+    const specKeys = [
+      'id',
+      'type',
+      'source',
+      'source-layer',
+      'minzoom',
+      'maxzoom',
+      'layout',
+      'paint',
+      'metadata',
+    ] as const;
+    const layerSpec: Record<string, unknown> = {};
+    for (const key of specKeys) {
+      if (kwargs[key] !== undefined && kwargs[key] !== null) {
+        layerSpec[key] = kwargs[key];
+      }
+    }
+    if (Array.isArray(kwargs.filter)) {
+      layerSpec.filter = kwargs.filter;
+    }
+    if (kwargs.visible === false) {
+      const existingLayout =
+        layerSpec.layout && typeof layerSpec.layout === 'object'
+          ? { ...(layerSpec.layout as Record<string, unknown>) }
+          : {};
+      if (existingLayout.visibility === undefined) {
+        existingLayout.visibility = 'none';
+      }
+      layerSpec.layout = existingLayout;
+    }
+    this.map.addLayer(layerSpec as unknown as maplibregl.LayerSpecification, beforeId);
+    this.stateManager.addLayer(config.id, layerSpec as unknown as LayerConfig);
   }
 
   protected beginAsyncLayerOp(id: string): number {

@@ -120,26 +120,18 @@ class LayerHandle(str):
         **kwargs: Any,
     ) -> LayerHandle:
         """Attach a hover tooltip to this layer."""
-        if hasattr(self._widget, "add_tooltip"):
-            self._widget.add_tooltip(
-                self._layer_id, template=template, properties=properties, **kwargs
-            )
-        else:
-            self._widget.call_js_method(
-                "addTooltip",
-                layerId=self._layer_id,
-                template=template or "",
-                properties=properties,
-                **kwargs,
-            )
+        self._widget.call_js_method(
+            "addTooltip",
+            layerId=self._layer_id,
+            template=template or "",
+            properties=properties,
+            **kwargs,
+        )
         return self
 
     def remove_tooltip(self) -> LayerHandle:
         """Remove hover tooltip from this layer."""
-        if hasattr(self._widget, "remove_tooltip"):
-            self._widget.remove_tooltip(self._layer_id)
-        else:
-            self._widget.call_js_method("removeTooltip", layerId=self._layer_id)
+        self._widget.call_js_method("removeTooltip", layerId=self._layer_id)
         return self
 
     def add_popup(
@@ -149,26 +141,18 @@ class LayerHandle(str):
         **kwargs: Any,
     ) -> LayerHandle:
         """Attach a click popup to this layer."""
-        if hasattr(self._widget, "add_popup"):
-            self._widget.add_popup(
-                self._layer_id, properties=properties, template=template, **kwargs
-            )
-        else:
-            self._widget.call_js_method(
-                "addPopup",
-                layerId=self._layer_id,
-                properties=properties,
-                template=template,
-                **kwargs,
-            )
+        self._widget.call_js_method(
+            "addPopup",
+            layerId=self._layer_id,
+            properties=properties,
+            template=template,
+            **kwargs,
+        )
         return self
 
     def remove_popup(self) -> LayerHandle:
         """Remove click popup from this layer."""
-        if hasattr(self._widget, "remove_popup"):
-            self._widget.remove_popup(self._layer_id)
-        else:
-            self._widget.call_js_method("removePopup", layerId=self._layer_id)
+        self._widget.call_js_method("removePopup", layerId=self._layer_id)
         return self
 
     def add_hover_effect(

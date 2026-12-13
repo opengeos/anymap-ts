@@ -325,6 +325,32 @@ describe('Issue #196: MapLibreRenderer lifecycle & parity fixes', () => {
     expect(fakeMap.listenerCount('mouseleave:pts')).toBe(0);
   });
 
+  it('handleAddLayer strips non-spec metadata keys before passing to map.addLayer', () => {
+    fakeMap.addSource('pts-source', { type: 'geojson', data: {} });
+    const addLayerSpy = vi.spyOn(fakeMap, 'addLayer');
+    (renderer as any).handleAddLayer([], {
+      id: 'pts',
+      type: 'circle',
+      source: 'pts-source',
+      paint: { 'circle-color': '#f00' },
+      visible: false,
+      opacity: 0.5,
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      filter: null,
+      beforeId: 'labels',
+    });
+
+    expect(addLayerSpy).toHaveBeenCalledTimes(1);
+    const [passedSpec, passedBeforeId] = addLayerSpy.mock.calls[0];
+    expect(passedBeforeId).toBe('labels');
+    expect(passedSpec).not.toHaveProperty('visible');
+    expect(passedSpec).not.toHaveProperty('opacity');
+    expect(passedSpec).not.toHaveProperty('bounds');
+    expect(passedSpec).not.toHaveProperty('filter');
+    expect(passedSpec).not.toHaveProperty('beforeId');
+    expect(passedSpec.layout).toEqual({ visibility: 'none' });
+  });
+
   it('hover effect clears feature state on previously hovered source', () => {
     fakeMap.addSource('src-a', { type: 'geojson', data: {} });
     fakeMap.addSource('src-b', { type: 'geojson', data: {} });

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Literal, TypedDict
 
 ControlPosition = Literal[
@@ -126,6 +127,18 @@ class SerializedMapSpec(TypedDict, total=False):
     traits: dict[str, Any]
     js_calls: list[dict[str, Any]]
     metadata: dict[str, Any]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "MapSpec":
+        warnings.warn(
+            "anymap_ts.typing.MapSpec has been renamed to SerializedMapSpec to avoid "
+            "colliding with anymap_ts.explore.MapSpec; import SerializedMapSpec instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return SerializedMapSpec
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [

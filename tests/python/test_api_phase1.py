@@ -11,8 +11,10 @@ import pytest
 from anymap_ts import (
     AnimationHandle,
     LayerHandle,
+    LeafletMap,
     MapLibreMap,
     MapSpec,
+    OpenLayersMap,
     SerializedMapSpec,
     StreamLayerHandle,
     VideoLayerHandle,
@@ -325,13 +327,38 @@ class TestLayerStateSyncAndZoom:
         assert m._js_calls[-1]["method"] == "fitBounds"
         assert m._js_calls[-1]["args"] == [[-122.4, 37.7, -122.3, 37.8]]
 
+        # update_data updates stored bounds so zoom_to uses the new extent
+        new_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [-74.0, 40.7]},
+                    "properties": {"name": "NYC"},
+                },
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [-73.9, 40.8]},
+                    "properties": {"name": "Queens"},
+                },
+            ],
+        }
+        h.update_data(new_fc)
+        assert h.config["bounds"] == [-74.0, 40.7, -73.9, 40.8]
+        h.zoom_to()
+        assert m._js_calls[-1]["args"] == [[-74.0, 40.7, -73.9, 40.8]]
+
 
 class TestTypingAndApiPaperCuts:
     """Typing exports, MapSpec disambiguation, fit_bounds normalization, popup/tooltip parity."""
 
     def test_typing_exports_and_mapspec_no_collision(self) -> None:
+        import anymap_ts.typing as typing_mod
+
         assert MapSpec is ExploreMapSpec
         assert SerializedMapSpec is not MapSpec
+        with pytest.warns(DeprecationWarning, match="SerializedMapSpec"):
+            assert typing_mod.MapSpec is SerializedMapSpec
         for alias in (
             BackendName,
             ClassificationMethod,
@@ -363,3 +390,14 @@ class TestTypingAndApiPaperCuts:
         m.remove_popup("cities")
         assert m._js_calls[-1]["method"] == "removePopup"
         assert m._js_calls[-1]["kwargs"] == {"layerId": "cities"}
+
+    def test_layer_handle_popup_safe_on_non_gl_widgets(self) -> None:
+        lf = LeafletMap(controls={})
+        lf.layer("pts").add_popup(properties=["name"]).remove_popup()
+        assert lf._js_calls[-2]["method"] == "addPopup"
+        assert lf._js_calls[-1]["method"] == "removePopup"
+
+        ol = OpenLayersMap(controls={})
+        ol.layer("pts").add_popup(template="<b>{name}</b>").remove_popup()
+        assert ol._js_calls[-2]["method"] == "addPopup"
+        assert ol._js_calls[-1]["method"] == "removePopup"

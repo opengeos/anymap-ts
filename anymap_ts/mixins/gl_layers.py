@@ -555,11 +555,34 @@ class GLLayersMixin:
             >>> m.update_geojson_source("points", new_geojson_data)
         """
         processed_data = self._process_deck_data(data)
+        lid = str(source_id)
         self.call_js_method(
             "updateGeoJSONSource",
-            sourceId=source_id,
+            sourceId=lid,
             data=processed_data,
         )
+        # Keep stored bounds in sync (or clear stale bounds) for matching layers
+        from ..utils import get_bounds
+
+        new_bounds = (
+            get_bounds(processed_data) if isinstance(processed_data, dict) else None
+        )
+        updated_layers: dict[str, Any] | None = None
+        for key, cfg in self._layers.items():
+            if not isinstance(cfg, dict):
+                continue
+            if key == lid or cfg.get("source") in (lid, f"{lid}-source"):
+                new_cfg = dict(cfg)
+                if new_bounds is not None:
+                    new_cfg["bounds"] = new_bounds
+                else:
+                    new_cfg.pop("bounds", None)
+                if new_cfg != cfg:
+                    if updated_layers is None:
+                        updated_layers = dict(self._layers)
+                    updated_layers[key] = new_cfg
+        if updated_layers is not None:
+            self._layers = updated_layers
 
     def to_geojson(self, layer_id: str | None = None) -> dict | None:
         """Get layer data as GeoJSON.

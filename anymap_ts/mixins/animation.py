@@ -7,15 +7,16 @@ from typing import TYPE_CHECKING, Any
 from ..handles import AnimationHandle
 from ..utils import fetch_geojson, to_geojson
 
+if TYPE_CHECKING:
+    from ..base import MapWidget
 
-class AnimationMixin:
+    _AnimationBase = MapWidget
+else:
+    _AnimationBase = object
+
+
+class AnimationMixin(_AnimationBase):
     """Route animation methods shared by MapLibreMap and MapboxMap."""
-
-    if TYPE_CHECKING:
-        _layers: dict[str, Any]
-
-        def _next_id(self, prefix: str, sep: str = "-") -> str: ...
-        def call_js_method(self, method: str, *args: Any, **kwargs: Any) -> None: ...
 
     def animate_along_route(
         self,
@@ -131,7 +132,7 @@ class AnimationMixin:
                 "type": "animation",
             },
         }
-        return AnimationHandle(self, anim_id)  # type: ignore[arg-type]
+        return AnimationHandle(self, anim_id)
 
     def stop_animation(self, animation_id: str) -> None:
         """Stop a running animation.
