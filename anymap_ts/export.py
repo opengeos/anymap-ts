@@ -361,7 +361,19 @@ class HeadlessRenderer:
             with self._lock:
                 if self._state is state:
                     self._state = None
-            state.executor.shutdown(wait=False, cancel_futures=True)
+
+            def _cleanup_after_timeout(_done_fut: Any) -> None:
+                try:
+                    teardown_fut = state.executor.submit(
+                        self._teardown_state_on_worker, state
+                    )
+                    teardown_fut.add_done_callback(
+                        lambda _f: state.executor.shutdown(wait=False)
+                    )
+                except Exception:
+                    state.executor.shutdown(wait=False)
+
+            future.add_done_callback(_cleanup_after_timeout)
             raise TimeoutError(
                 f"HeadlessRenderer task timed out after {self.task_timeout_s:.1f}s"
             ) from exc
@@ -418,13 +430,17 @@ class HeadlessRenderer:
         state.browser = browser
         return browser
 
-    def _install_route_filter(self, context: Any, allowed_file_uri: str) -> None:
+    def _install_route_filter(self, context: Any, allowed_file_uri: str | None) -> None:
         """Install private-network blocking route filters when configured.
 
-        Restricts ``file://`` exclusively to ``allowed_file_uri``, filters HTTP(S)
-        requests via ``context.route()``, and enforces the same policy on
-        WebSocket connections via ``context.route_web_socket()`` (Playwright
-        1.48+) or a fail-closed init script fallback on older Playwright versions.
+        When loaded via ``page.set_content()`` (the default for protected
+        renders), the document runs on an opaque ``about:blank`` origin so
+        Chromium's own security boundary blocks all ``file://`` subresources
+        and ``allowed_file_uri`` is ``None``. When falling back to ``page.goto()``,
+        ``file://`` is restricted exclusively to ``allowed_file_uri``. HTTP(S)
+        requests are filtered via ``context.route()``, and WebSocket connections
+        are filtered via ``context.route_web_socket()`` (Playwright 1.48+) or a
+        fail-closed init script fallback on older Playwright versions.
 
         Known limitation: Playwright's ``route.continue_()`` lets Chromium
         resolve DNS and follow server-side HTTP redirects independently, so a
@@ -524,13 +540,25 @@ class HeadlessRenderer:
                 self._teardown_state_on_worker(state)
             raise
         try:
-            self._install_route_filter(context, allowed_uri)
             page = context.new_page()
-            page.goto(
-                allowed_uri,
-                wait_until="load",
-                timeout=self.timeout_ms,
-            )
+            set_content = getattr(page, "set_content", None)
+            if self.block_private_network and callable(set_content):
+                # Load HTML on an opaque about:blank origin so Chromium itself
+                # blocks all file:// subresource loads regardless of route hooks.
+                self._install_route_filter(context, None)
+                html_text = html_path.read_text(encoding="utf-8")
+                set_content(
+                    html_text,
+                    wait_until="load",
+                    timeout=self.timeout_ms,
+                )
+            else:
+                self._install_route_filter(context, allowed_uri)
+                page.goto(
+                    allowed_uri,
+                    wait_until="load",
+                    timeout=self.timeout_ms,
+                )
             if self.network_idle_timeout_ms > 0:
                 try:
                     page.wait_for_load_state(

@@ -1351,8 +1351,18 @@ class MapMcpServer:
                         "graticule": {"type": "boolean", "default": True},
                         "inset_map": {"type": "boolean", "default": True},
                         "columns": {"type": "integer", "default": 1, "minimum": 1},
-                        "width": {"type": "integer", "default": 1000},
-                        "height": {"type": "integer", "default": 700},
+                        "width": {
+                            "type": "integer",
+                            "default": 1000,
+                            "minimum": 400,
+                            "maximum": MAX_IMAGE_DIM,
+                        },
+                        "height": {
+                            "type": "integer",
+                            "default": 700,
+                            "minimum": 300,
+                            "maximum": MAX_IMAGE_DIM,
+                        },
                         "bounds": {
                             "type": "array",
                             "items": {"type": "number"},
@@ -1853,10 +1863,159 @@ class MapMcpServer:
         try:
             if name == "export_map_image":
                 return self._export_map_image(dict(arguments or {}))
+            if name == "export_print_layout":
+                return self._export_print_layout(dict(arguments or {}))
             with self._lock:
                 return self._call_tool_inner(name, arguments)
         finally:
             _FETCH_URL_VALIDATOR.reset(token)
+
+    def _export_print_layout(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Snapshot print layout under ``self._lock`` and run PDF rendering outside it."""
+        with self._lock:
+            raw_ids = args.get("map_ids")
+            if raw_ids is not None:
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    raise ValueError("map_ids must be a non-empty list of map IDs")
+                map_ids = [_safe_map_id(str(mid)) for mid in raw_ids]
+            elif args.get("map_id") is not None:
+                map_ids = [_safe_map_id(str(args["map_id"]))]
+            else:
+                raise ValueError("export_print_layout requires 'map_id' or 'map_ids'")
+
+            widgets: list[Any] = []
+            for mid in map_ids:
+                if mid not in self.maps:
+                    raise ValueError(
+                        f"Map {mid!r} not found. Active maps: {sorted(self.maps)}"
+                    )
+                widgets.append(self.maps[mid])
+
+            out_path = self._resolve_workspace_path(str(args["output_path"]))
+            raw_fmt = args.get("format")
+            if raw_fmt is not None:
+                fmt = str(raw_fmt).strip().lower()
+            else:
+                suffix = out_path.suffix.lower()
+                if suffix == ".html" or suffix == ".htm":
+                    fmt = "html"
+                elif suffix == ".pdf":
+                    fmt = "pdf"
+                else:
+                    fmt = "svg"
+            if fmt not in {"svg", "html", "pdf"}:
+                raise ValueError(
+                    f"Unsupported layout format {fmt!r}. Choose from 'svg', 'html', or 'pdf'."
+                )
+
+            layout_bounds = (
+                _validate_bbox(args["bounds"])
+                if args.get("bounds") is not None
+                else None
+            )
+            legend_items = (
+                list(args["legend_items"])
+                if isinstance(args.get("legend_items"), list)
+                else None
+            )
+            width_val = args.get("width")
+            height_val = args.get("height")
+            layout_w = max(
+                400,
+                min(MAX_IMAGE_DIM, int(1000 if width_val is None else width_val)),
+            )
+            layout_h = max(
+                300,
+                min(MAX_IMAGE_DIM, int(700 if height_val is None else height_val)),
+            )
+            cols_val = args.get("columns")
+            layout = PrintLayout(
+                widgets,
+                title=str(args.get("title", "Map Layout")),
+                subtitle=str(args.get("subtitle", "")),
+                author=str(args.get("author", "")),
+                attribution=str(args.get("attribution", "Created with anymap-ts")),
+                legend_items=legend_items,
+                north_arrow=bool(args.get("north_arrow", True)),
+                scale_bar=bool(args.get("scale_bar", True)),
+                scale_units=str(args.get("scale_units", "metric")),
+                graticule=bool(args.get("graticule", True)),
+                inset_map=bool(args.get("inset_map", True)),
+                columns=int(1 if cols_val is None else cols_val),
+                width=layout_w,
+                height=layout_h,
+                bounds=layout_bounds,
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            if fmt == "svg":
+                with self._redacted_widgets(widgets):
+                    layout.to_svg(out_path)
+                return {
+                    "map_ids": map_ids,
+                    "format": fmt,
+                    "output_path": str(out_path),
+                    "bytes": out_path.stat().st_size,
+                }
+            if fmt == "html":
+                with self._redacted_widgets(widgets):
+                    html_text = str(_redact_url_secrets(layout.to_html()))
+                out_path.write_text(html_text, encoding="utf-8")
+                return {
+                    "map_ids": map_ids,
+                    "format": fmt,
+                    "output_path": str(out_path),
+                    "bytes": out_path.stat().st_size,
+                }
+
+            # PDF: snapshot capture HTML (preserving provider tokens for short-lived
+            # protected Chromium rendering) or redacted SVG under lock, then render outside lock.
+            vector_only = bool(args.get("vector_only", False))
+            capture_html = "" if vector_only else layout.to_html(use_capture=True)
+            with self._redacted_widgets(widgets):
+                fallback_svg = layout.to_svg()
+
+        playwright_err: Exception | None = None
+        if not vector_only:
+            try:
+                with HeadlessRenderer(block_private_network=True) as renderer:
+                    renderer.render_pdf(
+                        capture_html,
+                        out_path,
+                        width=layout_w,
+                        height=layout_h,
+                        wait_ms=1500,
+                    )
+                return {
+                    "map_ids": map_ids,
+                    "format": "pdf",
+                    "output_path": str(out_path),
+                    "bytes": out_path.stat().st_size,
+                }
+            except Exception as exc:
+                playwright_err = exc
+
+        try:
+            import weasyprint  # type: ignore[import-untyped]
+
+            html_wrap = (
+                "<!DOCTYPE html><html><body style='margin:0;padding:0'>"
+                f"{fallback_svg}</body></html>"
+            )
+            weasyprint.HTML(string=html_wrap).write_pdf(str(out_path))
+        except ImportError as exc:
+            detail = f" (Playwright error: {playwright_err})" if playwright_err else ""
+            raise ImportError(
+                "PDF export requires either 'playwright' (pip install playwright && "
+                "playwright install chromium) or 'weasyprint' (pip install weasyprint)."
+                + detail
+            ) from (playwright_err or exc)
+
+        return {
+            "map_ids": map_ids,
+            "format": "pdf",
+            "output_path": str(out_path),
+            "bytes": out_path.stat().st_size,
+        }
 
     def _export_map_image(self, args: dict[str, Any]) -> dict[str, Any]:
         """Snapshot map capture HTML under ``self._lock`` and run Playwright outside it."""
@@ -2094,7 +2253,8 @@ class MapMcpServer:
             dt_str = str(args["datetime"]) if args.get("datetime") is not None else None
             query_raw = args.get("query")
             stac_query = dict(query_raw) if isinstance(query_raw, dict) else None
-            limit = max(1, min(100, int(args.get("limit", 10))))
+            raw_limit = args.get("limit")
+            limit = max(1, min(100, int(10 if raw_limit is None else raw_limit)))
 
             raw_map_id = args.get("map_id")
             target_map_id: str | None = (
@@ -2214,9 +2374,20 @@ class MapMcpServer:
                     raise ValueError(
                         "viewshed operation requires 'observer_lng' and 'observer_lat'"
                     )
+                elev = args["elevations"]
+                if not isinstance(elev, list) or not elev:
+                    raise ValueError(
+                        "viewshed elevations must be a non-empty 2D list of numbers"
+                    )
+                if len(elev) > 512 or any(
+                    not isinstance(row, list) or len(row) > 512 for row in elev
+                ):
+                    raise ValueError(
+                        "viewshed elevations grid exceeds maximum allowed size of 512x512"
+                    )
                 vs_bounds = _validate_bbox(args["bounds"])
                 vs_res = compute_viewshed(
-                    elevations=args["elevations"],
+                    elevations=elev,
                     bounds=vs_bounds,
                     observer_lng=float(args["observer_lng"]),
                     observer_lat=float(args["observer_lat"]),
@@ -2264,89 +2435,6 @@ class MapMcpServer:
             if out_path is not None:
                 res_analysis["output_path"] = str(out_path)
             return res_analysis
-
-        if name == "export_print_layout":
-            raw_ids = args.get("map_ids")
-            if raw_ids is not None:
-                if not isinstance(raw_ids, list) or not raw_ids:
-                    raise ValueError("map_ids must be a non-empty list of map IDs")
-                map_ids = [_safe_map_id(str(mid)) for mid in raw_ids]
-            elif args.get("map_id") is not None:
-                map_ids = [_safe_map_id(str(args["map_id"]))]
-            else:
-                raise ValueError("export_print_layout requires 'map_id' or 'map_ids'")
-
-            widgets: list[Any] = []
-            for mid in map_ids:
-                if mid not in self.maps:
-                    raise ValueError(
-                        f"Map {mid!r} not found. Active maps: {sorted(self.maps)}"
-                    )
-                widgets.append(self.maps[mid])
-
-            out_path = self._resolve_workspace_path(str(args["output_path"]))
-            raw_fmt = args.get("format")
-            if raw_fmt is not None:
-                fmt = str(raw_fmt).strip().lower()
-            else:
-                suffix = out_path.suffix.lower()
-                if suffix == ".html" or suffix == ".htm":
-                    fmt = "html"
-                elif suffix == ".pdf":
-                    fmt = "pdf"
-                else:
-                    fmt = "svg"
-            if fmt not in {"svg", "html", "pdf"}:
-                raise ValueError(
-                    f"Unsupported layout format {fmt!r}. Choose from 'svg', 'html', or 'pdf'."
-                )
-
-            layout_bounds = (
-                _validate_bbox(args["bounds"])
-                if args.get("bounds") is not None
-                else None
-            )
-            legend_items = (
-                list(args["legend_items"])
-                if isinstance(args.get("legend_items"), list)
-                else None
-            )
-            layout = PrintLayout(
-                widgets,
-                title=str(args.get("title", "Map Layout")),
-                subtitle=str(args.get("subtitle", "")),
-                author=str(args.get("author", "")),
-                attribution=str(args.get("attribution", "Created with anymap-ts")),
-                legend_items=legend_items,
-                north_arrow=bool(args.get("north_arrow", True)),
-                scale_bar=bool(args.get("scale_bar", True)),
-                scale_units=str(args.get("scale_units", "metric")),
-                graticule=bool(args.get("graticule", True)),
-                inset_map=bool(args.get("inset_map", True)),
-                columns=int(args.get("columns", 1)),
-                width=int(args.get("width", 1000)),
-                height=int(args.get("height", 700)),
-                bounds=layout_bounds,
-            )
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._redacted_widgets(widgets):
-                if fmt == "svg":
-                    layout.to_svg(out_path)
-                elif fmt == "html":
-                    html_text = str(_redact_url_secrets(layout.to_html()))
-                    out_path.write_text(html_text, encoding="utf-8")
-                else:
-                    layout.to_pdf(
-                        out_path,
-                        vector_only=bool(args.get("vector_only", False)),
-                        block_private_network=True,
-                    )
-            return {
-                "map_ids": map_ids,
-                "format": fmt,
-                "output_path": str(out_path),
-                "bytes": out_path.stat().st_size,
-            }
 
         # Map-scoped tools
         map_scoped_tools = {
@@ -2447,7 +2535,11 @@ class MapMcpServer:
                     if args.get("bbox") is not None
                     else None
                 )
-                limit = max(1, min(1000, int(args.get("limit", 100))))
+                raw_ogc_limit = args.get("limit")
+                limit = max(
+                    1,
+                    min(1000, int(100 if raw_ogc_limit is None else raw_ogc_limit)),
+                )
                 filter_cql = (
                     str(args["filter_cql"])
                     if args.get("filter_cql") is not None

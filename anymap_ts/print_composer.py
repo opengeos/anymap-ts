@@ -494,13 +494,22 @@ class PrintLayout:
             Path(filepath).write_text(svg, encoding="utf-8")
         return svg
 
-    def to_html(self, filepath: str | Path | None = None) -> str:
+    def to_html(
+        self, filepath: str | Path | None = None, *, use_capture: bool = False
+    ) -> str:
         """Render a print-ready HTML layout embedding live map iframes plus cartographic elements."""
         bounds = self._resolved_bounds()
         scale = self._scale_info()
         map_frames: list[str] = []
         for idx, m in enumerate(self.maps):
-            raw_html = m.to_html(title=f"{self.title} ({idx + 1})") or ""
+            frame_title = f"{self.title} ({idx + 1})"
+            capture_fn = (
+                getattr(m, "_to_html_for_capture", None) if use_capture else None
+            )
+            if callable(capture_fn):
+                raw_html = str(capture_fn(title=frame_title) or "")
+            else:
+                raw_html = m.to_html(title=frame_title) or ""
             srcdoc = html_lib.escape(raw_html, quote=True)
             map_frames.append(
                 f'<div class="print-cell"><iframe title="Map {idx + 1}" srcdoc="{srcdoc}"></iframe></div>'
@@ -623,7 +632,7 @@ class PrintLayout:
             try:
                 from .export import _render_via_playwright_python
 
-                html_doc = self.to_html()
+                html_doc = self.to_html(use_capture=True)
                 with tempfile.TemporaryDirectory(prefix="anymap_print_") as tmpdir:
                     tmp_path = Path(tmpdir) / "layout.html"
                     tmp_path.write_text(html_doc, encoding="utf-8")

@@ -315,8 +315,6 @@ def export_timeline_gif(
     original_js_calls = list(widget._js_calls) if had_js_calls else None
     had_layers = hasattr(widget, "_layers")
     original_layers = dict(widget._layers) if had_layers else None
-    had_counter = hasattr(widget, "_js_method_counter")
-    original_counter = getattr(widget, "_js_method_counter", None)
     captured_paths: list[Path] = []
 
     with tempfile.TemporaryDirectory(prefix="anymap_timeline_gif_") as tmpdir:
@@ -381,8 +379,6 @@ def export_timeline_gif(
                     widget._js_calls = original_js_calls
                 if had_layers and original_layers is not None:
                     widget._layers = original_layers
-                if had_counter and original_counter is not None:
-                    widget._js_method_counter = original_counter
 
 
 __all__ = [

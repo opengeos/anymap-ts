@@ -488,6 +488,91 @@ class TestHeadlessRendererAndTimelineGif:
         assert (tmp_path / "b.png").exists()
         assert state["launch_count"] == 2
 
+    def test_headless_renderer_timeout_cleans_up_browser_and_uses_set_content(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        import time
+
+        fake_mod, state = _make_fake_playwright()
+        block_evt = threading.Event()
+        set_content_calls: list[str] = []
+        orig_pw_fn = fake_mod.sync_playwright
+
+        def _pw_with_set_content() -> Any:
+            cm = orig_pw_fn()
+            orig_start = cm.start
+
+            def _start() -> Any:
+                pw = orig_start()
+                orig_launch = pw.chromium.launch
+
+                def _launch(**kw: Any) -> Any:
+                    browser = orig_launch(**kw)
+                    orig_ctx = browser.new_context
+
+                    def _new_ctx(**ckw: Any) -> Any:
+                        ctx = orig_ctx(**ckw)
+                        orig_page = ctx.new_page
+
+                        def _new_page() -> Any:
+                            pg = orig_page()
+
+                            def _set_content(html: str, **_kw: Any) -> None:
+                                set_content_calls.append(html)
+                                block_evt.wait(timeout=5.0)
+
+                            pg.set_content = _set_content
+                            return pg
+
+                        ctx.new_page = _new_page
+                        return ctx
+
+                    browser.new_context = _new_ctx
+                    return browser
+
+                pw.chromium.launch = _launch
+                return pw
+
+            cm.start = _start
+            return cm
+
+        fake_mod.sync_playwright = _pw_with_set_content  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_mod)
+
+        # Protected render uses set_content (opaque about:blank origin) and blocks all file://
+        block_evt.set()
+        with HeadlessRenderer(block_private_network=True) as protected:
+            protected.render_image(
+                "<html><body>ok</body></html>", tmp_path / "sc.png", wait_ms=0
+            )
+        assert len(set_content_calls) == 1
+        assert state["goto_urls"] == []
+        _pat, handler = state["route_handlers"][-1]
+        aborted: list[str] = []
+        handler(
+            types.SimpleNamespace(
+                request=types.SimpleNamespace(url="file:///etc/hostname"),
+                abort=lambda reason="": aborted.append(reason),
+                continue_=lambda: None,
+            )
+        )
+        assert aborted == ["blockedbyclient"]
+
+        # Timed-out render tears down browser and Playwright once the hung task finishes
+        block_evt.clear()
+        renderer = HeadlessRenderer(block_private_network=True, task_timeout_s=0.1)
+        renderer.task_timeout_s = 0.1
+        with pytest.raises(TimeoutError, match="timed out"):
+            renderer.render_image(
+                "<html><body>slow</body></html>", tmp_path / "slow.png", wait_ms=0
+            )
+        block_evt.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and state["stop_count"] < 2:
+            time.sleep(0.02)
+        assert state["close_count"] == 2
+        assert state["stop_count"] == 2
+
     def test_headless_renderer_and_print_layout_pdf_inside_asyncio_loop(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -629,6 +714,10 @@ class TestHeadlessRendererAndTimelineGif:
         assert m_a._js_calls == initial_calls
         assert ctrl.current_index == 0
         assert ctrl._has_applied_step is False
+        # _js_method_counter stays monotonic so live frontend calls are never dropped
+        counter_after = m_a._js_method_counter
+        m_a.call_js_method("setZoom", 12)
+        assert m_a._js_calls[-1]["id"] > counter_after
 
 
 # ---------------------------------------------------------------------------
@@ -1177,8 +1266,8 @@ class TestExpandedAgenticMcpTools:
         c_geo = [c for c in cesium_w._js_calls if c["method"] == "addGeoJSON"][-1]
         assert c_geo["kwargs"]["flyTo"] is False
 
-        # PDF export via mocked HeadlessRenderer Playwright
-        fake_mod, _state = _make_fake_playwright()
+        # PDF export via mocked HeadlessRenderer Playwright (clamps huge dimensions & preserves capture tokens)
+        fake_mod, pdf_state = _make_fake_playwright()
         monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_mod)
         pdf_res = server.call_tool(
             "export_print_layout",
@@ -1187,10 +1276,14 @@ class TestExpandedAgenticMcpTools:
                 "output_path": "prints/single.pdf",
                 "format": "pdf",
                 "title": "PDF Layout",
+                "width": 999999,
+                "height": 999999,
             },
         )
         assert pdf_res["format"] == "pdf"
         assert (tmp_path / "prints" / "single.pdf").read_bytes().startswith(b"%PDF-")
+        assert pdf_state["pdfs"][-1][1]["width"] == "4096px"
+        assert pdf_state["pdfs"][-1][1]["height"] == "4096px"
 
         # Workspace path escape rejected
         with pytest.raises(ValueError, match="escapes configured workspace"):
