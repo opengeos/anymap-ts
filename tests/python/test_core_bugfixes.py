@@ -133,6 +133,13 @@ def test_adapters_falsy_zero_vmin_vmax_and_band_index_validation():
         xarray_to_image_overlay(da3, indexes=[0, 1])
     with pytest.raises(ValueError, match="empty"):
         xarray_to_image_overlay(da3, indexes=[])
+    # numpy integer and ndarray indexes work cleanly
+    assert xarray_to_image_overlay(da3, indexes=np.int64(1))[0].startswith(
+        "data:image/png"
+    )
+    assert xarray_to_image_overlay(da3, indexes=np.array([1, 2]))[0].startswith(
+        "data:image/png"
+    )
 
 
 def test_base_compaction_viewstate_and_remove_stream():
@@ -655,6 +662,9 @@ def test_timeline_validation_and_animation(tmp_path: Path):
     m = MapLibreMap(controls={})
     with pytest.raises(ValueError, match="labels length"):
         TimelineController(m, steps=[1, 2, 3], labels=["a", "b"])
+    # Empty labels list falls back to stringified steps
+    tc_empty = TimelineController(m, steps=[1, 2], labels=[])
+    assert tc_empty.labels == ["1", "2"]
 
     from PIL import Image
 
@@ -849,8 +859,9 @@ def test_mixins_and_backends_state_tracking_and_stac_choropleth():
 
     # remove_colorbar / remove_legend / update_colorbar match custom IDs by type
     m.add_colorbar(colormap="viridis", vmin=0, vmax=1, colorbar_id="elev-bar")
-    m.update_colorbar(label="Elevation (m)")
+    m.update_colorbar(label="Elevation (m)", opacity=0.75)
     assert m._controls["elev-bar"]["label"] == "Elevation (m)"
+    assert m._controls["elev-bar"]["opacity"] == 0.75
     m.remove_colorbar()
     assert "elev-bar" not in m._controls
 

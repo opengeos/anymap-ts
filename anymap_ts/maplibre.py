@@ -2157,10 +2157,9 @@ class MapLibreMap(
 
         self.call_js_method("updateColorbar", **js_kwargs)
 
-        config = dict(self._controls.get(colorbar_id, {}))
+        config = dict(self._controls[colorbar_id])
         for key, value in kwargs.items():
-            if key in config:
-                config[key] = value
+            config[key] = value
         # Reassign so traitlets syncs the change.
         self._controls = {**self._controls, colorbar_id: config}
 

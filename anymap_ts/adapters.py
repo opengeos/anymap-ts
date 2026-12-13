@@ -15,6 +15,7 @@ import base64
 import io
 import json
 import math
+import numbers
 from pathlib import Path
 from typing import Any
 
@@ -451,18 +452,20 @@ def xarray_to_image_overlay(
     arr = np.asarray(da.values, dtype=float)
     if arr.ndim == 3 and indexes is not None:
         n_bands = arr.shape[0]
-        if isinstance(indexes, int) and not isinstance(indexes, bool):
-            if indexes < 1 or indexes > n_bands:
+        if isinstance(indexes, numbers.Integral) and not isinstance(indexes, bool):
+            idx_single = int(indexes)
+            if idx_single < 1 or idx_single > n_bands:
                 raise ValueError(
-                    f"Band index {indexes} out of range for 1-based bands 1..{n_bands}"
+                    f"Band index {idx_single} out of range for 1-based bands 1..{n_bands}"
                 )
-            arr = arr[indexes - 1]
-        elif isinstance(indexes, (list, tuple)):
-            if not indexes:
+            arr = arr[idx_single - 1]
+        elif isinstance(indexes, (list, tuple, np.ndarray)):
+            idx_seq = indexes.tolist() if isinstance(indexes, np.ndarray) else indexes
+            if not isinstance(idx_seq, (list, tuple)) or not idx_seq:
                 raise ValueError("indexes must not be empty")
             sel: list[int] = []
-            for i in indexes:
-                if isinstance(i, bool):
+            for i in idx_seq:
+                if isinstance(i, bool) or not isinstance(i, numbers.Integral):
                     raise ValueError("Band indexes must be 1-based integers")
                 idx_int = int(i)
                 if idx_int < 1 or idx_int > n_bands:

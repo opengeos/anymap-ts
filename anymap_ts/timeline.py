@@ -32,7 +32,7 @@ class TimelineController:
             raise ValueError("TimelineController requires at least one time step.")
         self.widget = widget
         self.steps = list(steps)
-        if labels is not None:
+        if labels:
             if len(labels) != len(self.steps):
                 raise ValueError(
                     f"labels length ({len(labels)}) must match steps length ({len(self.steps)})."
