@@ -625,7 +625,11 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const beforeId = kwargs.beforeId as string | undefined;
     const layerSpec = this.sanitizeStyleLayerSpec(kwargs);
     this.map.addLayer(layerSpec as unknown as mapboxgl.AnyLayer, beforeId);
-    this.stateManager.addLayer(config.id, layerSpec as unknown as LayerConfig);
+    const stateSpec =
+      typeof kwargs.opacity === 'number'
+        ? { ...layerSpec, opacity: kwargs.opacity }
+        : layerSpec;
+    this.stateManager.addLayer(config.id, stateSpec as unknown as LayerConfig);
   }
 
   private beginAsyncLayerOp(id: string): number {

@@ -135,7 +135,18 @@ class GLLayersMixin:
             visible: Whether layer should be visible
         """
         lid = str(layer_id)
-        self._update_layer_meta(lid, visible=bool(visible))
+        updates: dict[str, Any] = {"visible": bool(visible)}
+        existing = self._layers.get(lid)
+        if (
+            isinstance(existing, dict)
+            and isinstance(existing.get("layout"), dict)
+            and "visibility" in existing["layout"]
+        ):
+            updates["layout"] = {
+                **existing["layout"],
+                "visibility": "visible" if visible else "none",
+            }
+        self._update_layer_meta(lid, **updates)
         self.call_js_method("setVisibility", lid, visible)
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
@@ -562,7 +573,7 @@ class GLLayersMixin:
             data=processed_data,
         )
         # Drop cached bounds on matching layers without traversing geometry so
-        # streaming updates stay O(1) while zoom_to() falls back to live JS data.
+        # streaming updates avoid geometry scans while zoom_to() falls back to live JS data.
         updated_layers: dict[str, Any] | None = None
         for key, cfg in self._layers.items():
             if not isinstance(cfg, dict) or "bounds" not in cfg:

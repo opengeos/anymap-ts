@@ -184,24 +184,19 @@ class LayerHandle(str):
         highlight_outline_width: float = 2,
         **kwargs: Any,
     ) -> LayerHandle:
-        """Attach a hover highlight effect to this layer."""
-        if hasattr(self._widget, "add_hover_effect"):
-            self._widget.add_hover_effect(
-                self._layer_id,
-                highlight_color=highlight_color,
-                highlight_opacity=highlight_opacity,
-                highlight_outline_width=highlight_outline_width,
-                **kwargs,
+        """Attach a hover highlight effect to this layer (GL backends)."""
+        fn = self._get_layer_method("add_hover_effect")
+        if fn is None:
+            raise NotImplementedError(
+                f"{type(self._widget).__name__} does not support layer-bound hover effects"
             )
-        else:
-            self._widget.call_js_method(
-                "addHoverEffect",
-                layerId=self._layer_id,
-                highlightColor=highlight_color,
-                highlightOpacity=highlight_opacity,
-                highlightOutlineWidth=highlight_outline_width,
-                **kwargs,
-            )
+        fn(
+            self._layer_id,
+            highlight_color=highlight_color,
+            highlight_opacity=highlight_opacity,
+            highlight_outline_width=highlight_outline_width,
+            **kwargs,
+        )
         return self
 
     def update_data(self, data: Any) -> LayerHandle:
