@@ -561,26 +561,17 @@ class GLLayersMixin:
             sourceId=lid,
             data=processed_data,
         )
-        # Keep stored bounds in sync (or clear stale bounds) for matching layers
-        from ..utils import get_bounds
-
-        new_bounds = (
-            get_bounds(processed_data) if isinstance(processed_data, dict) else None
-        )
+        # Drop cached bounds on matching layers without traversing geometry so
+        # streaming updates stay O(1) while zoom_to() falls back to live JS data.
         updated_layers: dict[str, Any] | None = None
         for key, cfg in self._layers.items():
-            if not isinstance(cfg, dict):
+            if not isinstance(cfg, dict) or "bounds" not in cfg:
                 continue
             if key == lid or cfg.get("source") in (lid, f"{lid}-source"):
-                new_cfg = dict(cfg)
-                if new_bounds is not None:
-                    new_cfg["bounds"] = new_bounds
-                else:
-                    new_cfg.pop("bounds", None)
-                if new_cfg != cfg:
-                    if updated_layers is None:
-                        updated_layers = dict(self._layers)
-                    updated_layers[key] = new_cfg
+                new_cfg = {k: v for k, v in cfg.items() if k != "bounds"}
+                if updated_layers is None:
+                    updated_layers = dict(self._layers)
+                updated_layers[key] = new_cfg
         if updated_layers is not None:
             self._layers = updated_layers
 

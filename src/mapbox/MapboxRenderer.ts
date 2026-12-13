@@ -623,36 +623,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     }
 
     const beforeId = kwargs.beforeId as string | undefined;
-    const specKeys = [
-      'id',
-      'type',
-      'source',
-      'source-layer',
-      'minzoom',
-      'maxzoom',
-      'layout',
-      'paint',
-      'metadata',
-    ] as const;
-    const layerSpec: Record<string, unknown> = {};
-    for (const key of specKeys) {
-      if (kwargs[key] !== undefined && kwargs[key] !== null) {
-        layerSpec[key] = kwargs[key];
-      }
-    }
-    if (Array.isArray(kwargs.filter)) {
-      layerSpec.filter = kwargs.filter;
-    }
-    if (kwargs.visible === false) {
-      const existingLayout =
-        layerSpec.layout && typeof layerSpec.layout === 'object'
-          ? { ...(layerSpec.layout as Record<string, unknown>) }
-          : {};
-      if (existingLayout.visibility === undefined) {
-        existingLayout.visibility = 'none';
-      }
-      layerSpec.layout = existingLayout;
-    }
+    const layerSpec = this.sanitizeStyleLayerSpec(kwargs);
     this.map.addLayer(layerSpec as unknown as mapboxgl.AnyLayer, beforeId);
     this.stateManager.addLayer(config.id, layerSpec as unknown as LayerConfig);
   }

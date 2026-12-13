@@ -327,7 +327,7 @@ class TestLayerStateSyncAndZoom:
         assert m._js_calls[-1]["method"] == "fitBounds"
         assert m._js_calls[-1]["args"] == [[-122.4, 37.7, -122.3, 37.8]]
 
-        # update_data updates stored bounds so zoom_to uses the new extent
+        # update_data invalidates cached bounds so zoom_to falls back to live JS zoomToLayer
         new_fc = {
             "type": "FeatureCollection",
             "features": [
@@ -336,17 +336,12 @@ class TestLayerStateSyncAndZoom:
                     "geometry": {"type": "Point", "coordinates": [-74.0, 40.7]},
                     "properties": {"name": "NYC"},
                 },
-                {
-                    "type": "Feature",
-                    "geometry": {"type": "Point", "coordinates": [-73.9, 40.8]},
-                    "properties": {"name": "Queens"},
-                },
             ],
         }
         h.update_data(new_fc)
-        assert h.config["bounds"] == [-74.0, 40.7, -73.9, 40.8]
+        assert "bounds" not in (h.config or {})
         h.zoom_to()
-        assert m._js_calls[-1]["args"] == [[-74.0, 40.7, -73.9, 40.8]]
+        assert m._js_calls[-1]["method"] == "zoomToLayer"
 
 
 class TestTypingAndApiPaperCuts:

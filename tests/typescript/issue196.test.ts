@@ -333,6 +333,8 @@ describe('Issue #196: MapLibreRenderer lifecycle & parity fixes', () => {
       type: 'circle',
       source: 'pts-source',
       paint: { 'circle-color': '#f00' },
+      layout: { visibility: 'visible' },
+      slot: 'top',
       visible: false,
       opacity: 0.5,
       bounds: [-122.5, 37.7, -122.3, 37.9],
@@ -343,6 +345,7 @@ describe('Issue #196: MapLibreRenderer lifecycle & parity fixes', () => {
     expect(addLayerSpy).toHaveBeenCalledTimes(1);
     const [passedSpec, passedBeforeId] = addLayerSpy.mock.calls[0];
     expect(passedBeforeId).toBe('labels');
+    expect(passedSpec.slot).toBe('top');
     expect(passedSpec).not.toHaveProperty('visible');
     expect(passedSpec).not.toHaveProperty('opacity');
     expect(passedSpec).not.toHaveProperty('bounds');
