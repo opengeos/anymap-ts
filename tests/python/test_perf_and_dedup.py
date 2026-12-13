@@ -181,6 +181,24 @@ class TestVectorizedGeoArrowPacking:
         )
         assert radii.tolist() == pytest.approx([2.0, 9.0])
 
+    def test_mostly_nan_numeric_color_column_matches_python_fallback(self, monkeypatch):
+        pa = pytest.importorskip("pyarrow")
+        df = pd.DataFrame(
+            {
+                "lng": [-122.4, -74.0, -87.6, -118.2],
+                "lat": [37.8, 40.7, 41.8, 34.0],
+                "val": [float("nan"), float("nan"), float("nan"), 42.0],
+            }
+        )
+        tbl = pa.Table.from_pandas(df, preserve_index=False)
+        _, b_df = pack_geoarrow_points(df, color_column="val")
+        _, b_pa = pack_geoarrow_points(tbl, color_column="val")
+
+        monkeypatch.setattr("anymap_ts.geoarrow._try_import_numpy", lambda: None)
+        _, b_py = pack_geoarrow_points(df, color_column="val")
+        assert b_df[1] == b_py[1]
+        assert b_pa[1] == b_py[1]
+
 
 class TestFastCallValidation:
     """Verify lightweight recursive JSON validation matches json.dumps semantics."""
@@ -546,6 +564,32 @@ class TestVectorTileServerUpgrades:
             with _registry_lock:
                 unregister_local_vector_layer("reentrant-layer")
             assert "reentrant-layer" not in _layers_registry
+        finally:
+            stop_vector_tile_server()
+
+    def test_tile_cache_byte_budget_and_registry_eviction_warning(self):
+        feats = [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-122.4, 37.8]},
+                "properties": {"payload": "x" * 200},
+            }
+        ]
+        # Allow 10 tiles by count, but cap total cached bytes so only 1 tile fits
+        idx = _SpatialLayerIndex(feats, tile_cache_size=10, max_tile_cache_bytes=400)
+        b1 = idx.get_tile_bytes(6, 10, 24)
+        assert len(b1) <= 400
+        assert len(idx._tile_cache) == 1
+        idx.get_tile_bytes(6, 11, 24)
+        assert idx._tile_cache_bytes <= 400
+
+        fc = {"type": "FeatureCollection", "features": feats}
+        try:
+            register_local_vector_layer("cap-layer-1", fc, max_registered_layers=1)
+            with pytest.warns(RuntimeWarning, match="cap-layer-1"):
+                register_local_vector_layer("cap-layer-2", fc, max_registered_layers=1)
+            assert "cap-layer-1" not in _layers_registry
+            assert "cap-layer-2" in _layers_registry
         finally:
             stop_vector_tile_server()
 

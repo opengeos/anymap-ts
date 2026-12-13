@@ -446,7 +446,10 @@ def _resolve_colors_to_bytes_numpy(
         if np.issubdtype(color_values.dtype, np.number) and not np.issubdtype(
             color_values.dtype, np.bool_
         ):
-            return _pack_numeric_colors_numpy(np, color_values, default_rgba, colormap)
+            fvals = np.asarray(color_values, dtype=np.float64)
+            finite_count = int(np.count_nonzero(np.isfinite(fvals)))
+            if finite_count > 0 and finite_count >= n * 0.5:
+                return _pack_numeric_colors_numpy(np, fvals, default_rgba, colormap)
         val_list = color_values.tolist()
     else:
         val_list = list(color_values)

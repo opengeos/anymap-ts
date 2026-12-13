@@ -17,6 +17,7 @@ import secrets
 import socket
 import socketserver
 import threading
+import warnings
 import weakref
 from collections import OrderedDict
 from typing import Any
@@ -32,6 +33,7 @@ from ._http_security import (
 _ALLOWED_HOSTS: frozenset[str] = LOOPBACK_HOSTS
 _MAX_ZOOM = 30
 _DEFAULT_TILE_CACHE_SIZE = 256
+_DEFAULT_TILE_CACHE_MAX_BYTES = 32 * 1024 * 1024
 _MAX_REGISTERED_LAYERS = 128
 
 
@@ -126,15 +128,18 @@ class _SpatialLayerIndex:
         tile_cache_size: int = _DEFAULT_TILE_CACHE_SIZE,
         clip_to_tile: bool = True,
         simplify: bool = True,
+        max_tile_cache_bytes: int = _DEFAULT_TILE_CACHE_MAX_BYTES,
     ):
         self.max_features_per_tile = max(1, int(max_features_per_tile))
         self.tile_cache_size = max(0, int(tile_cache_size))
+        self.max_tile_cache_bytes = max(0, int(max_tile_cache_bytes))
         self.clip_to_tile = bool(clip_to_tile)
         self.simplify = bool(simplify)
         self.items: list[tuple[tuple[float, float, float, float], dict[str, Any]]] = []
         self._grid: dict[tuple[int, int], list[int]] = {}
         self._cache_lock = threading.Lock()
         self._tile_cache: OrderedDict[tuple[int, int, int], bytes] = OrderedDict()
+        self._tile_cache_bytes: int = 0
         self.tile_cache_hits: int = 0
         self.tile_cache_misses: int = 0
 
@@ -268,7 +273,7 @@ class _SpatialLayerIndex:
         buf_x = dx * 0.05
         buf_y = dy * 0.05
         clip_box = shapely_box(west - buf_x, south - buf_y, east + buf_x, north + buf_y)
-        # Zoom-dependent simplification tolerance (~0.5 tile pixel, disabled at very high zooms)
+        # Zoom-dependent simplification tolerance (~1 tile pixel on a 512 px tile, disabled at very high zooms)
         tol = (dx / 512.0) if (do_simplify and z < 16) else 0.0
 
         processed: list[dict[str, Any]] = []
@@ -315,13 +320,23 @@ class _SpatialLayerIndex:
             payload, separators=(",", ":"), allow_nan=False, default=str
         ).encode("utf-8")
 
-        if self.tile_cache_size > 0:
+        if self.tile_cache_size > 0 and self.max_tile_cache_bytes > 0:
+            raw_len = len(raw)
             with self._cache_lock:
                 self.tile_cache_misses += 1
-                self._tile_cache[key] = raw
-                self._tile_cache.move_to_end(key)
-                while len(self._tile_cache) > self.tile_cache_size:
-                    self._tile_cache.popitem(last=False)
+                if raw_len <= self.max_tile_cache_bytes:
+                    prev = self._tile_cache.get(key)
+                    if prev is not None:
+                        self._tile_cache_bytes -= len(prev)
+                    self._tile_cache[key] = raw
+                    self._tile_cache_bytes += raw_len
+                    self._tile_cache.move_to_end(key)
+                    while (
+                        len(self._tile_cache) > self.tile_cache_size
+                        or self._tile_cache_bytes > self.max_tile_cache_bytes
+                    ):
+                        _, evicted = self._tile_cache.popitem(last=False)
+                        self._tile_cache_bytes -= len(evicted)
         else:
             with self._cache_lock:
                 self.tile_cache_misses += 1
@@ -571,11 +586,17 @@ def register_local_vector_layer(
     port: int = 0,
     *,
     tile_cache_size: int = _DEFAULT_TILE_CACHE_SIZE,
+    max_tile_cache_bytes: int = _DEFAULT_TILE_CACHE_MAX_BYTES,
     clip_to_tile: bool = True,
     simplify: bool = True,
     max_registered_layers: int = _MAX_REGISTERED_LAYERS,
 ) -> dict[str, Any]:
-    """Index a local dataset and return its tokenized tile URL template, bbox URL, and bounds."""
+    """Index a local dataset and return its tokenized tile URL template, bbox URL, and bounds.
+
+    At most ``max_registered_layers`` layers are retained in the in-memory registry;
+    registering beyond that cap evicts the least-recently-used layer and emits a
+    ``RuntimeWarning``.
+    """
     from .geoarrow import _normalize_to_features
 
     features = _normalize_to_features(data)
@@ -585,14 +606,24 @@ def register_local_vector_layer(
         tile_cache_size=tile_cache_size,
         clip_to_tile=clip_to_tile,
         simplify=simplify,
+        max_tile_cache_bytes=max_tile_cache_bytes,
     )
     cap = max(1, int(max_registered_layers))
+    evicted_ids: list[str] = []
     with _registry_lock:
         base_url, token = _ensure_server_locked(host=host, port=port)
         _layers_registry[layer_id] = index
         _layers_registry.move_to_end(layer_id)
         while len(_layers_registry) > cap:
-            _layers_registry.popitem(last=False)
+            evicted_id, _ = _layers_registry.popitem(last=False)
+            evicted_ids.append(evicted_id)
+    if evicted_ids:
+        warnings.warn(
+            f"Local vector tile registry exceeded max_registered_layers={cap}; "
+            f"evicted least-recently-used layer(s): {', '.join(evicted_ids)}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     encoded_id = quote(layer_id, safe="")
     return {
         "layer_id": layer_id,

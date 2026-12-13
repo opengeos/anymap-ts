@@ -149,7 +149,13 @@ export class StreamLayerInstance {
     }
   }
 
-  /** Push one or more features (or raw JSON payload) and emit an update. */
+  /**
+   * Push one or more features (or raw JSON payload) and schedule an update.
+   *
+   * When `requestAnimationFrame` is available, `onUpdate` is coalesced onto the
+   * next animation frame to avoid redundant source rebuilds under high-frequency
+   * streams. Call {@link flush} to dispatch any pending update synchronously.
+   */
   public push(payload: unknown): number {
     if (this.disposed) return 0;
     const incoming = normalizeIncomingStreamPayload(payload);
@@ -246,6 +252,10 @@ export class StreamLayerInstance {
     return { type: 'FeatureCollection', features };
   }
 
+  /**
+   * Clear buffered features and trails and schedule an update (or call
+   * {@link flush} to notify immediately).
+   */
   public clear(): void {
     this.ring = [];
     this.byId.clear();
