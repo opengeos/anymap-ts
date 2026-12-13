@@ -33,13 +33,25 @@ from anymap_ts.geoarrow import (
 from anymap_ts.geolibre import GeoLibreMap
 from anymap_ts.globegl import GlobeGLMap
 from anymap_ts.googlemaps import GoogleMapsMap
-from anymap_ts.handles import AnimationHandle, LayerHandle, VideoLayerHandle
+from anymap_ts.handles import (
+    AnimationHandle,
+    GeoPhotoControlHandle,
+    LayerHandle,
+    VideoLayerHandle,
+)
 from anymap_ts.keplergl import KeplerGLMap
 from anymap_ts.leaflet import LeafletMap
 from anymap_ts.linked import GridMap, MapLink, link_maps
 from anymap_ts.mapbox import MapboxMap
 from anymap_ts.maplibre import MapLibreMap
 from anymap_ts.mcp_server import MapMcpServer
+from anymap_ts.namespaces import (
+    AnimationNamespace,
+    ControlsNamespace,
+    DeckNamespace,
+    DrawNamespace,
+    LidarNamespace,
+)
 from anymap_ts.openlayers import OpenLayersMap
 from anymap_ts.options import ControlGridOptions, RasterRenderOptions
 from anymap_ts.potree import PotreeViewer
@@ -84,10 +96,16 @@ __all__ = [
     "DEFAULT_CDN_BASE_URL",
     "BACKEND_CAPABILITIES",
     "AnimationHandle",
+    "AnimationNamespace",
     "ControlGridOptions",
+    "ControlsNamespace",
+    "DeckNamespace",
+    "DrawNamespace",
+    "GeoPhotoControlHandle",
     "GridMap",
     "LayerHandle",
     "LayerableMapProtocol",
+    "LidarNamespace",
     "VideoLayerHandle",
     "MapLink",
     "MapProtocol",

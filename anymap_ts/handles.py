@@ -339,4 +339,85 @@ class AnimationHandle(LayerHandle):
         self.stop()
 
 
-__all__ = ["AnimationHandle", "LayerHandle", "VideoLayerHandle"]
+class GeoPhotoControlHandle:
+    """Fluent handle for controlling a GeoPhoto street-level imagery viewer."""
+
+    def __init__(self, widget: Any) -> None:
+        self._widget = widget
+
+    @property
+    def widget(self) -> Any:
+        """The parent map widget."""
+        return self._widget
+
+    @property
+    def exists(self) -> bool:
+        """Whether the GeoPhoto control is currently registered on the map."""
+        controls = getattr(self._widget, "_controls", {})
+        return isinstance(controls, dict) and "geophoto-control" in controls
+
+    def load_zip(self, url: str) -> GeoPhotoControlHandle:
+        """Load GeoPhoto data from a remote ZIP archive URL."""
+        self._widget.load_geophoto_zip(url)
+        return self
+
+    def load_urls(
+        self,
+        trajectory_geojson_url: str,
+        trajectory_json_url: str | None = None,
+        objects_url: str | None = None,
+        image_base_path: str | None = None,
+    ) -> GeoPhotoControlHandle:
+        """Load GeoPhoto data from individual dataset URLs."""
+        self._widget.load_geophoto_urls(
+            trajectory_geojson_url=trajectory_geojson_url,
+            trajectory_json_url=trajectory_json_url,
+            objects_url=objects_url,
+            image_base_path=image_base_path,
+        )
+        return self
+
+    def select_camera(self, index: int) -> GeoPhotoControlHandle:
+        """Select a specific camera by zero-based index."""
+        self._widget.geophoto_select_camera(index)
+        return self
+
+    def next_camera(self) -> GeoPhotoControlHandle:
+        """Advance to the next camera."""
+        self._widget.geophoto_next_camera()
+        return self
+
+    def prev_camera(self) -> GeoPhotoControlHandle:
+        """Step back to the previous camera."""
+        self._widget.geophoto_prev_camera()
+        return self
+
+    def play(self) -> GeoPhotoControlHandle:
+        """Start auto-playing through cameras."""
+        self._widget.geophoto_play()
+        return self
+
+    def stop(self) -> GeoPhotoControlHandle:
+        """Stop auto-playing."""
+        self._widget.geophoto_stop()
+        return self
+
+    def clear(self) -> GeoPhotoControlHandle:
+        """Clear loaded GeoPhoto trajectory and imagery data."""
+        self._widget.geophoto_clear_data()
+        return self
+
+    def remove(self) -> None:
+        """Remove the GeoPhoto control from the map."""
+        self._widget.remove_geophoto_control()
+
+    def __repr__(self) -> str:
+        return f"GeoPhotoControlHandle(widget={type(self._widget).__name__}, exists={self.exists})"
+
+
+__all__ = [
+    "AnimationHandle",
+    "GeoPhotoControlHandle",
+    "LayerHandle",
+    "VideoLayerHandle",
+]
