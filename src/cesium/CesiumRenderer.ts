@@ -601,8 +601,16 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const [name, visible] = args as [string, boolean];
 
     const imageryLayer = this.imageryLayers.get(name);
+    const hasPendingImagery = this.pendingAsyncOps.has(`imagery:${name}`);
     if (imageryLayer) {
       imageryLayer.show = visible;
+    }
+    if (hasPendingImagery) {
+      const pending = this.pendingImageryState.get(name) ?? {};
+      pending.show = visible;
+      this.pendingImageryState.set(name, pending);
+    }
+    if (imageryLayer || hasPendingImagery) {
       return;
     }
 
@@ -615,13 +623,6 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const dataSource = this.dataSources.get(name);
     if (dataSource) {
       dataSource.show = visible;
-      return;
-    }
-
-    if (this.pendingAsyncOps.has(`imagery:${name}`)) {
-      const pending = this.pendingImageryState.get(name) ?? {};
-      pending.show = visible;
-      this.pendingImageryState.set(name, pending);
     }
   }
 
@@ -633,7 +634,6 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const imageryLayer = this.imageryLayers.get(name);
     if (imageryLayer) {
       imageryLayer.alpha = opacity;
-      return;
     }
 
     if (this.pendingAsyncOps.has(`imagery:${name}`)) {

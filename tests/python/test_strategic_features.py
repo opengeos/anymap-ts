@@ -12,7 +12,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-from PIL import Image
 
 import anymap_ts
 from anymap_ts import (
@@ -84,9 +83,10 @@ def _make_fake_playwright() -> tuple[types.ModuleType, dict[str, Any]]:
         def screenshot(
             self, path: str, type: str = "png", **_kwargs: Any
         ) -> None:  # noqa: A002
+            pil_image = pytest.importorskip("PIL.Image")
             out = Path(path)
             idx = len(state["screenshots"])
-            img = Image.new(
+            img = pil_image.new(
                 "RGB",
                 (32, 24),
                 color=((10 + idx * 60) % 256, (120 + idx * 35) % 256, 200),
@@ -558,20 +558,22 @@ class TestHeadlessRendererAndTimelineGif:
         )
         assert aborted == ["blockedbyclient"]
 
-        # Timed-out render tears down browser and Playwright once the hung task finishes
+        # Timed-out render does NOT overwrite destination file & tears down browser cleanly
         block_evt.clear()
         renderer = HeadlessRenderer(block_private_network=True, task_timeout_s=0.1)
         renderer.task_timeout_s = 0.1
+        slow_out = tmp_path / "slow.png"
         with pytest.raises(TimeoutError, match="timed out"):
-            renderer.render_image(
-                "<html><body>slow</body></html>", tmp_path / "slow.png", wait_ms=0
-            )
+            renderer.render_image("<html><body>slow</body></html>", slow_out, wait_ms=0)
+        # Retry/fallback writes to the destination path; the late worker must NOT overwrite it
+        slow_out.write_bytes(b"FALLBACK-WINNER")
         block_evt.set()
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and state["stop_count"] < 2:
             time.sleep(0.02)
         assert state["close_count"] == 2
         assert state["stop_count"] == 2
+        assert slow_out.read_bytes() == b"FALLBACK-WINNER"
 
     def test_headless_renderer_and_print_layout_pdf_inside_asyncio_loop(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -595,6 +597,7 @@ class TestHeadlessRendererAndTimelineGif:
         assert all(tid != caller_thread for tid in state["thread_ids"])
 
     def test_export_timeline_gif_and_controller_method(self, tmp_path: Path) -> None:
+        pil_image = pytest.importorskip("PIL.Image")
         m = MapLibreMap(center=[-122.4, 37.8], zoom=10, controls={})
         seen_steps: list[tuple[int, Any]] = []
         ctrl = TimelineController(
@@ -614,7 +617,7 @@ class TestHeadlessRendererAndTimelineGif:
         ]
 
         def _fake_frame(_widget: Any, idx: int, _step: Any, frame_path: Path) -> Path:
-            img = Image.new("RGB", (64, 48), color=colors[idx])
+            img = pil_image.new("RGB", (64, 48), color=colors[idx])
             try:
                 img.save(frame_path, format="PNG")
             finally:
@@ -636,7 +639,7 @@ class TestHeadlessRendererAndTimelineGif:
         # Restores original step index after export
         assert ctrl.current_index == 2
 
-        with Image.open(gif_path) as gif_img:
+        with pil_image.open(gif_path) as gif_img:
             assert gif_img.format == "GIF"
             assert gif_img.size == (64, 48)
             assert getattr(gif_img, "n_frames", 1) == 4
@@ -645,6 +648,7 @@ class TestHeadlessRendererAndTimelineGif:
     def test_export_timeline_gif_reuses_headless_renderer(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
+        pil_image = pytest.importorskip("PIL.Image")
         fake_mod, state = _make_fake_playwright()
         monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_mod)
 
@@ -665,13 +669,14 @@ class TestHeadlessRendererAndTimelineGif:
         # Chromium launched only ONCE for all 3 frames
         assert state["launch_count"] == 1
         assert len(state["screenshots"]) == 3
-        with Image.open(out) as gif_img:
+        with pil_image.open(out) as gif_img:
             assert gif_img.format == "GIF"
             assert getattr(gif_img, "n_frames", 1) == 3
 
     def test_export_timeline_gif_rejects_mismatched_widget_snapshots_callback_and_restores_unfiltered(
         self, tmp_path: Path
     ) -> None:
+        pil_image = pytest.importorskip("PIL.Image")
         m_a = MapLibreMap(center=[-122.4, 37.8], zoom=10, controls={})
         m_b = MapLibreMap(center=[-122.4, 37.8], zoom=10, controls={})
         ctrl = TimelineController(
@@ -690,7 +695,7 @@ class TestHeadlessRendererAndTimelineGif:
         frame_colors = [(255, 0, 0), (0, 0, 255)]
 
         def _reuse_scratch(_widget: Any, idx: int, _step: Any, _fp: Path) -> Path:
-            img = Image.new("RGB", (16, 16), color=frame_colors[idx])
+            img = pil_image.new("RGB", (16, 16), color=frame_colors[idx])
             try:
                 img.save(scratch, format="PNG")
             finally:
@@ -702,7 +707,7 @@ class TestHeadlessRendererAndTimelineGif:
         export_timeline_gif(m_a, ctrl, gif_path, frame_renderer=_reuse_scratch)
 
         # Both distinct colors preserved in the GIF frames
-        with Image.open(gif_path) as gif_img:
+        with pil_image.open(gif_path) as gif_img:
             assert getattr(gif_img, "n_frames", 1) == 2
             gif_img.seek(0)
             px0 = gif_img.convert("RGB").getpixel((8, 8))
@@ -718,6 +723,16 @@ class TestHeadlessRendererAndTimelineGif:
         counter_after = m_a._js_method_counter
         m_a.call_js_method("setZoom", 12)
         assert m_a._js_calls[-1]["id"] > counter_after
+
+        # Manual filter edit after controller.set_step(0) is preserved across GIF export
+        ctrl.set_step(0)
+        m_a.set_filter("events", None)
+        calls_with_cleared_filter = list(m_a._js_calls)
+        export_timeline_gif(
+            m_a, ctrl, tmp_path / "manual_filter.gif", frame_renderer=_reuse_scratch
+        )
+        assert m_a._js_calls == calls_with_cleared_filter
+        assert ctrl.current_index == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1178,6 +1193,30 @@ class TestExpandedAgenticMcpTools:
         )
         assert empty_sj["feature_count"] == 0
 
+        # Empty GeometryCollection and polar geometry outside UTM coverage do not raise
+        empty_gc = server.call_tool(
+            "run_spatial_analysis",
+            {
+                "operation": "buffer",
+                "data": {"type": "GeometryCollection", "geometries": []},
+                "distance_meters": 100,
+            },
+        )
+        assert empty_gc["feature_count"] == 0
+
+        polar_line = server.call_tool(
+            "run_spatial_analysis",
+            {
+                "operation": "buffer",
+                "data": {
+                    "type": "LineString",
+                    "coordinates": [[0.0, 89.9], [1.0, 89.9]],
+                },
+                "distance_meters": 100,
+            },
+        )
+        assert polar_line["feature_count"] == 1
+
     def test_mcp_export_print_layout_svg_html_pdf_and_confinement(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -1284,6 +1323,7 @@ class TestExpandedAgenticMcpTools:
         assert (tmp_path / "prints" / "single.pdf").read_bytes().startswith(b"%PDF-")
         assert pdf_state["pdfs"][-1][1]["width"] == "4096px"
         assert pdf_state["pdfs"][-1][1]["height"] == "4096px"
+        assert len(pdf_state["route_handlers"]) >= 1
 
         # Workspace path escape rejected
         with pytest.raises(ValueError, match="escapes configured workspace"):
@@ -1380,11 +1420,12 @@ class TestExpandedAgenticMcpTools:
                 },
             )
 
-        # Reject malicious or private-network chapter image URLs
+        # Reject malicious, SVG data URI, or private-network chapter image URLs
         for bad_img in (
             "file:///etc/passwd",
             "javascript:alert(1)",
             "http://127.0.0.1:8080/img.png",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
         ):
             with pytest.raises(ValueError):
                 server.call_tool(
@@ -1394,6 +1435,23 @@ class TestExpandedAgenticMcpTools:
                         "chapters": [{"title": "Bad", "image": bad_img}],
                     },
                 )
+
+        # Chapter image URL with trailing token redacts cleanly without breaking HTML attributes
+        img_story = server.call_tool(
+            "create_storymap",
+            {
+                "map_id": "m1",
+                "title": "Token Img Story",
+                "chapters": [
+                    {
+                        "title": "Chapter 1",
+                        "image": "https://cdn.example.com/photo.jpg?token=IMGSECRET",
+                    }
+                ],
+            },
+        )
+        assert "IMGSECRET" not in img_story["html"]
+        assert '" alt="Chapter 1"' in img_story["html"]
 
         # Standalone provider traits (e.g. Cesium access_token) redacted in create_storymap & restored
         cesium_w = CesiumMap(access_token="CESIUM_STORY_SECRET")

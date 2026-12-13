@@ -55,8 +55,18 @@ def buffer_features(data: Any, distance_meters: float) -> dict[str, Any]:
         return {"type": "FeatureCollection", "features": []}
 
     gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
-    utm_crs = gdf.estimate_utm_crs()
-    buffered = gdf.to_crs(utm_crs)
+    if gdf.geometry.isna().all() or gdf.geometry.is_empty.all():
+        return {"type": "FeatureCollection", "features": []}
+    try:
+        metric_crs: Any = gdf.estimate_utm_crs()
+    except RuntimeError:
+        minx, miny, maxx, maxy = gdf.total_bounds
+        lon0 = max(-180.0, min(180.0, (float(minx) + float(maxx)) / 2.0))
+        lat0 = max(-90.0, min(90.0, (float(miny) + float(maxy)) / 2.0))
+        metric_crs = (
+            f"+proj=aeqd +lat_0={lat0} +lon_0={lon0} +datum=WGS84 +units=m +no_defs"
+        )
+    buffered = gdf.to_crs(metric_crs)
     buffered["geometry"] = buffered.geometry.buffer(distance_meters)
     out = buffered.to_crs("EPSG:4326")
     from .utils import gdf_to_geojson

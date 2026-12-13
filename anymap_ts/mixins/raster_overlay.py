@@ -202,7 +202,9 @@ class RasterOverlayMixin:
                 params = inspect.signature(add_fn).parameters
                 if "fly_to" in params and "fit_bounds" not in params:
                     add_fn(fc, name=layer_name, fly_to=fit_bounds)
-                elif "fit_bounds" in params:
+                elif "fit_bounds" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                ):
                     add_fn(fc, name=layer_name, fit_bounds=fit_bounds)
                 else:
                     add_fn(fc, name=layer_name)

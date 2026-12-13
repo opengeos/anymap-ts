@@ -222,7 +222,9 @@ def _stitch_frames_to_gif(
     try:
         for fp in frame_paths:
             with Image.open(Path(fp)) as src:
-                converted.append(src.convert("RGBA"))
+                converted.append(
+                    src.convert("RGB").convert("P", palette=Image.Palette.ADAPTIVE)
+                )
         converted[0].save(
             out,
             save_all=True,
@@ -315,6 +317,28 @@ def export_timeline_gif(
     original_js_calls = list(widget._js_calls) if had_js_calls else None
     had_layers = hasattr(widget, "_layers")
     original_layers = dict(widget._layers) if had_layers else None
+
+    prev_filter_found = False
+    prev_filter_value: Any = None
+    if (
+        controller.mode == "filter"
+        and controller.target_layer
+        and original_js_calls is not None
+    ):
+        for call in original_js_calls:
+            if not isinstance(call, dict) or call.get("method") != "setFilter":
+                continue
+            kw = call.get("kwargs") or {}
+            args = call.get("args") or []
+            lid = kw.get("layerId") or (args[0] if args else None)
+            if lid == controller.target_layer:
+                prev_filter_found = True
+                prev_filter_value = (
+                    kw.get("filter")
+                    if "filter" in kw
+                    else (args[1] if len(args) > 1 else None)
+                )
+
     captured_paths: list[Path] = []
 
     with tempfile.TemporaryDirectory(prefix="anymap_timeline_gif_") as tmpdir:
@@ -370,15 +394,40 @@ def export_timeline_gif(
                 loop=loop,
             )
         finally:
-            if was_applied:
-                controller.set_step(original_index)
-            else:
-                controller._current_index = original_index
-                controller._has_applied_step = False
-                if had_js_calls and original_js_calls is not None:
-                    widget._js_calls = original_js_calls
-                if had_layers and original_layers is not None:
-                    widget._layers = original_layers
+            controller._current_index = original_index
+            controller._has_applied_step = was_applied
+            if had_js_calls and original_js_calls is not None:
+                widget._js_calls = original_js_calls
+            if had_layers and original_layers is not None:
+                widget._layers = original_layers
+            # If the widget is attached to a live frontend comm, send a non-recorded
+            # compensating filter/step update so the displayed map matches restored Python state.
+            if (
+                getattr(widget, "comm", None) is not None
+                and hasattr(widget, "send")
+                and hasattr(widget, "_build_js_call")
+            ):
+                if controller.mode == "filter" and controller.target_layer:
+                    restore_call = widget._build_js_call(
+                        "setFilter",
+                        (),
+                        {
+                            "layerId": controller.target_layer,
+                            "filter": prev_filter_value if prev_filter_found else None,
+                        },
+                    )
+                    widget.send({"type": "js_call", "call": restore_call})
+                if was_applied:
+                    step_call = widget._build_js_call(
+                        "setTimeControlStep",
+                        (),
+                        {
+                            "index": original_index,
+                            "value": controller.steps[original_index],
+                            "label": controller.labels[original_index],
+                        },
+                    )
+                    widget.send({"type": "js_call", "call": step_call})
 
 
 __all__ = [

@@ -344,8 +344,13 @@ class HeadlessRenderer:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
-    def _run_on_worker(self, fn: Callable[[_WorkerState], _T]) -> _T:
+    def _run_on_worker(
+        self,
+        fn: Callable[[_WorkerState, threading.Event, threading.Lock], _T],
+    ) -> _T:
         """Execute ``fn`` serially on this renderer's dedicated worker thread."""
+        cancelled = threading.Event()
+        publish_lock = threading.Lock()
         with self._lock:
             if self._closing:
                 raise RuntimeError("HeadlessRenderer is currently closing")
@@ -354,10 +359,12 @@ class HeadlessRenderer:
             if self._state is None:
                 self._state = self._new_worker_state()
             state = self._state
-            future = state.executor.submit(fn, state)
+            future = state.executor.submit(fn, state, cancelled, publish_lock)
         try:
             return future.result(timeout=self.task_timeout_s)
         except FuturesTimeoutError as exc:
+            with publish_lock:
+                cancelled.set()
             with self._lock:
                 if self._state is state:
                     self._state = None
@@ -589,9 +596,14 @@ class HeadlessRenderer:
         device_scale_factor: float = 1.0,
         wait_ms: int = 1000,
         image_type: str | None = None,
+        clamp_viewport: bool = True,
     ) -> Path:
         """Render standalone HTML (or an HTML file path) to a PNG/JPEG image."""
-        w, h = _validate_viewport_dimensions(width, height)
+        w, h = (
+            _validate_viewport_dimensions(width, height)
+            if clamp_viewport
+            else _validate_positive_dimensions(width, height)
+        )
         scale = self._validate_scale(device_scale_factor)
         wait = max(0, int(wait_ms))
         out = Path(output_path)
@@ -609,16 +621,26 @@ class HeadlessRenderer:
             )
         resolved_type: Literal["jpeg", "png"] = "jpeg" if raw_type == "jpeg" else "png"
 
-        def _task(state: _WorkerState) -> Path:
+        def _task(
+            state: _WorkerState,
+            cancelled: threading.Event,
+            publish_lock: threading.Lock,
+        ) -> Path:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
                 html_path = self._prepare_html_path(html_or_path, tmpdir)
+                staged_out = Path(tmpdir) / f"staged.{resolved_type}"
                 context, page = self._open_page_and_load(
                     state, html_path, w, h, scale, wait
                 )
                 try:
-                    page.screenshot(path=str(out), type=resolved_type, full_page=False)
+                    page.screenshot(
+                        path=str(staged_out), type=resolved_type, full_page=False
+                    )
                 finally:
                     context.close()
+                with publish_lock:
+                    if not cancelled.is_set() and staged_out.exists():
+                        shutil.copyfile(staged_out, out)
             return out
 
         return self._run_on_worker(_task)
@@ -641,21 +663,29 @@ class HeadlessRenderer:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
-        def _task(state: _WorkerState) -> Path:
+        def _task(
+            state: _WorkerState,
+            cancelled: threading.Event,
+            publish_lock: threading.Lock,
+        ) -> Path:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
                 html_path = self._prepare_html_path(html_or_path, tmpdir)
+                staged_out = Path(tmpdir) / "staged.pdf"
                 context, page = self._open_page_and_load(
                     state, html_path, vp_w, vp_h, scale, wait
                 )
                 try:
                     page.pdf(
-                        path=str(out),
+                        path=str(staged_out),
                         width=f"{paper_w}px",
                         height=f"{paper_h}px",
                         print_background=True,
                     )
                 finally:
                     context.close()
+                with publish_lock:
+                    if not cancelled.is_set() and staged_out.exists():
+                        shutil.copyfile(staged_out, out)
             return out
 
         return self._run_on_worker(_task)
@@ -673,7 +703,11 @@ class HeadlessRenderer:
         w, h = _validate_viewport_dimensions(width, height)
         wait = max(0, int(wait_ms))
 
-        def _task(state: _WorkerState) -> str:
+        def _task(
+            state: _WorkerState,
+            _cancelled: threading.Event,
+            _publish_lock: threading.Lock,
+        ) -> str:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
                 html_path = self._prepare_html_path(html_or_path, tmpdir)
                 context, page = self._open_page_and_load(
@@ -693,8 +727,9 @@ class HeadlessRenderer:
     def close(self, *, timeout: float = 30.0) -> None:
         """Close the shared Chromium browser and shut down the worker thread.
 
-        Bounds both cleanup and executor shutdown by ``timeout`` seconds so a
-        stalled browser shutdown cannot hang the caller indefinitely.
+        Bounds both cleanup and executor shutdown by ``timeout`` seconds while
+        keeping teardown queued if a task is still active so browser cleanup
+        still runs once the active task finishes.
         """
         with self._lock:
             if self._closed and self._state is None:
@@ -718,7 +753,8 @@ class HeadlessRenderer:
                     if completed:
                         state.executor.shutdown(wait=True)
                     else:
-                        state.executor.shutdown(wait=False, cancel_futures=True)
+                        # Keep queued teardown scheduled on the retiring worker
+                        state.executor.shutdown(wait=False)
         finally:
             with self._lock:
                 self._closing = False
@@ -765,6 +801,7 @@ def _render_via_playwright_python(
                     height=height,
                     device_scale_factor=device_scale_factor,
                     wait_ms=wait_ms,
+                    clamp_viewport=False,
                 )
         return True, ""
     except Exception as exc:

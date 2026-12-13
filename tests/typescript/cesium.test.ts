@@ -261,6 +261,42 @@ describe('CesiumRenderer', () => {
     expect(createdLayers[0].show).toBe(false);
     expect(createdLayers[0].alpha).toBeCloseTo(0.25);
 
+    // Replacing the existing layer while mutations arrive mid-load applies them to the replacement
+    let resolveReplacement!: (provider: any) => void;
+    const replacementPromise = new Promise((resolve) => {
+      resolveReplacement = resolve;
+    });
+    vi.mocked((Cesium as any).SingleTileImageryProvider.fromUrl).mockReturnValueOnce(
+      replacementPromise as any
+    );
+
+    model.set('_js_calls', [
+      ...model.get('_js_calls'),
+      {
+        id: 4,
+        method: 'addImageryLayer',
+        args: [],
+        kwargs: {
+          name: 'raster',
+          url: 'data:image/png;base64,BB==',
+          type: 'single_tile',
+          bounds: [-123, 37, -121, 39],
+          alpha: 0.8,
+        },
+      },
+      { id: 5, method: 'setVisibility', args: ['raster', false], kwargs: {} },
+      { id: 6, method: 'setOpacity', args: ['raster', 0.15], kwargs: {} },
+    ]);
+    model.trigger('change:_js_calls');
+
+    resolveReplacement({ kind: 'single_tile_v2' });
+    await vi.waitFor(() => {
+      expect(createdLayers).toHaveLength(2);
+    });
+
+    expect(createdLayers[1].show).toBe(false);
+    expect(createdLayers[1].alpha).toBeCloseTo(0.15);
+
     renderer.destroy();
   });
 });

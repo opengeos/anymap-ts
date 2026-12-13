@@ -64,7 +64,7 @@ from .print_composer import PrintLayout
 from .protocols import BACKEND_CAPABILITIES, recommend_backend
 from .solar import compute_viewshed
 from .stac import search_stac_catalog
-from .storymap import StoryChapter, StoryMap
+from .storymap import _SAFE_DATA_IMAGE_RE, StoryChapter, StoryMap
 from .utils import _FETCH_URL_VALIDATOR
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
@@ -549,6 +549,7 @@ class MapMcpServer:
                     continue
                 seen_ids.add(id(trait_vals))
                 saved: dict[str, Any] = {}
+                saved_all.append((trait_vals, saved))
                 for secret_key in cls._DIRECT_SECRET_TRAITS:
                     if secret_key in trait_vals and trait_vals[secret_key]:
                         saved[secret_key] = trait_vals[secret_key]
@@ -565,7 +566,6 @@ class MapMcpServer:
                             trait_vals[key] = _redact_sensitive_value(list(val))
                         elif isinstance(val, str):
                             trait_vals[key] = _redact_url_secrets(val)
-                saved_all.append((trait_vals, saved))
             yield
         finally:
             for trait_vals, saved in reversed(saved_all):
@@ -1971,8 +1971,10 @@ class MapMcpServer:
             # protected Chromium rendering) or redacted SVG under lock, then render outside lock.
             vector_only = bool(args.get("vector_only", False))
             capture_html = "" if vector_only else layout.to_html(use_capture=True)
-            with self._redacted_widgets(widgets):
-                fallback_svg = layout.to_svg()
+            fallback_svg = ""
+            if vector_only:
+                with self._redacted_widgets(widgets):
+                    fallback_svg = layout.to_svg()
 
         playwright_err: Exception | None = None
         if not vector_only:
@@ -1997,6 +1999,9 @@ class MapMcpServer:
         try:
             import weasyprint  # type: ignore[import-untyped]
 
+            if not fallback_svg:
+                with self._lock, self._redacted_widgets(widgets):
+                    fallback_svg = layout.to_svg()
             html_wrap = (
                 "<!DOCTYPE html><html><body style='margin:0;padding:0'>"
                 f"{fallback_svg}</body></html>"
@@ -2379,11 +2384,11 @@ class MapMcpServer:
                     raise ValueError(
                         "viewshed elevations must be a non-empty 2D list of numbers"
                     )
-                if len(elev) > 512 or any(
-                    not isinstance(row, list) or len(row) > 512 for row in elev
+                if len(elev) > 256 or any(
+                    not isinstance(row, list) or len(row) > 256 for row in elev
                 ):
                     raise ValueError(
-                        "viewshed elevations grid exceeds maximum allowed size of 512x512"
+                        "viewshed elevations grid exceeds maximum allowed size of 256x256"
                     )
                 vs_bounds = _validate_bbox(args["bounds"])
                 vs_res = compute_viewshed(
@@ -2608,8 +2613,10 @@ class MapMcpServer:
                     img_str = str(img_raw).strip()
                     img_low = img_str.lower()
                     if img_low.startswith(("http://", "https://")):
-                        safe_img = _validate_http_remote_url(img_str)
-                    elif img_low.startswith("data:image/"):
+                        safe_img = _redact_url_secrets(
+                            _validate_http_remote_url(img_str)
+                        )
+                    elif _SAFE_DATA_IMAGE_RE.fullmatch(img_str):
                         safe_img = img_str
                     else:
                         raise ValueError(
@@ -2642,7 +2649,7 @@ class MapMcpServer:
                 theme=story_theme,
             )
             with self._redacted_widgets([widget]):
-                html_text = str(_redact_url_secrets(story.to_html()))
+                html_text = story.to_html()
 
             if out_path is not None:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
