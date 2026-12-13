@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -113,25 +114,42 @@ class LayerHandle(str):
             )
         return self
 
+    def _get_layer_method(self, method_name: str) -> Any | None:
+        """Return widget method if it exists and accepts a ``layer_id`` parameter."""
+        fn = getattr(self._widget, method_name, None)
+        if not callable(fn):
+            return None
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return None
+        if "layer_id" in params:
+            return fn
+        return None
+
     def add_tooltip(
         self,
         template: str | None = None,
         properties: list[str] | None = None,
         **kwargs: Any,
     ) -> LayerHandle:
-        """Attach a hover tooltip to this layer."""
-        self._widget.call_js_method(
-            "addTooltip",
-            layerId=self._layer_id,
-            template=template or "",
-            properties=properties,
-            **kwargs,
-        )
+        """Attach a hover tooltip to this layer (GL backends)."""
+        fn = self._get_layer_method("add_tooltip")
+        if fn is None:
+            raise NotImplementedError(
+                f"{type(self._widget).__name__} does not support layer-bound tooltips"
+            )
+        fn(self._layer_id, template=template, properties=properties, **kwargs)
         return self
 
     def remove_tooltip(self) -> LayerHandle:
-        """Remove hover tooltip from this layer."""
-        self._widget.call_js_method("removeTooltip", layerId=self._layer_id)
+        """Remove hover tooltip from this layer (GL backends)."""
+        fn = self._get_layer_method("remove_tooltip")
+        if fn is None:
+            raise NotImplementedError(
+                f"{type(self._widget).__name__} does not support layer-bound tooltips"
+            )
+        fn(self._layer_id)
         return self
 
     def add_popup(
@@ -140,19 +158,23 @@ class LayerHandle(str):
         template: str | None = None,
         **kwargs: Any,
     ) -> LayerHandle:
-        """Attach a click popup to this layer."""
-        self._widget.call_js_method(
-            "addPopup",
-            layerId=self._layer_id,
-            properties=properties,
-            template=template,
-            **kwargs,
-        )
+        """Attach a click popup to this layer (GL backends)."""
+        fn = self._get_layer_method("add_popup")
+        if fn is None:
+            raise NotImplementedError(
+                f"{type(self._widget).__name__} does not support layer-bound popups"
+            )
+        fn(self._layer_id, properties=properties, template=template, **kwargs)
         return self
 
     def remove_popup(self) -> LayerHandle:
-        """Remove click popup from this layer."""
-        self._widget.call_js_method("removePopup", self._layer_id)
+        """Remove click popup from this layer (GL backends)."""
+        fn = self._get_layer_method("remove_popup")
+        if fn is None:
+            raise NotImplementedError(
+                f"{type(self._widget).__name__} does not support layer-bound popups"
+            )
+        fn(self._layer_id)
         return self
 
     def add_hover_effect(

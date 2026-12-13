@@ -386,15 +386,15 @@ class TestTypingAndApiPaperCuts:
         assert m._js_calls[-1]["method"] == "removePopup"
         assert m._js_calls[-1]["kwargs"] == {"layerId": "cities"}
 
-    def test_layer_handle_popup_safe_on_non_gl_widgets(self) -> None:
+    def test_layer_handle_popup_raises_not_implemented_on_non_gl_widgets(self) -> None:
         lf = LeafletMap(controls={})
-        lf.layer("pts").add_popup(properties=["name"]).remove_popup()
-        assert lf._js_calls[-2]["method"] == "addPopup"
-        assert lf._js_calls[-1]["method"] == "removePopup"
-        assert lf._js_calls[-1]["args"] == ["pts"]
+        with pytest.raises(NotImplementedError, match="LeafletMap"):
+            lf.layer("pts").add_popup(properties=["name"])
+        with pytest.raises(NotImplementedError, match="LeafletMap"):
+            lf.layer("pts").remove_popup()
 
         ol = OpenLayersMap(controls={})
-        ol.layer("pts").add_popup(template="<b>{name}</b>").remove_popup()
-        assert ol._js_calls[-2]["method"] == "addPopup"
-        assert ol._js_calls[-1]["method"] == "removePopup"
-        assert ol._js_calls[-1]["args"] == ["pts"]
+        with pytest.raises(NotImplementedError, match="OpenLayersMap"):
+            ol.layer("pts").add_popup(template="<b>{name}</b>")
+        with pytest.raises(NotImplementedError, match="OpenLayersMap"):
+            ol.layer("pts").remove_popup()
