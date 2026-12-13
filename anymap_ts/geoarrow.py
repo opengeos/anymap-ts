@@ -228,16 +228,18 @@ def _to_json_scalar(val: Any) -> Any:
     """Normalize NumPy scalars, dates, and other objects to JSON-safe Python scalars."""
     if val is None or isinstance(val, (str, bool, int)):
         return val
+    if type(val).__name__ in ("NaTType", "NAType"):
+        return None
     if isinstance(val, float):
         return val if math.isfinite(val) else None
-    if hasattr(val, "item") and callable(val.item):
-        try:
-            return _to_json_scalar(val.item())
-        except Exception:
-            pass
     if hasattr(val, "isoformat") and callable(val.isoformat):
         try:
             return str(val.isoformat())
+        except Exception:
+            pass
+    if hasattr(val, "item") and callable(val.item):
+        try:
+            return _to_json_scalar(val.item())
         except Exception:
             pass
     if isinstance(val, (list, tuple)):
@@ -410,9 +412,19 @@ def _pack_numeric_colors_numpy(
     )
     vmin = float(np.min(fvals[finite_mask]))
     vmax = float(np.max(fvals[finite_mask]))
-    span = (vmax - vmin) if vmax > vmin else 1.0
+    span = vmax - vmin
     safe_vals = np.where(finite_mask, fvals, vmin)
-    t = np.clip((safe_vals - vmin) / span, 0.0, 1.0)
+    if not math.isfinite(span):
+        half_vmin = 0.5 * vmin
+        half_span = 0.5 * vmax - half_vmin
+        t = (
+            np.clip((0.5 * safe_vals - half_vmin) / half_span, 0.0, 1.0)
+            if half_span > 0.0
+            else np.zeros(n, dtype=np.float64)
+        )
+    else:
+        denom = span if span > 0.0 else 1.0
+        t = np.clip((safe_vals - vmin) / denom, 0.0, 1.0)
     pos = t * (len(ramp) - 1)
     idx = np.minimum(np.floor(pos).astype(np.intp), len(ramp) - 2)
     frac = (pos - idx)[:, None]
@@ -589,13 +601,16 @@ def _to_float64_array(np: Any, raw: Any) -> Any:
         return arr.astype(np.float64, copy=False)
     if np.issubdtype(arr.dtype, np.integer):
         return arr.astype(np.float64, copy=False)
-    # Object / nullable / string array: convert None -> NaN, preserve ValueError on bad strings
+    # Object / nullable / string array: convert None or non-numeric entries to NaN
     out = np.empty(len(arr), dtype=np.float64)
     for i, v in enumerate(arr):
         if v is None:
             out[i] = math.nan
         else:
-            out[i] = float(v)
+            try:
+                out[i] = float(v)
+            except (TypeError, ValueError):
+                out[i] = math.nan
     return out
 
 
@@ -681,7 +696,7 @@ def _pack_geoarrow_points_geodataframe_numpy(
         )
         if prop_keys:
             col_props = {
-                k: [_to_json_scalar(v) for v in gdf[k].to_numpy()[keep_idx]]
+                k: [_to_json_scalar(v) for v in gdf[k].iloc[keep_idx].tolist()]
                 for k in prop_keys
             }
 
@@ -753,13 +768,21 @@ def _pack_geoarrow_points_dataframe_numpy(
     if tooltip_properties and n > 0:
         prop_keys = _select_tooltip_keys(cols, tooltip_properties)
         if prop_keys:
-            col_props = {
-                k: [
-                    _to_json_scalar(v)
-                    for v in _pack_columnar_series_numpy(np, data[k])[mask]
-                ]
-                for k in prop_keys
-            }
+            if is_polars_dataframe(data):
+                mask_list = mask.tolist()
+                col_props = {
+                    k: [
+                        _to_json_scalar(v)
+                        for v, keep in zip(data[k].to_list(), mask_list)
+                        if keep
+                    ]
+                    for k in prop_keys
+                }
+            else:
+                col_props = {
+                    k: [_to_json_scalar(v) for v in data[k].iloc[mask].tolist()]
+                    for k in prop_keys
+                }
 
     return _build_point_result_numpy(
         np,
@@ -831,10 +854,12 @@ def _pack_geoarrow_points_arrow_numpy(
                 if c.lower() not in ("geometry", "geom", "wkb_geometry", "wkt")
             ][:12]
         if prop_keys:
+            mask_list = mask.tolist()
             col_props = {
                 k: [
                     _to_json_scalar(v)
-                    for v in _pack_columnar_series_numpy(np, data.column(k))[mask]
+                    for v, keep in zip(data.column(k).to_pylist(), mask_list)
+                    if keep
                 ]
                 for k in prop_keys
             }

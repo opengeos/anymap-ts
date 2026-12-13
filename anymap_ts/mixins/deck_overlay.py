@@ -83,21 +83,21 @@ class GLDeckOverlayMixin:
         layer_id = name or self._next_id("arc")
         processed_data = self._process_deck_data(data)
 
-        self.call_js_method(
-            "addArcLayer",
-            id=layer_id,
-            data=processed_data,
-            getSourcePosition=get_source_position,
-            getTargetPosition=get_target_position,
-            getSourceColor=get_source_color or [51, 136, 255, 255],
-            getTargetColor=get_target_color or [255, 136, 51, 255],
-            getWidth=get_width,
-            getHeight=get_height,
-            greatCircle=great_circle,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
+        call_kwargs: dict[str, Any] = {
+            "id": layer_id,
+            "data": processed_data,
+            "getSourcePosition": get_source_position,
+            "getTargetPosition": get_target_position,
+            "getSourceColor": get_source_color or [51, 136, 255, 255],
+            "getTargetColor": get_target_color or [255, 136, 51, 255],
+            "getWidth": get_width,
+            "getHeight": get_height,
+            "greatCircle": great_circle,
+            "pickable": pickable,
+            "opacity": opacity,
+        }
+        call_kwargs.update(kwargs)
+        self.call_js_method("addArcLayer", **call_kwargs)
 
         self._register_deck_layer(layer_id, "arc", "ArcLayer")
 

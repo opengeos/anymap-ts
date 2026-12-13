@@ -199,6 +199,41 @@ class TestVectorizedGeoArrowPacking:
         assert b_df[1] == b_py[1]
         assert b_pa[1] == b_py[1]
 
+    def test_dataframe_skips_invalid_coords_preserves_int64_dates_and_extreme_colors(
+        self,
+    ):
+        gpd = pytest.importorskip("geopandas")
+        shapely_geom = pytest.importorskip("shapely.geometry")
+
+        # Invalid string coordinates are skipped rather than raising ValueError
+        bad_df = pd.DataFrame(
+            {
+                "lng": ["10", "bad", "20"],
+                "lat": [1.0, 2.0, 3.0],
+                "big_id": [9007199254740992, 0, 9007199254740993],
+                "extreme": [-1e308, 0.0, 1e308],
+            }
+        )
+        meta, bufs = pack_geoarrow_points(
+            bad_df, color_column="extreme", tooltip_properties=["big_id"]
+        )
+        assert meta["length"] == 2
+        assert meta["properties"] == {"big_id": [9007199254740992, 9007199254740993]}
+        assert len(bufs[1]) == 8
+
+        # GeoDataFrame datetime64 tooltip column serializes as ISO string, not raw ns int
+        gdf = gpd.GeoDataFrame(
+            {"ts": pd.to_datetime(["2026-01-15", "2026-06-30"])},
+            geometry=[
+                shapely_geom.Point(-122.4, 37.8),
+                shapely_geom.Point(-74.0, 40.7),
+            ],
+            crs="EPSG:4326",
+        )
+        meta_dt, _ = pack_geoarrow_points(gdf, tooltip_properties=["ts"])
+        assert meta_dt["properties"]["ts"][0].startswith("2026-01-15")
+        assert meta_dt["properties"]["ts"][1].startswith("2026-06-30")
+
 
 class TestFastCallValidation:
     """Verify lightweight recursive JSON validation matches json.dumps semantics."""
@@ -237,6 +272,20 @@ class TestFastCallValidation:
             _validate_json_serializable({"x": float("nan")}, allow_nan=False)
         with pytest.raises(ValueError):
             _validate_json_serializable([float("inf")], allow_nan=False)
+
+        # OrderedDict / dict subclass with None values must be accepted
+        from collections import OrderedDict
+
+        _validate_json_serializable(OrderedDict(x=None, y=[None]), allow_nan=True)
+        _validate_json_serializable(OrderedDict(x=None, y=[None]), allow_nan=False)
+
+        # Tuples containing credentials are redacted recursively
+        from anymap_ts.base import _redact_sensitive_value
+
+        redacted = _redact_sensitive_value(
+            ({"api_key": "SECRET", "ok": 1}, "https://x.test/?token=SECRET")
+        )
+        assert redacted == ({"ok": 1}, "https://x.test/?token=REDACTED")
 
 
 class TestAll16BackendsSerializationRoundTrip:
@@ -486,15 +535,24 @@ class TestVectorTileServerUpgrades:
         ]
         assert len(pts_clipped) == 1
         assert pts_clipped[0]["geometry"]["coordinates"] == [-122.4, 37.8]
-        # Clipped polygon stays within buffered tile bounds (much smaller than [-135, -105])
-        poly_clipped = [
-            f for f in clipped["features"] if f["geometry"]["type"] != "Point"
-        ][0]
-        all_xs = [
-            c[0] for ring_c in poly_clipped["geometry"]["coordinates"] for c in ring_c
-        ]
-        assert min(all_xs) > -130.0
-        assert max(all_xs) < -115.0
+        # Clipped polygon stays within buffered tile bounds when Shapely is installed
+        try:
+            import shapely  # noqa: F401
+
+            has_shapely = True
+        except ImportError:
+            has_shapely = False
+        if has_shapely:
+            poly_clipped = [
+                f for f in clipped["features"] if f["geometry"]["type"] != "Point"
+            ][0]
+            all_xs = [
+                c[0]
+                for ring_c in poly_clipped["geometry"]["coordinates"]
+                for c in ring_c
+            ]
+            assert min(all_xs) > -130.0
+            assert max(all_xs) < -115.0
 
         # LRU cache hit / miss / eviction
         b1 = idx.get_tile_bytes(6, 10, 24)
@@ -542,6 +600,20 @@ class TestVectorTileServerUpgrades:
             del w
             gc.collect()
             assert "weakref-layer" not in _layers_registry
+
+            # Collecting an older widget must not evict a newer replacement layer
+            w_old = _DummyWidget()
+            w_new = _DummyWidget()
+            register_local_vector_layer("shared-key", fc)
+            bind_layer_to_widget(w_old, "shared-key")
+            register_local_vector_layer("shared-key", fc)
+            bind_layer_to_widget(w_new, "shared-key")
+            del w_old
+            gc.collect()
+            assert "shared-key" in _layers_registry
+            del w_new
+            gc.collect()
+            assert "shared-key" not in _layers_registry
         finally:
             stop_vector_tile_server()
 
@@ -754,8 +826,11 @@ class TestViewshedDotDensityAndDeckDedup:
         txt_call = [c for c in m._js_calls if c["method"] == "addTextLayer"][-1]
         assert txt_call["kwargs"]["getColor"] == [255, 255, 255, 255]
 
-        m.add_arc_layer([{"source": [0, 0], "target": [1, 1]}], name="arc1")
+        m.add_arc_layer(
+            [{"source": [0, 0], "target": [1, 1]}], name="arc1", greatCircle=True
+        )
         assert "arc1" in m._deck_layers
+        assert m._js_calls[-1]["kwargs"]["greatCircle"] is True
         m.remove_arc_layer("arc1")
         assert "arc1" not in m._deck_layers
         assert m._js_calls[-1]["method"] == "removeDeckLayer"

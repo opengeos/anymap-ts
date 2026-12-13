@@ -71,6 +71,8 @@ def _redact_url_secrets(value: Any) -> Any:
         return _SENSITIVE_QUERY_RE.sub(r"\1REDACTED", value)
     if isinstance(value, list):
         return [_redact_url_secrets(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_url_secrets(v) for v in value)
     if isinstance(value, dict):
         return {k: _redact_url_secrets(v) for k, v in value.items()}
     return value
@@ -91,11 +93,13 @@ def _is_sensitive_key(key: str) -> bool:
 
 
 def _redact_sensitive_value(value: Any) -> Any:
-    """Recursively redact sensitive dict keys and URL secrets across dicts and lists."""
+    """Recursively redact sensitive dict keys and URL secrets across containers."""
     if isinstance(value, dict):
         return _redact_sensitive_mapping(value)
     if isinstance(value, list):
         return [_redact_sensitive_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_sensitive_value(item) for item in value)
     return _redact_url_secrets(value)
 
 
@@ -223,7 +227,7 @@ def _validate_json_serializable(value: Any, *, allow_nan: bool = True) -> None:
                         append(exit_sentinel)
                         has_nested = True
                     append(v)
-            elif isinstance(item, (str, int, float, bool)):
+            elif item is None or isinstance(item, (str, int, float, bool)):
                 continue
             elif isinstance(item, dict):
                 cid = _id(item)
@@ -311,7 +315,7 @@ def _validate_json_serializable(value: Any, *, allow_nan: bool = True) -> None:
                 raise ValueError(
                     f"Out of range float values are not JSON compliant: {item!r}"
                 )
-        elif isinstance(item, (str, int, bool)):
+        elif item is None or isinstance(item, (str, int, bool)):
             continue
         elif isinstance(item, dict):
             cid = _id(item)
@@ -613,6 +617,8 @@ class MapWidget(anywidget.AnyWidget):
         "removeSource": "source",
         "removeMarker": "marker",
         "removeDeckLayer": "layer",
+        "removeArcLayer": "layer",
+        "removePointCloudLayer": "layer",
         "removeCOGLayer": "layer",
         "removeCogWasmLayer": "layer",
         "removeZarrLayer": "layer",

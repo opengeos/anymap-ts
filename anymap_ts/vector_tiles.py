@@ -262,6 +262,11 @@ class _SpatialLayerIndex:
             return fc
 
         try:
+            from shapely.geometry import (
+                GeometryCollection,
+                MultiLineString,
+                MultiPolygon,
+            )
             from shapely.geometry import box as shapely_box
             from shapely.geometry import mapping as shapely_mapping
             from shapely.geometry import shape as shapely_shape
@@ -294,6 +299,47 @@ class _SpatialLayerIndex:
                     shp = shp.intersection(clip_box)
                     if shp.is_empty:
                         continue
+                    if isinstance(shp, GeometryCollection):
+                        if gtype in ("Polygon", "MultiPolygon"):
+                            parts = [
+                                g
+                                for g in shp.geoms
+                                if g.geom_type in ("Polygon", "MultiPolygon")
+                                and not g.is_empty
+                            ]
+                            if not parts:
+                                continue
+                            flat_polys = []
+                            for part in parts:
+                                if part.geom_type == "Polygon":
+                                    flat_polys.append(part)
+                                else:
+                                    flat_polys.extend(part.geoms)
+                            shp = (
+                                flat_polys[0]
+                                if len(flat_polys) == 1
+                                else MultiPolygon(flat_polys)
+                            )
+                        elif gtype in ("LineString", "MultiLineString"):
+                            parts = [
+                                g
+                                for g in shp.geoms
+                                if g.geom_type in ("LineString", "MultiLineString")
+                                and not g.is_empty
+                            ]
+                            if not parts:
+                                continue
+                            flat_lines = []
+                            for part in parts:
+                                if part.geom_type == "LineString":
+                                    flat_lines.append(part)
+                                else:
+                                    flat_lines.extend(part.geoms)
+                            shp = (
+                                flat_lines[0]
+                                if len(flat_lines) == 1
+                                else MultiLineString(flat_lines)
+                            )
                 if tol > 0.0:
                     shp = shp.simplify(tol, preserve_topology=True)
                     if shp.is_empty:
@@ -553,13 +599,25 @@ def unregister_local_vector_layer(layer_id: str) -> None:
         _layers_registry.pop(layer_id, None)
 
 
+def _unregister_if_same(layer_id: str, expected_index: _SpatialLayerIndex) -> None:
+    """Unregister ``layer_id`` only if the registry still holds ``expected_index``."""
+    with _registry_lock:
+        if _layers_registry.get(layer_id) is expected_index:
+            _layers_registry.pop(layer_id, None)
+
+
 def bind_layer_to_widget(widget: Any, key: str) -> weakref.finalize | None:
     """Tie a registered vector tile layer's lifetime to ``widget`` via ``weakref.finalize``.
 
-    When ``widget`` is garbage-collected, ``unregister_local_vector_layer(key)``
-    runs automatically so replaced notebook widgets do not leak indexed layers.
+    When ``widget`` is garbage-collected, the bound registration for ``key`` is
+    removed automatically without affecting any newer layer registered under the
+    same key.
     """
+    with _registry_lock:
+        expected_index = _layers_registry.get(key)
     try:
+        if expected_index is not None:
+            return weakref.finalize(widget, _unregister_if_same, key, expected_index)
         return weakref.finalize(widget, unregister_local_vector_layer, key)
     except TypeError:
         return None

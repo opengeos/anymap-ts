@@ -40,8 +40,8 @@ export interface BandMathGpuOptions {
   altitude?: number;
   cellSize?: number;
   /**
-   * Opt in to WebGL shader readback when explicit `vmin`/`vmax` are provided.
-   * Defaults to `false` to avoid running both CPU pixel evaluation and a
+   * Opt in to WebGL shader readback when a WebGL2/WebGL1 context is available.
+   * Defaults to `false` to run CPU evaluation directly without creating a
    * throwaway WebGL context + `gl.readPixels` stall for the same pixels.
    */
   preferWebGL?: boolean;
