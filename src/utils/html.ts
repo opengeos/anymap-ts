@@ -70,8 +70,8 @@ function isSafeUrl(value: string): boolean {
   const normalized = trimmed.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
   if (!normalized) return false;
 
-  // Reject protocol-relative URLs (e.g. //evil.example/x)
-  if (normalized.startsWith('//')) {
+  // Reject protocol-relative URLs (e.g. //evil.example/x or /\evil.example/x)
+  if (normalized.startsWith('//') || normalized.startsWith('/\\')) {
     return false;
   }
 
@@ -152,16 +152,29 @@ function sanitizeSrcset(value: string): string | null {
 
 /**
  * Return true only for `https:` URLs or loopback `http:` URLs
- * (`localhost`, `127.0.0.1`, `[::1]`). Rejects `javascript:`, `data:`,
- * `blob:`, `file:`, and non-loopback `http:` URLs.
+ * (`localhost`, `127.0.0.1`, `[::1]`). Relative URLs (`./`, `../`, or a single
+ * leading `/` excluding `//` and `/\`) are resolved against `document.baseURI`
+ * when available before checking the resulting protocol and host. Rejects
+ * `javascript:`, `data:`, `blob:`, `file:`, and non-loopback `http:` URLs.
  */
 export function isAllowedHttpsOrLocalhostUrl(url: unknown): boolean {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
+  const isRelativePath =
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\'));
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    if (isRelativePath) {
+      if (typeof document === 'undefined' || !document.baseURI) {
+        return false;
+      }
+      parsed = new URL(trimmed, document.baseURI);
+    } else {
+      parsed = new URL(trimmed);
+    }
   } catch {
     return false;
   }
@@ -174,6 +187,36 @@ export function isAllowedHttpsOrLocalhostUrl(url: unknown): boolean {
   return false;
 }
 
+export interface SanitizeHtmlOptions {
+  /**
+   * Preserve inline `style` attributes after scrubbing dangerous CSS
+   * constructs (`url(`, `expression(`, `javascript:`, `vbscript:`, `@import`,
+   * `behavior:`, `-moz-binding`, and CSS escape sequences). Defaults to `false`.
+   */
+  allowSafeStyle?: boolean;
+}
+
+const DANGEROUS_CSS_RE =
+  /(?:url\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|@import|behavior\s*:|-moz-binding)/i;
+
+function sanitizeInlineStyle(styleValue: string): string | null {
+  // Strip CSS comments before splitting so /*...*/ cannot disguise keywords
+  const withoutComments = styleValue.replace(/\/\*[\s\S]*?\*\//g, '');
+  const safeDeclarations: string[] = [];
+  for (const rawDecl of withoutComments.split(';')) {
+    const decl = rawDecl.trim();
+    if (!decl) continue;
+    // Reject CSS backslash escapes (e.g. \75rl(...)) and ASCII control chars
+    if (decl.includes('\\') || /[\u0000-\u001f]/.test(decl)) continue;
+    const compact = decl.replace(/\s+/g, '');
+    if (DANGEROUS_CSS_RE.test(decl) || DANGEROUS_CSS_RE.test(compact)) {
+      continue;
+    }
+    safeDeclarations.push(decl);
+  }
+  return safeDeclarations.length > 0 ? safeDeclarations.join('; ') : null;
+}
+
 /**
  * DOM-based HTML sanitizer for opt-in rich HTML content (`allowHtml = true`).
  *
@@ -183,7 +226,7 @@ export function isAllowedHttpsOrLocalhostUrl(url: unknown): boolean {
  * removes forbidden elements, strips all `on*` event handler attributes and
  * unsafe URL schemes, and falls back to full escaping if DOMParser is absent.
  */
-export function sanitizeHtml(html: string): string {
+export function sanitizeHtml(html: string, options: SanitizeHtmlOptions = {}): string {
   const input = String(html);
   if (typeof DOMParser === 'undefined') {
     return escapeHtml(input);
@@ -191,6 +234,7 @@ export function sanitizeHtml(html: string): string {
   const parser = new DOMParser();
   const doc = parser.parseFromString(input, 'text/html');
   const root = doc.body;
+  const allowSafeStyle = Boolean(options.allowSafeStyle);
 
   const walk = (node: Element): void => {
     for (const child of Array.from(node.children)) {
@@ -201,8 +245,19 @@ export function sanitizeHtml(html: string): string {
       }
       for (const attr of Array.from(child.attributes)) {
         const name = attr.name.toLowerCase();
-        if (name.startsWith('on') || name === 'srcdoc' || name === 'style') {
+        if (name.startsWith('on') || name === 'srcdoc') {
           child.removeAttribute(attr.name);
+        } else if (name === 'style') {
+          if (allowSafeStyle) {
+            const cleanedStyle = sanitizeInlineStyle(attr.value);
+            if (cleanedStyle) {
+              child.setAttribute(attr.name, cleanedStyle);
+            } else {
+              child.removeAttribute(attr.name);
+            }
+          } else {
+            child.removeAttribute(attr.name);
+          }
         } else if (name === 'srcset') {
           const cleaned = sanitizeSrcset(attr.value);
           if (cleaned) {

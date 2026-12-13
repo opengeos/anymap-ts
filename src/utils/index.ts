@@ -11,3 +11,4 @@ export {
   sanitizeCssColor,
   isAllowedHttpsOrLocalhostUrl,
 } from './html';
+export type { SanitizeHtmlOptions } from './html';

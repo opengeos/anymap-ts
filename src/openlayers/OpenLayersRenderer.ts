@@ -516,7 +516,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
               // Function replacer: a string replacement would expand `$&` etc.
               content = content.replace(`{${key}}`, () => escapeHtml(value));
             }
-            content = sanitizeHtml(content);
+            content = sanitizeHtml(content, { allowSafeStyle: true });
           } else if (popupProperties) {
             content = '<table style="border-collapse:collapse;">';
             for (const key of popupProperties) {

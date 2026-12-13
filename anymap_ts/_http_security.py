@@ -117,6 +117,12 @@ def validate_public_http_url(url: str, *, require_dns: bool = True) -> str:
     non-global IP literals (including IPv4-mapped IPv6 addresses), and hosts
     whose DNS records resolve to non-public IPs. When ``require_dns`` is True
     (default), DNS resolution errors fail closed.
+
+    Known limitation: DNS resolution is performed before the caller opens its
+    network connection (for example via ``urllib`` or Chromium), so a classic
+    DNS-rebinding TOCTOU window remains if an attacker-controlled authoritative
+    resolver returns a public IP on this check and a private IP on the
+    subsequent connection.
     """
     cleaned = validate_http_url_scheme(url)
     parsed = urllib.parse.urlsplit(cleaned)
@@ -197,7 +203,12 @@ def open_validated_url(
     timeout: float = 30.0,
     validator: Callable[[str], str] | None = None,
 ) -> Any:
-    """Open an HTTP(S) URL or Request while validating both initial and redirect targets."""
+    """Open an HTTP(S) URL or Request while validating both initial and redirect targets.
+
+    Known limitation: ``urllib`` resolves hostnames independently when opening
+    the socket, so passing ``validate_public_http_url`` as ``validator`` does
+    not eliminate a DNS-rebinding TOCTOU window between validation and connect.
+    """
 
     def _effective_validator(target_url: str) -> str:
         cleaned = validate_http_url_scheme(target_url)
@@ -238,20 +249,7 @@ def read_response_bounded(
     chunks: list[bytes] = []
     total = 0
     while True:
-        try:
-            chunk = resp.read(chunk_size)
-        except TypeError:
-            # Support minimal test doubles whose read() takes no size argument.
-            chunk = resp.read()
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(
-                    f"Remote response exceeded maximum allowed size of {max_bytes} bytes."
-                )
-            chunks.append(chunk)
-            break
+        chunk = resp.read(chunk_size)
         if not chunk:
             break
         total += len(chunk)

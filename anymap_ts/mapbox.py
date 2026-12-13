@@ -1568,10 +1568,12 @@ class MapboxMap(
         popup_max_width: str = "240px",
         tooltip_max_width: str = "240px",
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add a single marker to the map."""
         marker_id = name or self._next_id("marker")
+        allow_html_flag = kwargs.pop("allowHtml", allow_html)
 
         self.call_js_method(
             "addMarker",
@@ -1585,6 +1587,7 @@ class MapboxMap(
             scale=scale,
             popupMaxWidth=popup_max_width,
             tooltipMaxWidth=tooltip_max_width,
+            allowHtml=bool(allow_html_flag),
             **kwargs,
         )
 
@@ -1612,6 +1615,7 @@ class MapboxMap(
         tooltip_max_width: str = "240px",
         draggable: bool = False,
         name: str | None = None,
+        allow_html: bool = False,
         **kwargs,
     ) -> str:
         """Add multiple markers from data."""
@@ -1678,6 +1682,7 @@ class MapboxMap(
         if not markers:
             raise ValueError("No valid point data found in input")
 
+        allow_html_flag = kwargs.pop("allowHtml", allow_html)
         self.call_js_method(
             "addMarkers",
             id=layer_id,
@@ -1687,6 +1692,7 @@ class MapboxMap(
             popupMaxWidth=popup_max_width,
             tooltipMaxWidth=tooltip_max_width,
             draggable=draggable,
+            allowHtml=bool(allow_html_flag),
             **kwargs,
         )
 

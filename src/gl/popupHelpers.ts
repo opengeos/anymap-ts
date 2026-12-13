@@ -32,7 +32,7 @@ export function buildFeaturePopupHtml(
     const replaced = template.replace(/\{(\w+)\}/g, (_, key: string) =>
       properties[key] !== undefined ? escapeHtml(properties[key]) : '',
     );
-    return sanitizeHtml(replaced);
+    return sanitizeHtml(replaced, { allowSafeStyle: true });
   }
   const entries = selectedProperties
     ? selectedProperties

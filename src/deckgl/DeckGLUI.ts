@@ -182,6 +182,7 @@ export function formatTooltipContent(
       htmlTemplate.replace(/\{([^}]+)\}/g, (_match, key: string) =>
         escapeHtml(resolveFieldRaw(key)),
       ),
+      { allowSafeStyle: true },
     );
     return rendered.trim() ? { content: rendered, isHtml: true } : null;
   }

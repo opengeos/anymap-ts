@@ -1649,6 +1649,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
           template.replace(/\{(\w+)\}/g, (match, key) => {
             return props[key] !== undefined ? escapeHtml(props[key]) : match;
           }),
+          { allowSafeStyle: true },
         );
         content = `${templateStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
       } else if (properties) {
@@ -3348,6 +3349,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
           template.replace(/\{(\w+)\}/g, (_: string, key: string) => {
             return props[key] !== undefined ? escapeHtml(props[key]) : '';
           }),
+          { allowSafeStyle: true },
         );
         html = '<div style="font-size:12px;color:#333">' + content + '</div>';
       } else if (properties && properties.length > 0) {
@@ -5012,6 +5014,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
         template.replace(/\{(\w+)\}/g, (match, key) =>
           props[key] !== undefined ? escapeHtml(props[key]) : match
         ),
+        { allowSafeStyle: true },
       );
       return `<div style="font-size:13px;color:#333;line-height:1.4;word-break:break-word">${replaced}</div>`;
     } else if (properties) {

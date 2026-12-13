@@ -531,6 +531,22 @@ class MapMcpServer:
         return str(_redact_url_secrets(html_out))
 
     @staticmethod
+    def _export_capture_html(widget: Any, title: str) -> str:
+        """Render temporary HTML for headless Playwright image/PDF/SVG capture.
+
+        Prefers ``widget._to_html_for_capture(title=...)`` when available so
+        token-backed backends (Mapbox, Cesium, Azure, ArcGIS, Google Maps) can
+        authenticate basemap tiles inside the short-lived Playwright document
+        guarded by ``_install_playwright_route_guard``. User-visible HTML
+        exports (``export_map_html`` and the preview server) continue to use
+        ``_export_redacted_html``.
+        """
+        capture_fn = getattr(widget, "_to_html_for_capture", None)
+        if callable(capture_fn):
+            return str(capture_fn(title=title) or "")
+        return str(widget.to_html(title=title) or "")
+
+    @staticmethod
     def _is_allowed_playwright_request(url: str, allowed_file_uri: str) -> bool:
         """Allow only the temporary local HTML document, data:/blob:, and public HTTP(S) URLs."""
         cleaned = (url or "").strip()
@@ -552,7 +568,12 @@ class MapMcpServer:
 
     @classmethod
     def _install_playwright_route_guard(cls, page: Any, html_path: Path) -> None:
-        """Attach a Playwright network route filter blocking non-public and loopback requests."""
+        """Attach a Playwright network route filter blocking non-public and loopback requests.
+
+        Known limitation: Chromium resolves hostnames independently after
+        ``validate_public_http_url`` runs, so a DNS-rebinding TOCTOU window
+        remains for attacker-controlled DNS resolvers.
+        """
         allowed_uri = html_path.resolve().as_uri()
 
         def _handle_route(route: Any) -> None:
@@ -609,7 +630,7 @@ class MapMcpServer:
         img_format: str = "png",
         wait_ms: int = 2500,
     ) -> None:
-        """Render redacted HTML to PNG/JPEG/PDF in headless Playwright with network SSRF filtering."""
+        """Render temporary capture HTML to PNG/JPEG/PDF in headless Playwright with network SSRF filtering."""
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
@@ -1050,7 +1071,9 @@ class MapMcpServer:
                 "mimeType": "application/json",
             },
         ]
-        for map_id in sorted(self.maps.keys()):
+        with self._lock:
+            map_ids = sorted(self.maps.keys())
+        for map_id in map_ids:
             resources.append(
                 {
                     "uri": f"anymap://maps/{map_id}/state",
@@ -1101,24 +1124,28 @@ class MapMcpServer:
         elif uri == "anymap://actions":
             payload = {"actions": ACTION_SCHEMAS}
         elif uri == "anymap://maps":
-            payload = {
-                "maps": [
-                    {"map_id": mid, **describe_state(w)}
-                    for mid, w in sorted(self.maps.items())
-                ]
-            }
+            with self._lock:
+                payload = {
+                    "maps": [
+                        {"map_id": mid, **describe_state(w)}
+                        for mid, w in sorted(self.maps.items())
+                    ]
+                }
         elif uri.startswith("anymap://maps/"):
             rest = uri[len("anymap://maps/") :]
             parts = rest.split("/")
             if len(parts) != 2 or parts[1] not in {"state", "spec"}:
                 raise ValueError(f"Unknown resource URI: {uri!r}")
             map_id, kind = parts
-            if map_id not in self.maps:
-                raise ValueError(
-                    f"Map {map_id!r} not found. Active maps: {sorted(self.maps)}"
+            with self._lock:
+                if map_id not in self.maps:
+                    raise ValueError(
+                        f"Map {map_id!r} not found. Active maps: {sorted(self.maps)}"
+                    )
+                widget = self.maps[map_id]
+                payload = (
+                    describe_state(widget) if kind == "state" else widget.to_dict()
                 )
-            widget = self.maps[map_id]
-            payload = describe_state(widget) if kind == "state" else widget.to_dict()
         else:
             raise ValueError(f"Unknown resource URI: {uri!r}")
 
@@ -1442,12 +1469,132 @@ class MapMcpServer:
         self, name: str, arguments: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Dispatch a named MCP tool call and return a JSON-serializable result."""
-        with self._lock:
-            token = _FETCH_URL_VALIDATOR.set(validate_public_http_url)
-            try:
+        token = _FETCH_URL_VALIDATOR.set(validate_public_http_url)
+        try:
+            if name == "export_map_image":
+                return self._export_map_image(dict(arguments or {}))
+            with self._lock:
                 return self._call_tool_inner(name, arguments)
-            finally:
-                _FETCH_URL_VALIDATOR.reset(token)
+        finally:
+            _FETCH_URL_VALIDATOR.reset(token)
+
+    def _export_map_image(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Snapshot map capture HTML under ``self._lock`` and run Playwright outside it."""
+        map_id = _safe_map_id(str(args.get("map_id", "")))
+        with self._lock:
+            if map_id not in self.maps:
+                raise ValueError(
+                    f"Map {map_id!r} not found. Active maps: {sorted(self.maps)}"
+                )
+            widget = self.maps[map_id]
+            out_path = self._resolve_workspace_path(str(args["output_path"]))
+            fmt = str(args.get("format", "png")).strip().lower()
+            if fmt == "jpg":
+                fmt = "jpeg"
+            if fmt not in {"png", "jpeg", "pdf", "svg"}:
+                raise ValueError(
+                    f"Unsupported export format {fmt!r}. Choose from 'png', 'jpeg', 'pdf', or 'svg'."
+                )
+            width = max(MIN_IMAGE_DIM, min(MAX_IMAGE_DIM, int(args.get("width", 1280))))
+            height = max(
+                MIN_IMAGE_DIM, min(MAX_IMAGE_DIM, int(args.get("height", 720)))
+            )
+            export_title: str | None = (
+                str(args["title"]) if args.get("title") is not None else None
+            )
+            return_image = bool(args.get("return_image", False))
+
+            if fmt != "pdf" and fmt != "svg":
+                # Reject mismatched image file extensions so file suffix matches encoded bytes
+                allowed_suffixes = {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
+                if out_path.suffix and out_path.suffix.lower() not in allowed_suffixes:
+                    raise ValueError(
+                        f"Output path extension {out_path.suffix!r} does not match "
+                        f"requested format {fmt!r} (expected {sorted(allowed_suffixes)})."
+                    )
+
+            svg_text = ""
+            capture_html = ""
+            if fmt == "svg":
+                if not hasattr(widget, "to_svg"):
+                    raise ValueError(
+                        f"Backend {type(widget).__name__} does not support native SVG export; "
+                        "use D3GeoMap or export PNG/PDF instead."
+                    )
+                svg_text = str(widget.to_svg() or "").strip()
+                if not svg_text:
+                    capture_html = self._export_capture_html(
+                        widget, title=export_title or map_id
+                    )
+            else:
+                capture_html = self._export_capture_html(
+                    widget, title=export_title or map_id
+                )
+
+        if fmt == "svg":
+            if not svg_text:
+                svg_text = self._render_svg_via_playwright(
+                    capture_html, width=width, height=height
+                ).strip()
+            if not svg_text:
+                raise ValueError(
+                    "No SVG content available to export: widget has not rendered "
+                    "SVG yet and headless Playwright SVG capture is unavailable."
+                )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(svg_text, encoding="utf-8")
+            return {
+                "map_id": map_id,
+                "format": "svg",
+                "output_path": str(out_path),
+                "bytes": len(svg_text.encode("utf-8")),
+            }
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        html_doc = build_cartographic_html(
+            capture_html,
+            title=export_title,
+            north_arrow=(fmt == "pdf"),
+            scale_bar=(fmt == "pdf"),
+        )
+        if fmt == "pdf":
+            self._render_html_to_file_via_playwright(
+                html_doc,
+                out_path,
+                width=width,
+                height=height,
+                as_pdf=True,
+            )
+            return {
+                "map_id": map_id,
+                "format": "pdf",
+                "output_path": str(out_path),
+                "bytes": out_path.stat().st_size,
+            }
+        self._render_html_to_file_via_playwright(
+            html_doc,
+            out_path,
+            width=width,
+            height=height,
+            as_pdf=False,
+            img_format=fmt,
+        )
+        raw_bytes = out_path.read_bytes()
+
+        actual_fmt = "jpeg" if raw_bytes.startswith(b"\xff\xd8\xff") else "png"
+        result_info: dict[str, Any] = {
+            "map_id": map_id,
+            "format": actual_fmt,
+            "output_path": str(out_path),
+            "bytes": len(raw_bytes),
+        }
+        if return_image:
+            result_info["_mcp_image"] = {
+                "type": "image",
+                "data": base64.b64encode(raw_bytes).decode("ascii"),
+                "mimeType": f"image/{actual_fmt}",
+            }
+        return result_info
 
     def _call_tool_inner(
         self, name: str, arguments: dict[str, Any] | None = None
@@ -1562,7 +1709,6 @@ class MapMcpServer:
             "get_map_spec",
             "save_project",
             "export_map_html",
-            "export_map_image",
         }
         if name not in map_scoped_tools:
             raise ValueError(f"Unknown MCP tool: {name!r}")
@@ -1665,108 +1811,6 @@ class MapMcpServer:
                 }
             return {"map_id": map_id, "html_length": len(html_text), "html": html_text}
 
-        if name == "export_map_image":
-            out_path = self._resolve_workspace_path(str(args["output_path"]))
-            fmt = str(args.get("format", "png")).strip().lower()
-            if fmt == "jpg":
-                fmt = "jpeg"
-            if fmt not in {"png", "jpeg", "pdf", "svg"}:
-                raise ValueError(
-                    f"Unsupported export format {fmt!r}. Choose from 'png', 'jpeg', 'pdf', or 'svg'."
-                )
-            width = max(MIN_IMAGE_DIM, min(MAX_IMAGE_DIM, int(args.get("width", 1280))))
-            height = max(
-                MIN_IMAGE_DIM, min(MAX_IMAGE_DIM, int(args.get("height", 720)))
-            )
-            export_title: str | None = (
-                str(args["title"]) if args.get("title") is not None else None
-            )
-            return_image = bool(args.get("return_image", False))
-
-            if fmt == "svg":
-                if not hasattr(widget, "to_svg"):
-                    raise ValueError(
-                        f"Backend {type(widget).__name__} does not support native SVG export; "
-                        "use D3GeoMap or export PNG/PDF instead."
-                    )
-                svg_text = str(widget.to_svg() or "").strip()
-                if not svg_text:
-                    html_for_svg = self._export_redacted_html(
-                        widget, title=export_title or map_id
-                    )
-                    svg_text = self._render_svg_via_playwright(
-                        html_for_svg, width=width, height=height
-                    ).strip()
-                if not svg_text:
-                    raise ValueError(
-                        "No SVG content available to export: widget has not rendered "
-                        "SVG yet and headless Playwright SVG capture is unavailable."
-                    )
-                out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_text(svg_text, encoding="utf-8")
-                return {
-                    "map_id": map_id,
-                    "format": "svg",
-                    "output_path": str(out_path),
-                    "bytes": len(svg_text.encode("utf-8")),
-                }
-            if fmt != "pdf":
-                # Reject mismatched image file extensions so file suffix matches encoded bytes
-                allowed_suffixes = {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
-                if out_path.suffix and out_path.suffix.lower() not in allowed_suffixes:
-                    raise ValueError(
-                        f"Output path extension {out_path.suffix!r} does not match "
-                        f"requested format {fmt!r} (expected {sorted(allowed_suffixes)})."
-                    )
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            redacted_html = self._export_redacted_html(
-                widget, title=export_title or map_id
-            )
-            html_doc = build_cartographic_html(
-                redacted_html,
-                title=export_title,
-                north_arrow=(fmt == "pdf"),
-                scale_bar=(fmt == "pdf"),
-            )
-            if fmt == "pdf":
-                self._render_html_to_file_via_playwright(
-                    html_doc,
-                    out_path,
-                    width=width,
-                    height=height,
-                    as_pdf=True,
-                )
-                return {
-                    "map_id": map_id,
-                    "format": "pdf",
-                    "output_path": str(out_path),
-                    "bytes": out_path.stat().st_size,
-                }
-            self._render_html_to_file_via_playwright(
-                html_doc,
-                out_path,
-                width=width,
-                height=height,
-                as_pdf=False,
-                img_format=fmt,
-            )
-            raw_bytes = out_path.read_bytes()
-
-            actual_fmt = "jpeg" if raw_bytes.startswith(b"\xff\xd8\xff") else "png"
-            result_info: dict[str, Any] = {
-                "map_id": map_id,
-                "format": actual_fmt,
-                "output_path": str(out_path),
-                "bytes": len(raw_bytes),
-            }
-            if return_image:
-                result_info["_mcp_image"] = {
-                    "type": "image",
-                    "data": base64.b64encode(raw_bytes).decode("ascii"),
-                    "mimeType": f"image/{actual_fmt}",
-                }
-            return result_info
-
         raise ValueError(f"Unknown MCP tool: {name!r}")
 
     # -------------------------------------------------------------------------
@@ -1792,10 +1836,9 @@ class MapMcpServer:
         ):
             return None
 
-        with self._lock:
-            return self._handle_request_locked(req_id, method, params)
+        return self._handle_request_dispatch(req_id, method, params)
 
-    def _handle_request_locked(
+    def _handle_request_dispatch(
         self, req_id: Any, method: Any, params: dict[str, Any]
     ) -> dict[str, Any]:
         try:
@@ -1903,8 +1946,7 @@ class MapMcpServer:
                 # missing token notices) to stderr so stdout stays strictly
                 # valid JSON-RPC 2.0 frames.
                 with contextlib.redirect_stdout(sys.stderr):
-                    with self._lock:
-                        resp = self.handle_request(msg)
+                    resp = self.handle_request(msg)
                 if resp is not None:
                     proto_out.write(json.dumps(resp) + "\n")
                     proto_out.flush()
@@ -2002,8 +2044,7 @@ class MapMcpServer:
                         },
                     )
                     return
-                with mcp_server._lock:
-                    resp = mcp_server.handle_request(msg)
+                resp = mcp_server.handle_request(msg)
                 if resp is None:
                     self.send_response(202)
                     self.send_header("Mcp-Session-Id", session_id)

@@ -1346,6 +1346,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
           template.replace(/\{(\w+)\}/g, (_, key) =>
             props[key] !== undefined ? escapeHtml(props[key]) : '',
           ),
+          { allowSafeStyle: true },
         );
       } else if (properties) {
         content = properties
@@ -2338,6 +2339,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
             template.replace(/\{(\w+)\}/g, (_, k) =>
               props[k] !== undefined ? escapeHtml(props[k]) : '',
             ),
+            { allowSafeStyle: true },
           )
         : Object.entries(props).map(([k, v]) => `<b>${escapeHtml(k)}:</b> ${escapeHtml(v)}`).join('<br>');
       popup.setLngLat(e.lngLat).setHTML(`<div style="font-size:12px">${html}</div>`).addTo(this.map!);
@@ -3139,6 +3141,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         template.replace(/\{(\w+)\}/g, (match, key) => {
           return props[key] !== undefined ? escapeHtml(props[key]) : match;
         }),
+        { allowSafeStyle: true },
       );
       return `${popupStyles}<div class="anymap-popup" style="${containerStyle}">${replaced}</div>`;
     } else if (properties) {

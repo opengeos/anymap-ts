@@ -80,10 +80,37 @@ describe('sanitizeHtml URL allowlist and srcset sanitization', () => {
         '<a href="blob:https://example.com/123">blob</a>' +
         '<a href="ftp://example.com/a">ftp</a>' +
         '<a href="//evil.example/x">proto-rel</a>' +
+        '<a href="/\\evil.example/x">backslash-proto-rel</a>' +
+        '<a href="/ \\evil.example/x">spaced-backslash-proto-rel</a>' +
         '<img src="data:image/svg+xml;base64,PHN2Zz4=">',
     );
     expect(unsafe).not.toContain('href=');
     expect(unsafe).not.toContain('src=');
+  });
+
+  it('preserves safe inline styles only when allowSafeStyle is enabled', () => {
+    const strippedByDefault = sanitizeHtml('<b style="color:red">Hello</b>');
+    expect(strippedByDefault).toBe('<b>Hello</b>');
+
+    const preserved = sanitizeHtml(
+      '<b style="color:red; font-weight:600" onclick="evil()">Hello</b>' +
+        '<span style="background:url(javascript:alert(1))">BadUrl</span>' +
+        '<span style="color:blue; background:url(https://evil.example/x.png)">Mixed</span>' +
+        '<span style="width:expression(alert(1)); behavior:url(x.htc); -moz-binding:url(x.xml)">Legacy</span>' +
+        '<span style="background:u/*x*/rl(https://evil.example)">CommentBypass</span>' +
+        '<span style="background:\\75rl(https://evil.example)">EscapeBypass</span>',
+      { allowSafeStyle: true },
+    );
+    expect(preserved).toContain('<b style="color:red; font-weight:600">Hello</b>');
+    expect(preserved).not.toContain('onclick');
+    expect(preserved).toContain('<span>BadUrl</span>');
+    expect(preserved).toContain('<span style="color:blue">Mixed</span>');
+    expect(preserved).toContain('<span>Legacy</span>');
+    expect(preserved).toContain('<span>CommentBypass</span>');
+    expect(preserved).toContain('<span>EscapeBypass</span>');
+    expect(preserved).not.toContain('javascript:');
+    expect(preserved).not.toContain('evil.example');
+    expect(preserved).not.toContain('expression(');
   });
 
   it('sanitizes srcset candidates and strips unsafe entries', () => {
@@ -120,6 +147,48 @@ describe('isAllowedHttpsOrLocalhostUrl', () => {
     expect(isAllowedHttpsOrLocalhostUrl('file:///tmp/plugin.js')).toBe(false);
     expect(isAllowedHttpsOrLocalhostUrl('')).toBe(false);
     expect(isAllowedHttpsOrLocalhostUrl(null)).toBe(false);
+  });
+
+  it('resolves relative plugin URLs against document.baseURI', () => {
+    const baseSpy = vi
+      .spyOn(document, 'baseURI', 'get')
+      .mockReturnValue('https://notebook.example.org/lab/tree/index.html');
+    try {
+      expect(isAllowedHttpsOrLocalhostUrl('./plugin.js')).toBe(true);
+      expect(isAllowedHttpsOrLocalhostUrl('../shared/plugin.css')).toBe(true);
+      expect(isAllowedHttpsOrLocalhostUrl('/static/plugin.js')).toBe(true);
+      expect(isAllowedHttpsOrLocalhostUrl('//evil.example/plugin.js')).toBe(false);
+      expect(isAllowedHttpsOrLocalhostUrl('/\\evil.example/plugin.js')).toBe(false);
+    } finally {
+      baseSpy.mockRestore();
+    }
+
+    const localSpy = vi
+      .spyOn(document, 'baseURI', 'get')
+      .mockReturnValue('http://localhost:8888/lab');
+    try {
+      expect(isAllowedHttpsOrLocalhostUrl('./plugin.js')).toBe(true);
+    } finally {
+      localSpy.mockRestore();
+    }
+
+    const insecureSpy = vi
+      .spyOn(document, 'baseURI', 'get')
+      .mockReturnValue('http://insecure.example/page.html');
+    try {
+      expect(isAllowedHttpsOrLocalhostUrl('./plugin.js')).toBe(false);
+    } finally {
+      insecureSpy.mockRestore();
+    }
+
+    const fileSpy = vi
+      .spyOn(document, 'baseURI', 'get')
+      .mockReturnValue('file:///tmp/map.html');
+    try {
+      expect(isAllowedHttpsOrLocalhostUrl('./plugin.js')).toBe(false);
+    } finally {
+      fileSpy.mockRestore();
+    }
   });
 });
 
@@ -179,20 +248,25 @@ describe('HTML template sanitization across renderers', () => {
     vi.clearAllMocks();
   });
 
-  it('sanitizes templates in popupHelpers and DeckGLUI', () => {
+  it('sanitizes templates in popupHelpers and DeckGLUI while keeping safe inline styles', () => {
     const popupHtml = buildFeaturePopupHtml(
       { name: 'Site A' },
-      { template: '<h3>{name}</h3><script>evil()</script><a href="javascript:evil()">x</a>' },
+      {
+        template:
+          '<b style="color:red">{name}</b>' +
+          '<span style="background:url(javascript:evil())">x</span>' +
+          '<script>evil()</script><a href="javascript:evil()">x</a>',
+      },
     );
-    expect(popupHtml).toContain('<h3>Site A</h3>');
+    expect(popupHtml).toContain('<b style="color:red">Site A</b>');
     expect(popupHtml).not.toContain('<script>');
     expect(popupHtml).not.toContain('javascript:');
 
     const tip = formatTooltipContent(
       { picked: true, object: { properties: { name: 'Site A' } }, layer: { id: 'l' } } as any,
-      '<b>{name}</b><img src=x onerror=evil()>',
+      '<b style="color:red">{name}</b><img src=x onerror=evil()>',
     );
-    expect(tip?.content).toContain('<b>Site A</b>');
+    expect(tip?.content).toContain('<b style="color:red">Site A</b>');
     expect(tip?.content).not.toContain('onerror');
   });
 

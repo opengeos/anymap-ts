@@ -151,6 +151,15 @@ class TestHttpSecurityModule:
         with pytest.raises(ValueError, match="exceeded maximum allowed size"):
             read_response_bounded(FakeResp(b"0123456789abcdef"), max_bytes=10)
 
+        class NoSizeArgResp:
+            headers: dict[str, str] = {}
+
+            def read(self) -> bytes:
+                return b"unbounded"
+
+        with pytest.raises(TypeError):
+            read_response_bounded(NoSizeArgResp(), max_bytes=10)
+
     def test_validate_http_url_scheme(self) -> None:
         assert (
             validate_http_url_scheme("https://example.com/a") == "https://example.com/a"
@@ -419,9 +428,11 @@ class TestMcpHardening:
                 },
             )
 
-    def test_mcp_export_image_clamps_dims_redacts_and_filters_routes(
+    def test_mcp_export_image_uses_capture_html_releases_lock_and_filters_routes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        import threading
+
         server = MapMcpServer(workspace_dir=tmp_path)
         mb = MapboxMap(access_token="pk.super-secret-render", controls={})
         server.maps["mb"] = mb
@@ -442,6 +453,20 @@ class TestMcpHardening:
             captured["html"] = html_text
             captured["width"] = width
             captured["height"] = height
+            lock_free_from_other_thread: list[bool] = []
+
+            def probe_lock() -> None:
+                acquired = server._lock.acquire(blocking=False)
+                if acquired:
+                    server._lock.release()
+                lock_free_from_other_thread.append(acquired)
+
+            t = threading.Thread(target=probe_lock)
+            t.start()
+            t.join(timeout=5)
+            captured["lock_released"] = bool(
+                lock_free_from_other_thread and lock_free_from_other_thread[0]
+            )
             out_path.write_bytes(b"\x89PNG\r\n\x1a\nfake")
 
         monkeypatch.setattr(
@@ -461,7 +486,14 @@ class TestMcpHardening:
         assert res["format"] == "png"
         assert captured["width"] == 4096
         assert captured["height"] == 64
-        assert "pk.super-secret-render" not in str(captured["html"])
+        # Capture HTML uses _to_html_for_capture so Mapbox basemaps render in Playwright
+        assert "pk.super-secret-render" in str(captured["html"])
+        # Slow Playwright render must not hold server._lock
+        assert captured["lock_released"] is True
+
+        # User-visible export_map_html still redacts the token
+        exported_html = server.call_tool("export_map_html", {"map_id": "mb"})
+        assert "pk.super-secret-render" not in exported_html["html"]
 
         # Route guard policy verification
         allowed_uri = (tmp_path / "map.html").resolve().as_uri()
@@ -664,6 +696,29 @@ class TestBackendRedactionAndValidation:
                 }
             )
         assert ArcGISMap(sdk_version="4.32.1").sdk_version == "4.32.1"
+
+    def test_mapbox_add_marker_and_add_markers_forward_allow_html(self) -> None:
+        mb = MapboxMap(access_token="pk.test", controls={})
+        mb.add_marker(-122.4, 37.8, popup="<b>Plain</b>")
+        assert mb._js_calls[-1]["method"] == "addMarker"
+        assert mb._js_calls[-1]["kwargs"]["allowHtml"] is False
+
+        mb.add_marker(-122.4, 37.8, popup="<b>Rich</b>", allow_html=True)
+        assert mb._js_calls[-1]["kwargs"]["allowHtml"] is True
+
+        mb.add_markers(
+            [{"lng": -122.4, "lat": 37.8, "popup": "<b>Item</b>"}],
+            popup_column="popup",
+        )
+        assert mb._js_calls[-1]["method"] == "addMarkers"
+        assert mb._js_calls[-1]["kwargs"]["allowHtml"] is False
+
+        mb.add_markers(
+            [{"lng": -122.4, "lat": 37.8, "popup": "<b>Item</b>"}],
+            popup_column="popup",
+            allow_html=True,
+        )
+        assert mb._js_calls[-1]["kwargs"]["allowHtml"] is True
 
 
 # ---------------------------------------------------------------------------
