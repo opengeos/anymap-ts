@@ -41,6 +41,39 @@ class MapProtocol(Protocol):
         cdn_url: str | None = None,
     ) -> str | None: ...
 
+    @property
+    def layers(self) -> dict[str, Any]: ...
+
+    def layer(self, layer_id: str) -> Any: ...
+
+    def to_dict(self, include_calls: bool = True) -> dict[str, Any]: ...
+
+    def save(self, filepath: Any, include_calls: bool = True) -> Any: ...
+
+
+@runtime_checkable
+class VectorMapProtocol(MapProtocol, Protocol):
+    """Protocol for map backends supporting GeoJSON/vector layers and visibility."""
+
+    def add_geojson(self, data: Any, *args: Any, **kwargs: Any) -> Any: ...
+
+    def add_vector(self, data: Any, *args: Any, **kwargs: Any) -> Any: ...
+
+    def remove_layer(self, layer_id: str) -> None: ...
+
+    def set_visibility(self, layer_id: str, visible: bool) -> None: ...
+
+
+@runtime_checkable
+class LayerableMapProtocol(VectorMapProtocol, Protocol):
+    """Protocol for slippy-map backends supporting basemaps, vector layers, and opacity."""
+
+    def add_basemap(
+        self, basemap: str = "OpenStreetMap", *args: Any, **kwargs: Any
+    ) -> Any: ...
+
+    def set_opacity(self, layer_id: str, opacity: float) -> None: ...
+
 
 BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
     "maplibre": {
@@ -506,7 +539,9 @@ def recommend_backend(required_features: list[str]) -> list[str]:
 
 __all__ = [
     "BACKEND_CAPABILITIES",
+    "LayerableMapProtocol",
     "MapProtocol",
+    "VectorMapProtocol",
     "get_backend_capabilities",
     "recommend_backend",
 ]

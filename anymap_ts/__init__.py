@@ -41,11 +41,14 @@ from anymap_ts.mapbox import MapboxMap
 from anymap_ts.maplibre import MapLibreMap
 from anymap_ts.mcp_server import MapMcpServer
 from anymap_ts.openlayers import OpenLayersMap
+from anymap_ts.options import ControlGridOptions, RasterRenderOptions
 from anymap_ts.potree import PotreeViewer
 from anymap_ts.print_composer import PrintLayout, compute_scale_bar
 from anymap_ts.protocols import (
     BACKEND_CAPABILITIES,
+    LayerableMapProtocol,
     MapProtocol,
+    VectorMapProtocol,
     get_backend_capabilities,
     recommend_backend,
 )
@@ -81,13 +84,17 @@ __all__ = [
     "DEFAULT_CDN_BASE_URL",
     "BACKEND_CAPABILITIES",
     "AnimationHandle",
+    "ControlGridOptions",
     "GridMap",
     "LayerHandle",
+    "LayerableMapProtocol",
     "VideoLayerHandle",
     "MapLink",
     "MapProtocol",
     "MapWidget",
+    "RasterRenderOptions",
     "SerializedMapSpec",
+    "VectorMapProtocol",
     "ACTION_SCHEMAS",
     "BrushLink",
     "Encoding",

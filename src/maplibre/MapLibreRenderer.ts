@@ -405,6 +405,29 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       }
       return this.model.get('_draw_data') || { type: 'FeatureCollection', features: [] };
     });
+
+    this.registerRpc('rpcGetVisibleFeatures', (_args, kwargs) => {
+      const layers = kwargs.layers as string[] | undefined;
+      return this.getVisibleFeaturesCollection(layers);
+    });
+
+    this.registerRpc('rpcGetLayerData', (_args, kwargs) => {
+      const sourceId = (kwargs.sourceId ?? kwargs.layerId) as string;
+      if (!sourceId) {
+        return { type: 'FeatureCollection', features: [] };
+      }
+      return this.getLayerDataCollection(sourceId).data;
+    });
+
+    this.registerRpc('rpcQueryCogWasmPoint', async (_args, kwargs) => {
+      if (!this.cogWasmManager) return null;
+      const id = kwargs.id as string;
+      const lng = kwargs.lng as number;
+      const lat = kwargs.lat as number;
+      const bidx = kwargs.bidx as number[] | undefined;
+      if (!id || typeof lng !== 'number' || typeof lat !== 'number') return null;
+      return await this.cogWasmManager.queryPoint(id, lng, lat, bidx);
+    });
   }
 
   /**
@@ -3814,23 +3837,29 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
   // Data Export handlers (Section 7)
   // -------------------------------------------------------------------------
 
+  private getVisibleFeaturesCollection(layers?: string[]): FeatureCollection {
+    if (!this.map) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+    const features = layers
+      ? this.map.queryRenderedFeatures(undefined, { layers })
+      : this.map.queryRenderedFeatures();
+    return {
+      type: 'FeatureCollection',
+      features: features.map(f => ({
+        type: 'Feature' as const,
+        geometry: f.geometry,
+        properties: f.properties,
+      })),
+    };
+  }
+
   protected handleGetVisibleFeatures(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const layers = kwargs.layers as string[] | undefined;
 
     try {
-      const features = layers
-        ? this.map.queryRenderedFeatures(undefined, { layers })
-        : this.map.queryRenderedFeatures();
-
-      const geojson: FeatureCollection = {
-        type: 'FeatureCollection',
-        features: features.map(f => ({
-          type: 'Feature' as const,
-          geometry: f.geometry,
-          properties: f.properties,
-        })),
-      };
+      const geojson = this.getVisibleFeaturesCollection(layers);
 
       // Send back via model
       if (this.model) {
@@ -3845,10 +3874,14 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     }
   }
 
-  protected handleGetLayerData(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const sourceId = kwargs.sourceId as string;
-    if (!sourceId) return;
+  private getLayerDataCollection(sourceId: string): {
+    sourceId: string;
+    data: FeatureCollection;
+  } {
+    const empty: FeatureCollection = { type: 'FeatureCollection', features: [] };
+    if (!this.map || !sourceId) {
+      return { sourceId, data: empty };
+    }
 
     const gaKey = this.geoArrowLayers.has(sourceId)
       ? sourceId
@@ -3857,29 +3890,18 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
         : null;
     if (gaKey) {
       const entry = this.geoArrowLayers.get(gaKey)!;
-      if (this.model) {
-        this.model.set('_queried_features', {
-          type: 'layer_data',
-          sourceId: gaKey,
-          data: binaryToGeoJSON(entry.payload),
-        });
-        this.model.save_changes();
-      }
-      return;
+      return { sourceId: gaKey, data: binaryToGeoJSON(entry.payload) };
     }
 
     let features: maplibregl.GeoJSONFeature[] = [];
     let resolvedSourceId = sourceId;
 
-    // Try the given sourceId first
     try {
       features = this.map.querySourceFeatures(sourceId);
     } catch {
       // Source doesn't exist with this ID
     }
 
-    // If no results, try with '-source' suffix
-    // (add_geojson creates sources as '{name}-source')
     if (features.length === 0 && !sourceId.endsWith('-source')) {
       const altSourceId = sourceId + '-source';
       try {
@@ -3893,15 +3915,40 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       }
     }
 
-    const geojson: FeatureCollection = {
-      type: 'FeatureCollection',
-      features: features.map(f => ({
-        type: 'Feature' as const,
-        geometry: f.geometry,
-        properties: f.properties,
-      })),
-    };
+    if (features.length === 0) {
+      const layer = this.map.getLayer(sourceId) as { source?: string } | undefined;
+      if (layer?.source && layer.source !== sourceId) {
+        try {
+          const layerFeatures = this.map.querySourceFeatures(layer.source);
+          if (layerFeatures.length > 0) {
+            features = layerFeatures;
+            resolvedSourceId = layer.source;
+          }
+        } catch {
+          // layer source query failed
+        }
+      }
+    }
 
+    return {
+      sourceId: resolvedSourceId,
+      data: {
+        type: 'FeatureCollection',
+        features: features.map(f => ({
+          type: 'Feature' as const,
+          geometry: f.geometry,
+          properties: f.properties,
+        })),
+      },
+    };
+  }
+
+  protected handleGetLayerData(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const sourceId = kwargs.sourceId as string;
+    if (!sourceId) return;
+
+    const { sourceId: resolvedSourceId, data: geojson } = this.getLayerDataCollection(sourceId);
     if (this.model) {
       this.model.set('_queried_features', {
         type: 'layer_data',

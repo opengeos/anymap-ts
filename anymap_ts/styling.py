@@ -356,6 +356,174 @@ def flow_map_style(
     }
 
 
+def normalize_colormap_colors(
+    colormap: str | list[str] | None,
+    n: int = 8,
+    default: list[str] | None = None,
+) -> list[str]:
+    """Normalize a palette name or explicit hex list into a list of hex colors."""
+    if colormap is None:
+        return list(default) if default is not None else ["#000000", "#ffffff"]
+    if isinstance(colormap, str):
+        return get_choropleth_colors(colormap, max(2, n))
+    colors = list(colormap)
+    if not colors:
+        raise ValueError("colormap must be a non-empty list of colors")
+    return colors
+
+
+def normalize_colormap_stops(
+    colormap: str | list[Any] | None,
+    n: int = 5,
+    default: list[list[Any]] | None = None,
+) -> list[list[Any]]:
+    """Normalize a palette name, color list, or ``[[stop, color], ...]`` into heatmap stops."""
+    if colormap is None:
+        if default is not None:
+            return [list(item) for item in default]
+        return [
+            [0, "rgba(33,102,172,0)"],
+            [0.2, "rgb(103,169,207)"],
+            [0.4, "rgb(209,229,240)"],
+            [0.6, "rgb(253,219,199)"],
+            [0.8, "rgb(239,138,98)"],
+            [1, "rgb(178,24,43)"],
+        ]
+    if isinstance(colormap, str):
+        colors = get_choropleth_colors(colormap, max(2, n))
+        stops: list[list[Any]] = [[0.0, "rgba(0,0,0,0)"]]
+        count = len(colors)
+        for idx, col in enumerate(colors):
+            stop = round((idx + 1) / count, 4)
+            stops.append([stop, col])
+        return stops
+    if colormap and all(isinstance(item, str) for item in colormap):
+        count = len(colormap)
+        if count == 1:
+            return [[1.0, colormap[0]]]
+        return [[round(idx / (count - 1), 4), col] for idx, col in enumerate(colormap)]
+    return [list(item) for item in colormap]
+
+
+def _has_feature_property(geojson: dict[str, Any], name: str) -> bool:
+    for feat in geojson.get("features") or []:
+        if not isinstance(feat, dict):
+            continue
+        props = feat.get("properties")
+        if isinstance(props, dict) and name in props:
+            return True
+    return False
+
+
+def _is_numeric_property(geojson: dict[str, Any], name: str) -> bool:
+    found = False
+    for feat in geojson.get("features") or []:
+        if not isinstance(feat, dict):
+            continue
+        props = feat.get("properties") or {}
+        val = props.get(name)
+        if val is None:
+            continue
+        if isinstance(val, bool):
+            return False
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(f):
+            return False
+        found = True
+    return found
+
+
+def resolve_vector_style(
+    geojson: dict[str, Any],
+    layer_type: str,
+    *,
+    paint: dict[str, Any] | None = None,
+    color: str | None = None,
+    colormap: str = "viridis",
+    classification: str = "quantile",
+    k: int = 5,
+    opacity: float | None = None,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Build a MapLibre paint dict and optional legend items from declarative options.
+
+    When ``color`` matches a property name in ``geojson``, computes a graduated
+    (for numeric columns) or categorical (for string columns) paint expression.
+    Otherwise treats ``color`` as a flat CSS color value. Explicit ``paint``
+    keys override generated defaults.
+    """
+    from .utils import get_default_paint
+
+    resolved_paint: dict[str, Any] = get_default_paint(layer_type)
+    legend_items: list[dict[str, str]] = []
+    geom_kind = (
+        "circle"
+        if layer_type == "circle"
+        else ("line" if layer_type == "line" else "fill")
+    )
+
+    if color is not None:
+        if _has_feature_property(geojson, color):
+            eff_opacity = opacity if opacity is not None else 0.85
+            if _is_numeric_property(geojson, color):
+                gen_paint, legend_items = graduated_style(
+                    geojson,
+                    column=color,
+                    k=k,
+                    classification=classification,
+                    cmap=colormap,
+                    geometry_type=geom_kind,
+                    opacity=eff_opacity,
+                )
+            else:
+                gen_paint, legend_items = categorical_style(
+                    geojson,
+                    column=color,
+                    palette=colormap if colormap != "viridis" else "tab10",
+                    geometry_type=geom_kind,
+                    opacity=eff_opacity,
+                )
+            resolved_paint = gen_paint
+        else:
+            color_prop = (
+                "circle-color"
+                if layer_type == "circle"
+                else (
+                    "line-color"
+                    if layer_type == "line"
+                    else (
+                        "fill-extrusion-color"
+                        if layer_type == "fill-extrusion"
+                        else "fill-color"
+                    )
+                )
+            )
+            resolved_paint[color_prop] = color
+
+    if opacity is not None:
+        opacity_prop = (
+            "circle-opacity"
+            if layer_type == "circle"
+            else (
+                "line-opacity"
+                if layer_type == "line"
+                else (
+                    "fill-extrusion-opacity"
+                    if layer_type == "fill-extrusion"
+                    else "fill-opacity"
+                )
+            )
+        )
+        resolved_paint[opacity_prop] = float(opacity)
+
+    if paint is not None:
+        resolved_paint = {**resolved_paint, **paint}
+
+    return resolved_paint, legend_items
+
+
 __all__ = [
     "BIVARIATE_PALETTES",
     "bivariate_choropleth",
@@ -363,4 +531,7 @@ __all__ = [
     "dot_density_data",
     "flow_map_style",
     "graduated_style",
+    "normalize_colormap_colors",
+    "normalize_colormap_stops",
+    "resolve_vector_style",
 ]

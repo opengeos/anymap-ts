@@ -476,6 +476,8 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         fit_bounds: bool = True,
         legend: bool = True,
         manual_breaks: list[float] | None = None,
+        *,
+        colormap: str | None = None,
         **kwargs,
     ) -> None:
         """Add a choropleth (thematic) map layer.
@@ -494,8 +496,10 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             fit_bounds: Whether to fit map to data bounds.
             legend: Whether to show a legend.
             manual_breaks: Custom break values for 'manual' classification.
+            colormap: Preferred alias for ``cmap``.
             **kwargs: Additional options.
         """
+        effective_cmap = colormap if colormap is not None else cmap
         geojson = load_feature_collection(data)
         layer_id = name or self._next_id("choropleth")
 
@@ -512,7 +516,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         if not values:
             raise ValueError(f"No numeric values found for column '{column}'")
 
-        colors = get_choropleth_colors(cmap, k)
+        colors = get_choropleth_colors(effective_cmap, k)
         breaks = compute_breaks(values, classification, k, manual_breaks)
 
         self.call_js_method(

@@ -167,4 +167,81 @@ describe('MapLibreRenderer and anywidget render', () => {
 
     renderer.destroy();
   });
+
+  it('handles Phase 2 async RPCs (rpcGetVisibleFeatures, rpcGetLayerData, rpcQueryCogWasmPoint)', async () => {
+    const renderer = new MapLibreRenderer(model as any, el);
+    await renderer.initialize();
+
+    const mapInstance = (maplibregl.Map as any).mock.results[0].value;
+    mapInstance.queryRenderedFeatures = vi.fn(() => [
+      {
+        type: 'Feature',
+        id: 1,
+        geometry: { type: 'Point', coordinates: [-122.4, 37.8] },
+        properties: { name: 'SF' },
+        layer: { id: 'cities' },
+        source: 'cities-src',
+      },
+    ]);
+    mapInstance.getLayer = vi.fn((id: string) =>
+      id === 'cities' ? { id: 'cities', source: 'cities-src' } : null,
+    );
+    mapInstance.querySourceFeatures = vi.fn((srcId: string) =>
+      srcId === 'cities-src'
+        ? [
+            {
+              type: 'Feature',
+              id: 1,
+              geometry: { type: 'Point', coordinates: [-122.4, 37.8] },
+              properties: { name: 'SF' },
+            },
+          ]
+        : [],
+    );
+
+    model.send.mockClear();
+    model.trigger('msg:custom', {
+      type: 'js_rpc',
+      request_id: 'req-vis',
+      method: 'rpcGetVisibleFeatures',
+      args: [],
+      kwargs: { layers: ['cities'] },
+    });
+    model.trigger('msg:custom', {
+      type: 'js_rpc',
+      request_id: 'req-data',
+      method: 'rpcGetLayerData',
+      args: [],
+      kwargs: { sourceId: 'cities' },
+    });
+    model.trigger('msg:custom', {
+      type: 'js_rpc',
+      request_id: 'req-cog',
+      method: 'rpcQueryCogWasmPoint',
+      args: [],
+      kwargs: { id: 'missing-cog', lng: -122.4, lat: 37.8 },
+    });
+
+    await vi.waitFor(() => {
+      expect(model.send).toHaveBeenCalledTimes(3);
+    });
+
+    const responses = Object.fromEntries(
+      model.send.mock.calls.map((c: any[]) => [c[0].request_id, c[0]]),
+    );
+
+    expect(responses['req-vis'].error).toBeNull();
+    expect(responses['req-vis'].result.type).toBe('FeatureCollection');
+    expect(responses['req-vis'].result.features).toHaveLength(1);
+    expect(responses['req-vis'].result.features[0].properties.name).toBe('SF');
+
+    expect(responses['req-data'].error).toBeNull();
+    expect(responses['req-data'].result.type).toBe('FeatureCollection');
+    expect(responses['req-data'].result.features).toHaveLength(1);
+
+    expect(responses['req-cog'].error).toBeNull();
+    expect(responses['req-cog'].result).toBeNull();
+
+    renderer.destroy();
+  });
 });
