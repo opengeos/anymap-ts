@@ -87,6 +87,11 @@ jobs:
               run: |
                   uv pip install pytest pytest-cov nbmake ruff mypy
 
+            - name: Install Playwright Chromium for export tests
+              if: matrix.python-version == '3.13'
+              run: |
+                  uv run --no-sync playwright install chromium --with-deps
+
             - name: Run Python lint, typecheck, and release sync checks
               run: |
                   uv run --no-sync ruff check anymap_ts tests

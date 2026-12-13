@@ -458,6 +458,7 @@ def xarray_to_image_overlay(
                 arr = arr[sel[0]]
             else:
                 arr = arr[sel]
+    rgba: Any
     if arr.ndim == 3:
         # Take first band or convert (C, H, W) RGB to (H, W, C)
         if arr.shape[0] in (3, 4):
