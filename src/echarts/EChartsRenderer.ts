@@ -255,7 +255,6 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private legendEls = new Map<string, HTMLDivElement>();
   private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
-  private layerControlPosition: string | null = null;
 
   private activeMapName = '';
   private theme: EChartsThemeName = 'dark';
@@ -1286,7 +1285,6 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   private handleAddLayerControl(kwargs: Record<string, unknown>): void {
     this.handleRemoveLayerControl();
     const position = normalizeCornerPosition(kwargs.position, 'top-right');
-    this.layerControlPosition = position;
     const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
 
     if (!this.rootEl) return;
@@ -1300,6 +1298,31 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       filterLayers: Array.isArray(kwargs.layers) ? (kwargs.layers as string[]) : undefined,
       onToggle: (id, visible) => {
         this.handleSetVisibility(id, visible);
+      },
+      onToggleAll: (visible, ids) => {
+        let changed = false;
+        for (const id of ids) {
+          const rec = this.layers.get(id);
+          if (!rec) continue;
+          if (rec.visible !== visible) {
+            rec.visible = visible;
+            changed = true;
+          }
+          if (rec.companionIds) {
+            for (const cid of rec.companionIds) {
+              const comp = this.layers.get(cid);
+              if (comp && comp.visible !== visible) {
+                comp.visible = visible;
+                changed = true;
+              }
+            }
+          }
+        }
+        if (changed) {
+          this.rawReplaceMode = false;
+          this.renderOption();
+          this.renderLayerControl();
+        }
       },
       onOpacityChange: (id, opacity) => {
         this.handleSetOpacity(id, opacity);
@@ -1323,7 +1346,6 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }
-    this.layerControlPosition = null;
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
@@ -1415,7 +1437,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       this.layerOrder.push(record.id);
     }
     this.layers.set(record.id, record);
-    if (this.layerControlPosition) {
+    if (this.layerControl) {
       this.renderLayerControl();
     }
   }

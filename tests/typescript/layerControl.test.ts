@@ -116,6 +116,17 @@ describe('AnymapLayerControl', () => {
     expect(onOpacityChange).toHaveBeenCalledWith('cities', 0.25);
     expect(card.querySelector('.anymap-lc-opacity-val')?.textContent).toBe('25%');
 
+    // Blank exact-opacity input must not reset opacity to 0%
+    onOpacityChange.mockClear();
+    card.querySelector<HTMLElement>('.anymap-lc-opacity-val')!.dispatchEvent(
+      new MouseEvent('dblclick', { bubbles: true }),
+    );
+    const blankInput = card.querySelector<HTMLInputElement>('.anymap-lc-opacity-edit')!;
+    blankInput.value = '   ';
+    blankInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(onOpacityChange).not.toHaveBeenCalled();
+    expect(card.querySelector('.anymap-lc-opacity-val')?.textContent).toBe('25%');
+
     control.destroy();
   });
 

@@ -86,6 +86,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private layerControl: AnymapLayerControl | null = null;
   private layerControlElement: HTMLDivElement | null = null;
   private layerDisplayOrder: string[] = [];
+  private hasCustomLayerOrder: boolean = false;
   private legendsMap: globalThis.Map<string, HTMLElement> = new globalThis.Map();
   private layerPopupKeys: globalThis.Map<string, EventsKey> = new globalThis.Map();
 
@@ -1220,14 +1221,8 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
         this.handleRemoveLayer([id], {});
       },
       onReorder: (orderedIds) => {
+        this.hasCustomLayerOrder = true;
         this.layerDisplayOrder = [...orderedIds];
-        const total = orderedIds.length;
-        orderedIds.forEach((id, idx) => {
-          const layer = this.layersMap.get(id);
-          if (layer) {
-            layer.setZIndex(10 + (total - idx));
-          }
-        });
         this.updateLayerControl();
       },
     });
@@ -1297,6 +1292,16 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const newlyAdded = dataIds.filter((id) => !existingOrder.includes(id)).reverse();
     const orderedDataIds = [...newlyAdded, ...existingOrder];
     this.layerDisplayOrder = orderedDataIds;
+
+    if (this.hasCustomLayerOrder) {
+      const total = orderedDataIds.length;
+      orderedDataIds.forEach((id, idx) => {
+        const layer = this.layersMap.get(id);
+        if (layer) {
+          layer.setZIndex(10 + (total - idx));
+        }
+      });
+    }
 
     const entries: LayerControlEntry[] = [];
     for (const name of orderedDataIds) {

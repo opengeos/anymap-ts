@@ -426,14 +426,8 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     }
   }
 
-  private handleRemoveGeoJSON(args: unknown[], _kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const [name] = args as [string];
-    const layer = this.layersMap.get(name);
-    if (layer) {
-      this.map.removeLayer(layer);
-      this.layersMap.delete(name);
-    }
+  private handleRemoveGeoJSON(args: unknown[], kwargs: Record<string, unknown>): void {
+    this.handleRemoveLayer(args, kwargs);
   }
 
   private getDefaultStyle(geometryType: string): Record<string, unknown> {

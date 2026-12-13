@@ -103,7 +103,6 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private legendEls = new Map<string, HTMLDivElement>();
   private layerControl: AnymapLayerControl | null = null;
   private layerControlEl: HTMLDivElement | null = null;
-  private layerControlPosition: string | null = null;
   private sharedPopup: AtlasPopup | null = null;
   private isDestroyed = false;
 
@@ -635,7 +634,6 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private handleAddLayerControl(kwargs: Record<string, unknown>): void {
     this.handleRemoveLayerControl();
     const position = normalizeCornerPosition(kwargs.position, 'top-right');
-    this.layerControlPosition = position;
     const collapsed = kwargs.collapsed !== undefined ? Boolean(kwargs.collapsed) : false;
 
     if (!this.rootEl) return;
@@ -672,7 +670,6 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }
-    this.layerControlPosition = null;
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
@@ -768,7 +765,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       this.layerOrder.push(entry.id);
     }
     this.managedLayers.set(entry.id, entry);
-    if (this.layerControlPosition) {
+    if (this.layerControl) {
       this.renderLayerControl();
     }
   }

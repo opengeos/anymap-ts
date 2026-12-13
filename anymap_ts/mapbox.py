@@ -1797,6 +1797,46 @@ class MapboxMap(
         finally:
             self._include_api_key_in_html = prev
 
+    def add_layer_control(
+        self,
+        layers: list[str] | None = None,
+        position: str = "top-right",
+        collapsed: bool = True,
+    ) -> None:
+        """Add an interactive layer control panel.
+
+        Unlike the fixed snapshot used by MapLibre's plugin, passing
+        ``layers=None`` tracks all user-added layers dynamically, including
+        layers added after calling ``add_layer_control()``.
+
+        Args:
+            layers: Optional list of layer IDs to include (None = all user layers).
+            position: Control position.
+            collapsed: Whether control starts collapsed.
+        """
+        self.call_js_method(
+            "addLayerControl",
+            layers=layers,
+            position=position,
+            collapsed=collapsed,
+        )
+        self._controls = {
+            **self._controls,
+            "layer-control": {
+                "layers": layers,
+                "position": position,
+                "collapsed": collapsed,
+            },
+        }
+
+    def remove_layer_control(self) -> None:
+        """Remove the layer control panel."""
+        self.call_js_method("removeLayerControl")
+        if "layer-control" in self._controls:
+            ctrls = dict(self._controls)
+            del ctrls["layer-control"]
+            self._controls = ctrls
+
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built Mapbox bundle."""
         redacted_style = (

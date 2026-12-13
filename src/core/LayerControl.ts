@@ -3,7 +3,7 @@
  * anymap-ts backends.
  *
  * Features:
- * - Compact floating layers toggle button with active count badge
+ * - Compact floating layers toggle button with layer count badge
  * - Collapsible, edge-resizable floating panel anchored to any corner
  * - Automatic search filter for large layer lists (>= 6 layers)
  * - Show All / Hide All bulk actions
@@ -970,7 +970,7 @@ export class AnymapLayerControl {
           if (finished) return;
           finished = true;
           if (commit) {
-            const parsed = Number(numInput.value);
+            const parsed = numInput.value.trim() === '' ? NaN : Number(numInput.value);
             if (Number.isFinite(parsed)) {
               applyPct(parsed);
             }

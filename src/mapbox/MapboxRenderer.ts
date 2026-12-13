@@ -57,6 +57,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private legendsMap: globalThis.Map<string, HTMLElement> = new globalThis.Map();
   private layerControl: AnymapLayerControl | null = null;
   private layerControlStyleHandler: (() => void) | null = null;
+  private layerControlRefreshTimer: number | null = null;
   private layerControlFilter: string[] | undefined = undefined;
   private resizeObserver: ResizeObserver | null = null;
   private resizeDebounceTimer: number | null = null;
@@ -1160,12 +1161,24 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.controlsMap.set('layer-control', icontrol);
     this.stateManager.addControl('layer-control', 'layer-control', position, kwargs);
 
-    this.layerControlStyleHandler = () => this.refreshLayerControl();
+    this.layerControlStyleHandler = () => {
+      if (this.layerControlRefreshTimer !== null) {
+        window.clearTimeout(this.layerControlRefreshTimer);
+      }
+      this.layerControlRefreshTimer = window.setTimeout(() => {
+        this.layerControlRefreshTimer = null;
+        this.refreshLayerControl();
+      }, 50);
+    };
     this.map.on('styledata', this.layerControlStyleHandler);
     this.refreshLayerControl();
   }
 
   private handleRemoveLayerControl(_args: unknown[], _kwargs: Record<string, unknown>): void {
+    if (this.layerControlRefreshTimer !== null) {
+      window.clearTimeout(this.layerControlRefreshTimer);
+      this.layerControlRefreshTimer = null;
+    }
     if (this.layerControlStyleHandler && this.map) {
       this.map.off('styledata', this.layerControlStyleHandler);
       this.layerControlStyleHandler = null;
@@ -1250,15 +1263,11 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       ) {
         continue;
       }
-      if (this.layerControlFilter && !this.layerControlFilter.includes(layer.id)) {
-        continue;
-      }
-      const isBasemap =
-        !trackedIds.has(layer.id) &&
-        (layer.id.startsWith('basemap-') ||
-          layer.id.startsWith('mapbox-') ||
-          layer.id.startsWith('maplibre-'));
-      if (isBasemap && !layer.id.startsWith('basemap-')) {
+      if (this.layerControlFilter) {
+        if (!this.layerControlFilter.includes(layer.id)) {
+          continue;
+        }
+      } else if (!trackedIds.has(layer.id) && !layer.id.startsWith('basemap-')) {
         continue;
       }
       if (seen.has(layer.id)) continue;
@@ -5140,6 +5149,10 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     this.popupsMap.forEach((popup) => popup.remove());
     this.popupsMap.clear();
 
+    if (this.layerControlRefreshTimer !== null) {
+      window.clearTimeout(this.layerControlRefreshTimer);
+      this.layerControlRefreshTimer = null;
+    }
     if (this.layerControlStyleHandler && this.map) {
       this.map.off('styledata', this.layerControlStyleHandler);
       this.layerControlStyleHandler = null;
