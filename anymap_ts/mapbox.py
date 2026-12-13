@@ -478,9 +478,11 @@ class MapboxMap(
         else:
             stac_url = url
 
-        tile_params = {"url": stac_url}
+        self._validate_opacity(opacity)
+
+        tile_params: dict[str, Any] = {"url": stac_url}
         if assets:
-            tile_params["assets"] = ",".join(assets)
+            tile_params["assets"] = list(assets)
         if colormap:
             tile_params["colormap_name"] = colormap
         if rescale:
@@ -489,8 +491,11 @@ class MapboxMap(
             else:
                 raise ValueError("rescale must be a list of two values [min, max]")
 
-        query_string = urlencode(tile_params)
-        tile_url = f"{titiler_endpoint.rstrip('/')}/stac/tiles/{{z}}/{{x}}/{{y}}?{query_string}"
+        query_string = urlencode(tile_params, doseq=True)
+        tile_url = (
+            f"{titiler_endpoint.rstrip('/')}"
+            f"/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}?{query_string}"
+        )
 
         layer_name = layer_id or self._next_id("stac")
 
@@ -498,8 +503,20 @@ class MapboxMap(
             url=tile_url,
             name=layer_name,
             attribution=attribution,
+            opacity=opacity,
             **kwargs,
         )
+
+        if layer_name in self._layers:
+            updated_entry = {
+                **self._layers[layer_name],
+                "stac_url": stac_url,
+                "stac_assets": assets,
+                "colormap": colormap,
+                "rescale": rescale,
+                "opacity": opacity,
+            }
+            self._layers = {**self._layers, layer_name: updated_entry}
 
         if fit_bounds and item is not None:
             try:
@@ -922,7 +939,12 @@ class MapboxMap(
     def update_colorbar(self, colorbar_id: str | None = None, **kwargs) -> None:
         """Update an existing colorbar's properties."""
         if colorbar_id is None:
-            cbar_keys = [k for k in self._controls.keys() if k.startswith("colorbar")]
+            cbar_keys = [
+                k
+                for k, v in self._controls.items()
+                if (isinstance(v, dict) and v.get("type") == "colorbar")
+                or k.startswith("colorbar")
+            ]
             if not cbar_keys:
                 raise ValueError("No colorbar found to update")
             colorbar_id = cbar_keys[0]
@@ -937,6 +959,11 @@ class MapboxMap(
             js_kwargs[js_key] = value
 
         self.call_js_method("updateColorbar", **js_kwargs)
+
+        config = dict(self._controls[colorbar_id])
+        for key, value in kwargs.items():
+            config[key] = value
+        self._controls = {**self._controls, colorbar_id: config}
 
     def add_control_grid(
         self,
@@ -1330,10 +1357,12 @@ class MapboxMap(
             url = geojson["url"]
             geojson = fetch_geojson(url)
 
-        features = geojson.get("features", [])
+        features = geojson.get("features") or []
         values = []
         for feature in features:
-            props = feature.get("properties", {})
+            if not isinstance(feature, dict):
+                continue
+            props = feature.get("properties") or {}
             val = props.get(column)
             if val is not None:
                 try:
@@ -1344,9 +1373,12 @@ class MapboxMap(
         if not values:
             raise ValueError(f"No valid numeric values found for column '{column}'")
 
-        computed_breaks = compute_breaks(values, classification, k, breaks)
+        effective_k = (
+            len(breaks) - 1 if classification == "manual" and breaks is not None else k
+        )
+        computed_breaks = compute_breaks(values, classification, effective_k, breaks)
 
-        colors = get_choropleth_colors(cmap, k)
+        colors = get_choropleth_colors(cmap, len(computed_breaks) - 1)
 
         step_expr = build_step_expression(column, computed_breaks, colors)
 
@@ -1625,7 +1657,7 @@ class MapboxMap(
         if hasattr(data, "geometry"):
             for _, row in data.iterrows():
                 geom = row.geometry
-                if geom.geom_type == "Point":
+                if geom is not None and not geom.is_empty and geom.geom_type == "Point":
                     marker: dict[str, Any] = {"lngLat": [geom.x, geom.y]}
                     if popup_column and popup_column in row:
                         marker["popup"] = str(row[popup_column])
@@ -1633,12 +1665,16 @@ class MapboxMap(
                         marker["tooltip"] = str(row[tooltip_column])
                     markers.append(marker)
         elif isinstance(data, dict) and data.get("type") == "FeatureCollection":
-            for feature in data.get("features", []):
-                geom = feature.get("geometry", {})
-                if geom.get("type") == "Point":
-                    coords = geom.get("coordinates", [])
+            for feature in data.get("features") or []:
+                if not isinstance(feature, dict):
+                    continue
+                geom = feature.get("geometry") or {}
+                if isinstance(geom, dict) and geom.get("type") == "Point":
+                    coords = geom.get("coordinates") or []
+                    if len(coords) < 2:
+                        continue
                     marker = {"lngLat": coords[:2]}
-                    props = feature.get("properties", {})
+                    props = feature.get("properties") or {}
                     if popup_column and popup_column in props:
                         marker["popup"] = str(props[popup_column])
                     if tooltip_column and tooltip_column in props:

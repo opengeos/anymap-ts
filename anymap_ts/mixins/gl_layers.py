@@ -15,6 +15,9 @@ class GLLayersMixin:
         _queried_features: dict[str, Any]
 
         def call_js_method(self, method: str, *args: Any, **kwargs: Any) -> None: ...
+        def _call_js_method_ephemeral(
+            self, method: str, *args: Any, **kwargs: Any
+        ) -> None: ...
         def _process_deck_data(self, data: Any) -> Any: ...
 
     def _add_to_layer_dict(self, layer_id: str, category: str = "Overlays") -> None:
@@ -375,7 +378,7 @@ class GLLayersMixin:
         if filter_expression is not None:
             kwargs["filter"] = filter_expression
 
-        self.call_js_method("queryRenderedFeatures", **kwargs)
+        self._call_js_method_ephemeral("queryRenderedFeatures", **kwargs)
         return self._queried_features
 
     def query_source_features(
@@ -406,7 +409,7 @@ class GLLayersMixin:
         if filter_expression is not None:
             kwargs["filter"] = filter_expression
 
-        self.call_js_method("querySourceFeatures", **kwargs)
+        self._call_js_method_ephemeral("querySourceFeatures", **kwargs)
         return self._queried_features
 
     @property
@@ -448,7 +451,7 @@ class GLLayersMixin:
             >>> m.get_visible_features()
         """
         if layers is not None:
-            self.call_js_method("getVisibleFeatures", layers=layers)
+            self._call_js_method_ephemeral("getVisibleFeatures", layers=layers)
         features = self._queried_features
         if features and "data" in features:
             result: dict[str, Any] = features["data"]
@@ -504,7 +507,7 @@ class GLLayersMixin:
             >>> result = m._to_geojson()
         """
         if layer_id:
-            self.call_js_method("getLayerData", sourceId=layer_id)
+            self._call_js_method_ephemeral("getLayerData", sourceId=layer_id)
         features = self._queried_features
         if features and "data" in features:
             result: dict[str, Any] = features["data"]

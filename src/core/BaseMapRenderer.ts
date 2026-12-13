@@ -320,6 +320,11 @@ export abstract class BaseMapRenderer<TMap> {
       }
     };
 
+    if (this.callQueueClosed) {
+      respond(null, 'Map renderer has been destroyed');
+      return;
+    }
+
     const handler = this.rpcHandlers.get(method);
     if (!handler) {
       respond(null, `Unknown RPC method: ${method}`);
@@ -327,10 +332,19 @@ export abstract class BaseMapRenderer<TMap> {
     }
 
     const runHandler = () => {
+      if (this.callQueueClosed) {
+        respond(null, 'Map renderer has been destroyed');
+        return;
+      }
       const prev = this.callChain;
       const rpcPromise: Promise<void> = Promise.resolve(prev)
         .catch(() => undefined)
-        .then(() => handler(args, kwargs))
+        .then(() => {
+          if (this.callQueueClosed) {
+            throw new Error('Map renderer has been destroyed');
+          }
+          return handler(args, kwargs);
+        })
         .then((res) => respond(res))
         .catch((err) => respond(null, err instanceof Error ? err.message : String(err)))
         .finally(() => {
@@ -775,6 +789,17 @@ export abstract class BaseMapRenderer<TMap> {
     this.handleRemoveZarrScrubber([], {});
     this.handleRemoveStacSearch([], {});
     this.callQueueClosed = true;
+    this.pendingCalls = [];
+    this.pendingCallBuffers.clear();
+    if (this.pendingRpcsByPosition.size > 0) {
+      const queuedBuckets = Array.from(this.pendingRpcsByPosition.values());
+      this.pendingRpcsByPosition.clear();
+      for (const bucket of queuedBuckets) {
+        for (const run of bucket) {
+          run();
+        }
+      }
+    }
     this.modelListeners.forEach(unsubscribe => unsubscribe());
     this.modelListeners = [];
     if (typeof window !== 'undefined') {

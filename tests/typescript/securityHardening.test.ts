@@ -365,6 +365,7 @@ describe('HTML template sanitization across renderers', () => {
         }),
       },
       layersMap: new Map([['pts', olLayer]]),
+      layerPopupKeys: new Map(),
       popupContent,
       popupOverlay: { setPosition: vi.fn() },
     };
@@ -392,6 +393,7 @@ describe('MapLibre legend color and plugin/COG WASM URL validation', () => {
       map,
       legendsMap: new Map(),
       handleRemoveLegend: vi.fn(),
+      normalizeCornerPosition: (MapLibreRenderer.prototype as any).normalizeCornerPosition,
     };
     (MapLibreRenderer.prototype as any).handleAddLegend.call(ctx, [], {
       id: 'leg-1',

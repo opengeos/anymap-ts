@@ -751,35 +751,143 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const polys = features.filter(
       (f) => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'),
     );
-    const pts = features.filter((f) => f.geometry && f.geometry.type === 'Point');
-    if (polys.length > 0) {
-      this.handleAddPolygons([], { ...kwargs, name: id, data: { type: 'FeatureCollection', features: polys } as FeatureCollection });
+    const lines = features.filter(
+      (f) => f.geometry && (f.geometry.type === 'LineString' || f.geometry.type === 'MultiLineString'),
+    );
+    const pts = features.filter(
+      (f) => f.geometry && (f.geometry.type === 'Point' || f.geometry.type === 'MultiPoint'),
+    );
+
+    // Validate and prepare all geometry groups before mutating trackedLayers
+    const pathItems: Record<string, unknown>[] = [];
+    const optAlt = toFiniteNumber(kwargs.altitude);
+    for (const f of lines) {
+      const props = (f.properties || {}) as Record<string, unknown>;
+      const label = String(props.name || props.title || '');
+      const rawCoords = (f.geometry as { coordinates?: unknown }).coordinates;
+      const rawLines =
+        f.geometry.type === 'LineString'
+          ? Array.isArray(rawCoords)
+            ? [rawCoords]
+            : []
+          : Array.isArray(rawCoords)
+            ? rawCoords
+            : [];
+      for (const coords of rawLines) {
+        if (!Array.isArray(coords) || coords.length < 2) continue;
+        const points: number[][] = [];
+        for (const c of coords) {
+          if (
+            !Array.isArray(c) ||
+            c.length < 2 ||
+            typeof c[0] !== 'number' ||
+            typeof c[1] !== 'number' ||
+            !Number.isFinite(c[0]) ||
+            !Number.isFinite(c[1])
+          ) {
+            continue;
+          }
+          const ptAlt = Number.isFinite(optAlt)
+            ? optAlt
+            : c.length >= 3 && typeof c[2] === 'number' && Number.isFinite(c[2])
+              ? c[2]
+              : 0.02;
+          points.push([c[1], c[0], ptAlt]);
+        }
+        if (points.length >= 2) {
+          pathItems.push({
+            points,
+            color: String(kwargs.color || '#34d399'),
+            label,
+          });
+        }
+      }
     }
-    if (pts.length > 0) {
-      const ptItems = pts.map((f) => {
-        const coords = (f.geometry as { coordinates: number[] }).coordinates;
-        const props = (f.properties || {}) as Record<string, unknown>;
-        return {
-          lng: Number(coords[0] ?? 0),
-          lat: Number(coords[1] ?? 0),
+
+    const ptItems: Record<string, unknown>[] = [];
+    for (const f of pts) {
+      const props = (f.properties || {}) as Record<string, unknown>;
+      const rawCoords = (f.geometry as { coordinates?: unknown }).coordinates;
+      const rawPts =
+        f.geometry.type === 'Point'
+          ? Array.isArray(rawCoords)
+            ? [rawCoords]
+            : []
+          : Array.isArray(rawCoords)
+            ? rawCoords
+            : [];
+      for (const coords of rawPts) {
+        if (
+          !Array.isArray(coords) ||
+          coords.length < 2 ||
+          typeof coords[0] !== 'number' ||
+          typeof coords[1] !== 'number' ||
+          !Number.isFinite(coords[0]) ||
+          !Number.isFinite(coords[1])
+        ) {
+          continue;
+        }
+        ptItems.push({
+          lng: coords[0],
+          lat: coords[1],
           altitude: finiteOr(kwargs.altitude, 0.08),
           radius: finiteOr(kwargs.radius, 0.45),
           color: String(kwargs.color || '#f59e0b'),
           label: String(props.name || props.title || ''),
-        };
+        });
+      }
+    }
+
+    if (this.trackedLayers.has(id)) {
+      this.handleRemoveLayer([id], {});
+    }
+
+    let primaryId: string | null = null;
+    const companions: string[] = [];
+
+    if (polys.length > 0) {
+      primaryId = id;
+      this.handleAddPolygons([], {
+        ...kwargs,
+        name: id,
+        data: { type: 'FeatureCollection', features: polys } as FeatureCollection,
       });
-      const ptId = polys.length > 0 ? `${id}-points` : id;
+    }
+
+    if (pathItems.length > 0) {
+      const lineId = primaryId ? `__geojson_companion__:${id}:lines` : id;
+      this.handleAddPaths([], {
+        ...kwargs,
+        name: lineId,
+        data: pathItems,
+        __hiddenFromControl: Boolean(primaryId),
+      });
+      if (primaryId) {
+        companions.push(lineId);
+      } else {
+        primaryId = lineId;
+      }
+    }
+
+    if (ptItems.length > 0) {
+      const ptId = primaryId ? `__geojson_companion__:${id}:points` : id;
       this.handleAddPoints([], {
         ...kwargs,
         name: ptId,
         data: ptItems,
-        __hiddenFromControl: polys.length > 0,
+        __hiddenFromControl: Boolean(primaryId),
       });
-      if (polys.length > 0) {
-        const polyEntry = this.trackedLayers.get(id);
-        if (polyEntry) {
-          polyEntry.companionIds = [...(polyEntry.companionIds || []), ptId];
-        }
+      if (primaryId) {
+        companions.push(ptId);
+      } else {
+        primaryId = ptId;
+      }
+    }
+
+    if (primaryId && companions.length > 0) {
+      const primaryEntry = this.trackedLayers.get(primaryId);
+      if (primaryEntry) {
+        primaryEntry.companionIds = [...(primaryEntry.companionIds || []), ...companions];
       }
     }
   }
@@ -888,7 +996,14 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       __dashGap: kwargs.dashGap,
       __dashAnimateTime: kwargs.dashAnimateTime,
     }));
-    this.trackedLayers.set(id, { id, kind: 'paths', visible: kwargs.visible !== false, items, options: kwargs });
+    this.trackedLayers.set(id, {
+      id,
+      kind: 'paths',
+      visible: kwargs.visible !== false,
+      items,
+      options: kwargs,
+      hiddenFromControl: Boolean(kwargs.__hiddenFromControl),
+    });
     this.syncPaths();
     this.refreshLayerControl();
   }

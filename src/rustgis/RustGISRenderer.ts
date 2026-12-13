@@ -104,9 +104,14 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       this.mapContainer.style.overflow = 'hidden';
     }
 
+    this.setupMessageListener();
     try {
       this.map = this.createMap();
     } catch (err) {
+      if (this.messageListener) {
+        window.removeEventListener('message', this.messageListener);
+        this.messageListener = null;
+      }
       if (this.isDestroyed) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.renderErrorBanner(msg);
@@ -114,7 +119,6 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
       return;
     }
 
-    this.setupMessageListener();
     this.setupModelListeners();
 
     this.readyTimer = setTimeout(() => {
@@ -127,7 +131,6 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
     }, this.readyTimeoutMs);
 
     this.processJsCalls();
-    this.processPendingCalls();
   }
 
   protected createMap(): HTMLIFrameElement {
@@ -199,6 +202,7 @@ export class RustGISRenderer extends BaseMapRenderer<HTMLIFrameElement> {
         for (const run of pending) {
           this.postToApp(run as unknown as Record<string, unknown>);
         }
+        this.processPendingCalls();
         this.sendEvent('load', { origin: this.targetOrigin });
       } else if (kind === 'project' && typeof msg.text === 'string') {
         this.lastFromApp = msg.text;

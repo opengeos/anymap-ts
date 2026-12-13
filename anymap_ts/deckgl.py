@@ -2563,6 +2563,17 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
         Args:
             layer_id: Layer identifier to remove.
         """
+        from .vector_tiles import unregister_local_vector_layer
+
+        layer_meta = self._layers.get(layer_id)
+        server_key = (
+            str(layer_meta["server_key"])
+            if isinstance(layer_meta, dict) and layer_meta.get("server_key")
+            else layer_id
+        )
+        unregister_local_vector_layer(server_key)
+        if server_key != layer_id:
+            unregister_local_vector_layer(layer_id)
         if layer_id in self._deck_layers:
             layers = dict(self._deck_layers)
             del layers[layer_id]
@@ -2614,6 +2625,18 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
 
     def clear_layers(self) -> None:
         """Remove all deck.gl data layers (keeping basemaps)."""
+        from .vector_tiles import unregister_local_vector_layer
+
+        keys_to_unregister: set[str] = set()
+        for lid in set(self._deck_layers) | {
+            k for k, v in self._layers.items() if v.get("type") != "basemap"
+        }:
+            meta = self._layers.get(lid)
+            if isinstance(meta, dict) and meta.get("server_key"):
+                keys_to_unregister.add(str(meta["server_key"]))
+            keys_to_unregister.add(lid)
+        for key in keys_to_unregister:
+            unregister_local_vector_layer(key)
         self._deck_layers = {}
         self._layers = {
             k: v for k, v in self._layers.items() if v.get("type") == "basemap"

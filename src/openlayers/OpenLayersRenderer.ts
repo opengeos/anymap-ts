@@ -78,6 +78,8 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private measureSource: VectorSource | null = null;
   private measureLayer: VectorLayer<any> | null = null;
   private layerControlElement: HTMLDivElement | null = null;
+  private legendsMap: globalThis.Map<string, HTMLElement> = new globalThis.Map();
+  private layerPopupKeys: globalThis.Map<string, EventsKey> = new globalThis.Map();
 
   constructor(model: MapWidgetModel, el: HTMLElement) {
     super(model, el);
@@ -233,9 +235,14 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     this.map.getView().on('change:center', () => {
       if (this.map && !this.isSyncingFromView) {
         this.isSyncingFromView = true;
-        const center = toLonLat(this.map.getView().getCenter() || [0, 0]);
+        const view = this.map.getView();
+        const center = toLonLat(view.getCenter() || [0, 0]);
         this.model.set('center', center);
         this.model.set('current_center', center);
+        const zoom = view.getZoom();
+        if (typeof zoom === 'number' && Number.isFinite(zoom)) {
+          this.model.set('current_zoom', zoom);
+        }
         this.model.save_changes();
         this.isSyncingFromView = false;
       }
@@ -499,7 +506,13 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private setupFeaturePopup(layerName: string, popup?: string, popupProperties?: string[]): void {
     if (!this.map) return;
 
-    this.map.on('click', (evt) => {
+    const existingKey = this.layerPopupKeys.get(layerName);
+    if (existingKey) {
+      unByKey(existingKey);
+      this.layerPopupKeys.delete(layerName);
+    }
+
+    const key = this.map.on('click', (evt) => {
       let featureFound = false;
       this.map!.forEachFeatureAtPixel(evt.pixel, (feature, layer) => {
         if (featureFound) return;
@@ -511,11 +524,11 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
 
           let content = '';
           if (popup) {
-            content = popup;
-            for (const [key, value] of Object.entries(props)) {
-              // Function replacer: a string replacement would expand `$&` etc.
-              content = content.replace(`{${key}}`, () => escapeHtml(value));
-            }
+            content = popup.replace(/\{([^{}]+)\}/g, (match, propKey: string) =>
+              Object.prototype.hasOwnProperty.call(props, propKey)
+                ? escapeHtml(props[propKey])
+                : match,
+            );
             content = sanitizeHtml(content, { allowSafeStyle: true });
           } else if (popupProperties) {
             content = '<table style="border-collapse:collapse;">';
@@ -538,6 +551,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
         }
       });
     });
+    this.layerPopupKeys.set(layerName, key);
   }
 
   private createVectorStyle(styleConfig: Record<string, unknown>): Style | ((feature: any) => Style) {
@@ -950,8 +964,15 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
   private addChoroplethLegend(name: string, column: string, breaks: number[], colors: string[]): void {
     if (!this.mapContainer) return;
 
+    const existing = this.legendsMap.get(name);
+    if (existing) {
+      existing.remove();
+      this.legendsMap.delete(name);
+    }
+
     const legendDiv = document.createElement('div');
-    legendDiv.className = `ol-legend ol-legend-${name}`;
+    legendDiv.className = 'ol-legend';
+    legendDiv.dataset.layer = name;
     legendDiv.style.cssText = `
       position: absolute; bottom: 30px; right: 10px; background: rgba(255,255,255,0.9);
       padding: 10px 14px; border-radius: 6px; font-size: 12px; z-index: 1000;
@@ -972,6 +993,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     }
     legendDiv.innerHTML = html;
     this.mapContainer.appendChild(legendDiv);
+    this.legendsMap.set(name, legendDiv);
   }
 
   // =========================================================================
@@ -990,8 +1012,17 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       this.updateLayerControl();
     }
 
-    const legendEl = this.mapContainer?.querySelector(`.ol-legend-${layerId}`);
-    if (legendEl) legendEl.remove();
+    const popupKey = this.layerPopupKeys.get(layerId);
+    if (popupKey) {
+      unByKey(popupKey);
+      this.layerPopupKeys.delete(layerId);
+    }
+
+    const legendEl = this.legendsMap.get(layerId);
+    if (legendEl) {
+      legendEl.remove();
+      this.legendsMap.delete(layerId);
+    }
   }
 
   private handleSetVisibility(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -1848,6 +1879,16 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       }
     });
     this.markersMap.clear();
+
+    this.layerPopupKeys.forEach((key) => {
+      unByKey(key);
+    });
+    this.layerPopupKeys.clear();
+
+    this.legendsMap.forEach((el) => {
+      el.remove();
+    });
+    this.legendsMap.clear();
 
     this.layersMap.forEach((layer) => {
       if (this.map) {
