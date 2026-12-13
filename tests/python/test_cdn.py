@@ -27,13 +27,13 @@ from anymap_ts.cdn import build_cdn_esm, extract_static_filename
 
 ALL_BACKENDS = [
     (MapLibreMap, "cdn/maplibre.js", "maplibre.css", "maplibre.js"),
-    (DeckGLMap, "deckgl.js", "deckgl.css", None),
+    (DeckGLMap, "cdn/deckgl.js", "deckgl.css", "deckgl.js"),
     (MapboxMap, "cdn/mapbox.js", "mapbox.css", "mapbox.js"),
-    (LeafletMap, "leaflet.js", "leaflet.css", None),
-    (OpenLayersMap, "openlayers.js", "openlayers.css", None),
+    (LeafletMap, "cdn/leaflet.js", "leaflet.css", "leaflet.js"),
+    (OpenLayersMap, "cdn/openlayers.js", "openlayers.css", "openlayers.js"),
     (CesiumMap, "cesium.js", "cesium.css", None),
     (KeplerGLMap, "keplergl.js", None, None),
-    (PotreeViewer, "potree.js", None, None),
+    (PotreeViewer, "cdn/potree.js", None, "potree.js"),
     (GeoLibreMap, "geolibre.js", None, None),
 ]
 

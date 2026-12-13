@@ -22,13 +22,21 @@ Each map type has a corresponding TypeScript renderer that:
 | Renderer | Library | Source File |
 |----------|---------|-------------|
 | `MapLibreRenderer` | MapLibre GL JS | `src/maplibre/MapLibreRenderer.ts` |
-| `LeafletRenderer` | Leaflet | `src/leaflet/LeafletRenderer.ts` |
 | `MapboxRenderer` | Mapbox GL JS | `src/mapbox/MapboxRenderer.ts` |
-| `CesiumWidget` | Cesium | `src/cesium/index.ts` |
-| `DeckGLRenderer` | DeckGL + MapLibre | `src/deckgl/DeckGLRenderer.ts` |
+| `LeafletRenderer` | Leaflet | `src/leaflet/LeafletRenderer.ts` |
 | `OpenLayersRenderer` | OpenLayers | `src/openlayers/OpenLayersRenderer.ts` |
-| `PotreeWidget` | Potree | `src/potree/index.ts` |
-| `KeplerGLWidget` | KeplerGL | `src/keplergl/index.ts` |
+| `DeckGLRenderer` | Standalone DeckGL (`@deck.gl/core`) | `src/deckgl/DeckGLRenderer.ts` |
+| `CesiumRenderer` | Cesium | `src/cesium/CesiumRenderer.ts` |
+| `KeplerGL` widget | Kepler.gl | `src/keplergl/index.ts` |
+| `PotreeViewerWidget` | Potree (`potree-core`) | `src/potree/PotreeViewerWidget.ts` |
+| `GeoLibreRenderer` | GeoLibre (iframe bridge) | `src/geolibre/GeoLibreRenderer.ts` |
+| `GoogleMapsRenderer` | Google Maps JS API | `src/googlemaps/GoogleMapsRenderer.ts` |
+| `RustGISRenderer` | RustGIS (iframe bridge) | `src/rustgis/RustGISRenderer.ts` |
+| `ArcGISRenderer` | ArcGIS Maps SDK for JavaScript | `src/arcgis/ArcGISRenderer.ts` |
+| `D3GeoRenderer` | D3-Geo (`d3-geo`) | `src/d3geo/D3GeoRenderer.ts` |
+| `GlobeGLRenderer` | Globe.gl (`globe.gl`) | `src/globegl/GlobeGLRenderer.ts` |
+| `AzureMapsRenderer` | Azure Maps Web SDK v3 | `src/azuremaps/AzureMapsRenderer.ts` |
+| `EChartsRenderer` | Apache ECharts (`echarts`) | `src/echarts/EChartsRenderer.ts` |
 
 ## Examples by Category
 
@@ -46,10 +54,13 @@ Each map type has a corresponding TypeScript renderer that:
 ### GPU-Accelerated Layers
 
 - [DeckGL](examples/deckgl.md) - ScatterplotLayer, HexagonLayer, HeatmapLayer, ArcLayer
+- [Arc Layer](examples/arc_layer.md) - Origin-destination arcs with DeckGL
+- [Point Cloud Layer](examples/pointcloud_layer.md) - 3D point clouds with DeckGL
 
 ### Scientific Data
 
 - [COG Layer](examples/cog_layer.md) - Cloud Optimized GeoTIFF visualization
+- [COG WASM Layer](examples/cog_wasm_layer.md) - Client-side WASM COG rendering
 - [Zarr Layer](examples/zarr_layer.md) - Multi-dimensional dataset visualization
 
 ### Specialized Viewers
@@ -86,17 +97,17 @@ interface RenderContext {
 
 ## TypeScript Source Files
 
-Standalone TypeScript example files are available in `src/examples/`:
+Standalone Vite example files are available in `examples/`:
 
-| File | Description |
+| Path | Description |
 |------|-------------|
-| `maplibre.ts` | MapLibre with draw and layer control |
-| `leaflet.ts` | Leaflet with markers and GeoJSON |
-| `mapbox.ts` | Mapbox GL JS example |
-| `cesium.ts` | Cesium 3D globe |
-| `deckgl.ts` | DeckGL visualization layers |
-| `openlayers.ts` | OpenLayers mapping |
-| `potree.ts` | Potree point cloud viewer |
-| `keplergl.ts` | KeplerGL data exploration |
-| `cog_layer.ts` | COG layer visualization |
-| `zarr_layer.ts` | Zarr layer visualization |
+| `examples/maplibre/` | MapLibre with draw and layer control |
+| `examples/leaflet/` | Leaflet with markers and GeoJSON |
+| `examples/mapbox/` | Mapbox GL JS example |
+| `examples/cesium/` | Cesium 3D globe |
+| `examples/deckgl/` | Standalone DeckGL visualization layers |
+| `examples/openlayers/` | OpenLayers mapping |
+| `examples/potree/` | Potree point cloud viewer |
+| `examples/keplergl/` | KeplerGL data exploration |
+| `examples/cog/` | COG layer visualization |
+| `examples/zarr/` | Zarr layer visualization |

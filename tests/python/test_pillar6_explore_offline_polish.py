@@ -6,6 +6,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 import anymap_ts
 from anymap_ts import (
     DeckGLMap,
@@ -205,6 +207,8 @@ def test_to_geolibre_project_alignment_and_geolibre_ingestion():
 
 def test_perf_benchmark_script_runs_cleanly():
     repo_root = Path(__file__).resolve().parents[2]
+    if not (repo_root / "node_modules" / "esbuild").exists():
+        pytest.skip("node_modules/esbuild not installed (verified in JS CI job)")
     proc = subprocess.run(
         [
             "node",

@@ -200,3 +200,20 @@ it('keeps newer config traits when the initial replay releases buffered calls', 
     cleanup();
   }
 });
+
+it('handles antimeridian-crossing bounds in fitBounds', () => {
+  const model = createMockModel();
+  model.set('_js_calls', [
+    { id: 1, method: 'fitBounds', args: [[170, -10, -160, 10]], kwargs: {} },
+  ]);
+  const el = document.createElement('div');
+  const cleanup = kepler.render({ model: model as any, el });
+  try {
+    expect(el.textContent).toContain('Longitude -175.0000, latitude 0.0000');
+    const zoomMatch = el.textContent?.match(/zoom (\d+(?:\.\d+)?)/);
+    expect(zoomMatch).not.toBeNull();
+    expect(Number(zoomMatch?.[1])).toBeCloseTo(Math.log2(360 / 30), 2);
+  } finally {
+    cleanup();
+  }
+});

@@ -136,6 +136,14 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
     _esm = STATIC_DIR / "deckgl.js"
     _css = STATIC_DIR / "deckgl.css"
 
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
+        """Use the code-split DeckGL CDN entry with flat-bundle fallback."""
+        js_name, css_name, _ = super()._cdn_asset_paths()
+        if js_name != "deckgl.js":
+            return (js_name, css_name, None)
+        return ("cdn/deckgl.js", css_name, "deckgl.js")
+
     # DeckGL view state traits
     bearing = traitlets.Float(0.0).tag(sync=True)
     pitch = traitlets.Float(0.0).tag(sync=True)
@@ -988,12 +996,19 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
             **kwargs: Additional layer props.
         """
         layer_id = name or self._next_id("geojson")
-        if (
-            isinstance(data, (str, Path))
-            and not str(data).startswith(("http://", "https://"))
-            and Path(data).exists()
-            and Path(data).suffix.lower() not in (".geojson", ".json")
+        is_local_non_geojson = False
+        if isinstance(data, (str, Path)) and not str(data).startswith(
+            ("http://", "https://")
         ):
+            try:
+                p = Path(data)
+                is_local_non_geojson = p.exists() and p.suffix.lower() not in (
+                    ".geojson",
+                    ".json",
+                )
+            except OSError:
+                is_local_non_geojson = False
+        if is_local_non_geojson:
             processed_data = to_geojson(data)
         else:
             processed_data = self._process_deck_data(data)
@@ -1040,13 +1055,21 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
             **kwargs: Additional props passed to :meth:`add_geojson_layer`.
         """
         layer_id = name or self._next_id("vector")
+        is_local_geojson = False
+        if isinstance(data, (str, Path)) and not str(data).startswith(
+            ("http://", "https://")
+        ):
+            try:
+                p = Path(data)
+                is_local_geojson = p.exists() and p.suffix.lower() in (
+                    ".geojson",
+                    ".json",
+                )
+            except OSError:
+                is_local_geojson = False
         if isinstance(data, str) and data.startswith(("http://", "https://")):
             geojson: Any = data
-        elif (
-            isinstance(data, (str, Path))
-            and Path(data).exists()
-            and Path(data).suffix.lower() in (".geojson", ".json")
-        ):
+        elif is_local_geojson:
             geojson = self._process_deck_data(data)
         else:
             geojson = to_geojson(data)
@@ -3039,7 +3062,11 @@ class DeckGLMap(DataPipelineMixin, OGCMixin, MapWidget):
 
         if isinstance(data, (str, Path)):
             path = Path(data)
-            if path.exists() and path.suffix.lower() in [".geojson", ".json"]:
+            try:
+                path_exists = path.exists()
+            except OSError:
+                path_exists = False
+            if path_exists and path.suffix.lower() in [".geojson", ".json"]:
                 with open(path, encoding="utf-8") as f:
                     return json.load(f)
             return str(data)

@@ -118,7 +118,10 @@ class LidarMixin:
 
         # Check if source is a local file
         source_path = Path(source) if isinstance(source, (str, Path)) else None
-        is_local = source_path is not None and source_path.exists()
+        try:
+            is_local = source_path is not None and source_path.exists()
+        except OSError:
+            is_local = False
 
         if is_local:
             # Read local file and encode as base64

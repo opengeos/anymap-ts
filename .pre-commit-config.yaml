@@ -23,7 +23,7 @@ repos:
             args:
                 [
                     "--ignore-words-list=aci,acount,acounts,afterall,fallow,ges,hart,hist,nd,ned,ois,wqs,watermask,tre,mape,lod",
-                    "--skip=*.csv,*.geojson,*.json,*.yml,*.map,*.mjs,*.cjs, *.js,*.min.js,*.bundle.js,*.html,*cff,*.pdf",
+                    "--skip=*.csv,*.geojson,*.json,*.yml,*.map,*.mjs,*.cjs,*.js,*.min.js,*.bundle.js,*.html,*cff,*.pdf",
                 ]
 
     - repo: https://github.com/kynan/nbstripout

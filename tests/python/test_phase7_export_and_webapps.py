@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +15,18 @@ from anymap_ts.webapps import (
     to_iframe_html,
     to_shiny,
 )
+
+
+def _has_playwright_chromium() -> bool:
+    """Return True only when Playwright and its Chromium binary are both installed."""
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            exe = pw.chromium.executable_path
+            return bool(exe) and Path(exe).is_file()
+    except Exception:
+        return False
 
 
 class TestCartographicExport:
@@ -41,8 +53,8 @@ class TestCartographicExport:
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in out
 
     @pytest.mark.skipif(
-        shutil.which("playwright") is None,
-        reason="Playwright CLI not available in environment",
+        not _has_playwright_chromium(),
+        reason="Playwright Chromium browser binary not installed in environment",
     )
     def test_to_image_and_to_pdf_real_headless_chromium(self, tmp_path) -> None:
         m = LeafletMap(center=(-122.4, 37.8), zoom=10)

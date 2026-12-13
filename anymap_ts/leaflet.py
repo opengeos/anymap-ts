@@ -11,7 +11,7 @@ import traitlets
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .ogc import OGCMixin
-from .utils import fetch_geojson, get_bounds, to_geojson
+from .utils import fetch_geojson, get_bounds, load_feature_collection, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -105,6 +105,14 @@ class LeafletMap(OGCMixin, MapWidget):
 
     _esm = STATIC_DIR / "leaflet.js"
     _css = STATIC_DIR / "leaflet.css"
+
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
+        """Use the code-split Leaflet CDN entry with flat-bundle fallback."""
+        js_name, css_name, _ = super()._cdn_asset_paths()
+        if js_name != "leaflet.js":
+            return (js_name, css_name, None)
+        return ("cdn/leaflet.js", css_name, "leaflet.js")
 
     _layer_dict = traitlets.Dict({}).tag(sync=True)
 
@@ -1039,7 +1047,7 @@ class LeafletMap(OGCMixin, MapWidget):
             legend_title: Title for the legend (shows legend if provided).
             legend_position: Legend position on the map.
         """
-        geojson = to_geojson(data)
+        geojson = load_feature_collection(data)
         layer_id = name or self._next_id("choropleth")
 
         if colors is None:
@@ -1180,7 +1188,7 @@ class LeafletMap(OGCMixin, MapWidget):
     ) -> str:
         """Add a clustered point layer to the Leaflet map."""
         layer_id = name or self._next_id("cluster")
-        geojson = to_geojson(data)
+        geojson = load_feature_collection(data)
         self.call_js_method(
             "addClusterLayer",
             name=layer_id,
@@ -1300,6 +1308,7 @@ class LeafletMap(OGCMixin, MapWidget):
             "layers": _redact_sensitive_mapping(dict(self._layers)),
             "sources": _redact_sensitive_mapping(dict(self._sources)),
             "controls": _redact_sensitive_mapping(dict(self._controls)),
+            "draw_data": self._draw_data,
             "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

@@ -234,6 +234,12 @@ describe('AzureMapsRenderer & loader', () => {
           args: [],
           kwargs: { id: 'leg', title: 'Legend', items: [{ label: 'Hub', color: '#0078d4' }] },
         },
+        {
+          id: 8,
+          method: 'flyTo',
+          args: [-74.0, 40.7],
+          kwargs: { zoom: 11, duration: 500 },
+        },
       ],
     });
     const el = createMockContainer();
@@ -245,6 +251,9 @@ describe('AzureMapsRenderer & loader', () => {
     expect(mockAddSource).toHaveBeenCalledTimes(2);
     expect(mockAddMarker).toHaveBeenCalledTimes(1);
     expect(mockAddControl).toHaveBeenCalledTimes(1);
+    expect(mockSetCamera).toHaveBeenCalledWith(
+      expect.objectContaining({ center: [-74.0, 40.7], zoom: 11, type: 'fly' }),
+    );
     expect(el.querySelectorAll('.anymap-azuremaps-panel').length).toBe(2);
 
     // Marker click triggers popup toggle

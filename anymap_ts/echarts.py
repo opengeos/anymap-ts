@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
-from .utils import to_geojson
+from .utils import load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -108,28 +107,7 @@ class EChartsMap(MapWidget):
 
     @staticmethod
     def _load_fc(data: Any) -> dict[str, Any]:
-        if isinstance(data, Path) or (
-            isinstance(data, str)
-            and not data.strip().startswith("{")
-            and Path(data).is_file()
-        ):
-            p = Path(data)
-            if p.suffix.lower() in {".json", ".geojson"}:
-                raw = json.loads(p.read_text(encoding="utf-8"))
-            else:
-                raw = to_geojson(data)
-        elif isinstance(data, str) and data.strip().startswith("{"):
-            raw = json.loads(data)
-        else:
-            raw = to_geojson(data)
-        if isinstance(raw, dict):
-            if raw.get("type") == "FeatureCollection":
-                return raw
-            if raw.get("type") == "Feature":
-                return {"type": "FeatureCollection", "features": [raw]}
-        raise ValueError(
-            "Expected a GeoJSON FeatureCollection, Feature, or GeoDataFrame"
-        )
+        return load_feature_collection(data)
 
     # -------------------------------------------------------------------------
     # Map Registration & Appearance

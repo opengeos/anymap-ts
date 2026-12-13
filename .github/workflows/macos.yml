@@ -7,6 +7,10 @@ on:
             - main
 
 name: macOS build
+
+permissions:
+    contents: read
+
 jobs:
     test-macOS:
         runs-on: ${{ matrix.config.os }}
@@ -27,6 +31,9 @@ jobs:
             - name: Install JS dependencies
               run: npm install --legacy-peer-deps
 
+            - name: Run TypeScript tests
+              run: npm test
+
             - name: Install uv
               uses: astral-sh/setup-uv@v7
               with:
@@ -35,8 +42,12 @@ jobs:
             - name: Install dependencies
               run: |
                   uv venv --python ${{ matrix.config.py }}
-                  uv pip install .
+                  uv pip install ".[all]" pytest pytest-cov
 
-            # - name: Test import
-            #   run: |
-            #       uv run python -c "import geoai; print('geoai import successful')"  # not working due to bitsandbytes
+            - name: Test import
+              run: |
+                  uv run --no-sync python -c "from anymap_ts import Map; print('anymap import successful')"
+
+            - name: Run Python tests
+              run: |
+                  uv run --no-sync pytest tests/python -q
