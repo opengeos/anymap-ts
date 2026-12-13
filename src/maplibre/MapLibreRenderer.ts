@@ -467,6 +467,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     this.registerMethod('addMarkers', this.handleAddMarkers.bind(this));
     this.registerMethod('removeMarker', this.handleRemoveMarker.bind(this));
     this.registerMethod('addPopup', this.handleAddPopup.bind(this));
+    this.registerMethod('removePopup', this.handleRemovePopup.bind(this));
 
     // Legend
     this.registerMethod('addLegend', this.handleAddLegend.bind(this));
@@ -745,8 +746,13 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     }
 
     const beforeId = kwargs.beforeId as string | undefined;
-    this.map.addLayer(config as maplibregl.LayerSpecification, beforeId);
-    this.stateManager.addLayer(config.id, config);
+    const layerSpec = this.sanitizeStyleLayerSpec(kwargs);
+    this.map.addLayer(layerSpec as unknown as maplibregl.LayerSpecification, beforeId);
+    const stateSpec =
+      typeof kwargs.opacity === 'number'
+        ? { ...layerSpec, opacity: kwargs.opacity }
+        : layerSpec;
+    this.stateManager.addLayer(config.id, stateSpec as unknown as LayerConfig);
   }
 
   protected beginAsyncLayerOp(id: string): number {
@@ -1612,6 +1618,12 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     if (this.markerAdapter) {
       this.markerAdapter.addMarkerGroup(id, id, groupMarkers);
     }
+  }
+
+  private handleRemovePopup(args: unknown[], kwargs: Record<string, unknown>): void {
+    const layerId = (kwargs.layerId as string) || (args[0] as string);
+    if (!layerId) return;
+    this.removeLayerPopupHandlers(layerId);
   }
 
   private handleAddPopup(args: unknown[], kwargs: Record<string, unknown>): void {

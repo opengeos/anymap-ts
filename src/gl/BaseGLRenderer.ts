@@ -123,6 +123,45 @@ export abstract class BaseGLRenderer<TMap extends GLMapLike> extends BaseMapRend
   }
 
   /**
+   * Whitelist valid MapLibre/Mapbox style-spec layer keys so non-spec metadata
+   * (such as visible, opacity, bounds, beforeId, or null filter) never fails
+   * style validation during addLayer or restoreState.
+   */
+  protected sanitizeStyleLayerSpec(kwargs: Record<string, unknown>): Record<string, unknown> {
+    const specKeys = [
+      'id',
+      'type',
+      'source',
+      'source-layer',
+      'slot',
+      'ref',
+      'minzoom',
+      'maxzoom',
+      'layout',
+      'paint',
+      'metadata',
+    ] as const;
+    const layerSpec: Record<string, unknown> = {};
+    for (const key of specKeys) {
+      if (kwargs[key] !== undefined && kwargs[key] !== null) {
+        layerSpec[key] = kwargs[key];
+      }
+    }
+    if (Array.isArray(kwargs.filter)) {
+      layerSpec.filter = kwargs.filter;
+    }
+    if (kwargs.visible === false) {
+      const existingLayout =
+        layerSpec.layout && typeof layerSpec.layout === 'object'
+          ? { ...(layerSpec.layout as Record<string, unknown>) }
+          : {};
+      existingLayout.visibility = 'none';
+      layerSpec.layout = existingLayout;
+    }
+    return layerSpec;
+  }
+
+  /**
    * Return the list of lazy-loaded plugins currently active in this runtime.
    */
   public getLoadedPlugins(): string[] {

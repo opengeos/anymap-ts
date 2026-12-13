@@ -62,8 +62,11 @@ def normalize_stream_feature(item: Any) -> dict[str, Any] | None:
 class StreamLayerHandle:
     """Handle for pushing live features and trails into a streaming map layer.
 
-    Maintains a bounded ring buffer (`max_features`) and optional per-entity
-    coordinate trails (`trail_length`) when `id_field` is specified.
+    Maintains a bounded ring buffer (``max_features``) and optional per-entity
+    coordinate trails (``trail_length``) when ``id_field`` is specified. Also
+    exposes core fluent layer operations (``show``, ``hide``, ``set_opacity``,
+    ``set_visibility``, ``exists``, ``config``) and string equality with its
+    ``layer_id``.
     """
 
     def __init__(
@@ -75,13 +78,70 @@ class StreamLayerHandle:
         id_field: str | None = None,
     ) -> None:
         self._widget = widget
-        self.layer_id = layer_id
+        self.layer_id = str(layer_id)
         self.max_features = max(1, int(max_features))
         self.trail_length = max(0, int(trail_length))
         self.id_field = id_field
         self._features: deque[dict[str, Any]] = deque(maxlen=self.max_features)
         self._by_id: dict[str, dict[str, Any]] = {}
         self._trails: dict[str, deque[list[float]]] = {}
+
+    @property
+    def id(self) -> str:
+        """The underlying layer identifier."""
+        return self.layer_id
+
+    @property
+    def exists(self) -> bool:
+        """Whether this stream layer is currently registered on the parent widget."""
+        layers = getattr(self._widget, "_layers", {})
+        return isinstance(layers, dict) and self.layer_id in layers
+
+    @property
+    def config(self) -> dict[str, Any] | None:
+        """Current layer metadata stored on the widget, if available."""
+        layers = getattr(self._widget, "_layers", {})
+        if isinstance(layers, dict) and self.layer_id in layers:
+            val = layers.get(self.layer_id)
+            return dict(val) if isinstance(val, dict) else None
+        return None
+
+    def set_visibility(self, visible: bool) -> StreamLayerHandle:
+        """Show or hide this stream layer."""
+        if hasattr(self._widget, "set_visibility"):
+            self._widget.set_visibility(self.layer_id, visible)
+        else:
+            self._widget.call_js_method("setVisibility", self.layer_id, visible)
+        return self
+
+    def show(self) -> StreamLayerHandle:
+        """Make this stream layer visible."""
+        return self.set_visibility(True)
+
+    def hide(self) -> StreamLayerHandle:
+        """Hide this stream layer."""
+        return self.set_visibility(False)
+
+    def set_opacity(self, opacity: float) -> StreamLayerHandle:
+        """Set stream layer opacity between 0.0 and 1.0."""
+        if hasattr(self._widget, "set_opacity"):
+            self._widget.set_opacity(self.layer_id, opacity)
+        else:
+            self._widget.call_js_method("setOpacity", self.layer_id, opacity)
+        return self
+
+    def __str__(self) -> str:
+        return self.layer_id
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, StreamLayerHandle):
+            return self.layer_id == other.layer_id and self._widget is other._widget
+        if isinstance(other, str):
+            return self.layer_id == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.layer_id)
 
     @property
     def count(self) -> int:

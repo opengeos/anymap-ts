@@ -28,14 +28,15 @@ export class StateManager {
    */
   addLayer(layerId: string, config: LayerConfig | { id?: string; type: string; source?: string }): void {
     const extra = config as unknown as Record<string, unknown>;
+    const layout = extra.layout as Record<string, unknown> | undefined;
     const layerState: LayerState = {
       ...extra,
       id: (extra.id as string) || layerId,
       type: String(extra.type ?? ''),
       source: String(extra.source ?? ''),
       paint: extra.paint as Record<string, unknown> | undefined,
-      layout: extra.layout as Record<string, unknown> | undefined,
-      visible: extra.visible !== false,
+      layout,
+      visible: extra.visible !== false && layout?.visibility !== 'none',
       opacity: typeof extra.opacity === 'number' ? extra.opacity : 1,
     };
     this.layers.set(layerId, layerState);
@@ -54,7 +55,14 @@ export class StateManager {
   setLayerVisibility(layerId: string, visible: boolean): void {
     const existing = this.layers.get(layerId);
     if (existing) {
-      this.layers.set(layerId, { ...existing, visible });
+      const updatedLayout = existing.layout
+        ? { ...existing.layout, visibility: visible ? 'visible' : 'none' }
+        : undefined;
+      this.layers.set(layerId, {
+        ...existing,
+        visible,
+        ...(updatedLayout ? { layout: updatedLayout } : {}),
+      });
     }
   }
 

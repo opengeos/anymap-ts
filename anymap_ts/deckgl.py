@@ -13,6 +13,7 @@ import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
 from .mixins import DataPipelineMixin, GLDeckOverlayMixin
 from .ogc import OGCMixin
 from .utils import gdf_to_geojson, get_choropleth_colors, to_geojson
@@ -429,7 +430,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         opacity: float = 0.8,
         fit_bounds: bool = False,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a GeoJSON layer for rendering GeoJSON features.
 
         Args:
@@ -494,6 +495,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **self._deck_layers,
             layer_id: {"type": "GeoJsonLayer", "id": layer_id},
         }
+        return self.layer(layer_id)
 
     def add_vector(
         self,
@@ -572,7 +574,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         animate: bool = True,
         animation_speed: float = 30,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a trips layer for animated path visualization.
 
         Args:
@@ -624,6 +626,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **self._deck_layers,
             layer_id: {"type": "TripsLayer", "id": layer_id},
         }
+        return self.layer(layer_id)
 
     def set_trips_time(self, layer_id: str, current_time: float) -> None:
         """Set the current timestamp of a TripsLayer."""

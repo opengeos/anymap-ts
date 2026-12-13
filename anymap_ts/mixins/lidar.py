@@ -1,17 +1,32 @@
-# mypy: disable-error-code="attr-defined,has-type"
 """Shared LiDAR point cloud mixin for MapLibreMap and MapboxMap."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..handles import LayerHandle
+from ..typing import ControlPosition
 
 
 class LidarMixin:
     """LiDAR point cloud methods shared by MapLibreMap and MapboxMap."""
 
+    if TYPE_CHECKING:
+        _controls: dict[str, Any]
+        _layers: dict[str, Any]
+
+        def _next_id(self, prefix: str, sep: str = "-") -> str: ...
+        def _add_to_layer_dict(
+            self, layer_id: str, category: str = "Overlays"
+        ) -> None: ...
+        def _remove_from_layer_dict(self, layer_id: str) -> None: ...
+        def call_js_method(self, method: str, *args: Any, **kwargs: Any) -> None: ...
+        def layer(self, layer_id: str) -> LayerHandle: ...
+
     def add_lidar_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         title: str = "LiDAR Viewer",
         point_size: float = 2,
@@ -85,8 +100,8 @@ class LidarMixin:
         auto_zoom: bool = True,
         streaming_mode: bool = True,
         point_budget: int = 1000000,
-        **kwargs,
-    ) -> None:
+        **kwargs: Any,
+    ) -> LayerHandle:
         """Load and display a LiDAR file from URL or local path.
 
         Supports LAS, LAZ, and COPC (Cloud-Optimized Point Cloud) formats.
@@ -172,6 +187,7 @@ class LidarMixin:
             },
         }
         self._add_to_layer_dict(layer_id, "LiDAR")
+        return self.layer(layer_id)
 
     def remove_lidar_layer(self, layer_id: str | None = None) -> None:
         """Remove a LiDAR layer.
@@ -180,12 +196,13 @@ class LidarMixin:
             layer_id: Layer identifier to remove. If None, removes all LiDAR layers.
         """
         if layer_id:
-            if layer_id in self._layers:
+            lid = str(layer_id)
+            if lid in self._layers:
                 layers = dict(self._layers)
-                del layers[layer_id]
+                del layers[lid]
                 self._layers = layers
-            self._remove_from_layer_dict(layer_id)
-            self.call_js_method("removeLidarLayer", id=layer_id)
+            self._remove_from_layer_dict(lid)
+            self.call_js_method("removeLidarLayer", id=lid)
         else:
             # Remove all lidar layers
             layers = dict(self._layers)

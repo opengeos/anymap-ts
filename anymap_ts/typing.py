@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Literal, TypedDict
 
 ControlPosition = Literal[
@@ -108,8 +109,8 @@ class LegendItem(TypedDict):
     color: str
 
 
-class MapSpec(TypedDict, total=False):
-    """Declarative versioned map project specification."""
+class SerializedMapSpec(TypedDict, total=False):
+    """Serialized declarative versioned map project specification (from ``to_dict()``)."""
 
     schema_version: str
     backend: str
@@ -123,7 +124,21 @@ class MapSpec(TypedDict, total=False):
     layers: dict[str, Any]
     sources: dict[str, Any]
     controls: dict[str, Any]
+    traits: dict[str, Any]
+    js_calls: list[dict[str, Any]]
     metadata: dict[str, Any]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "MapSpec":
+        warnings.warn(
+            "anymap_ts.typing.MapSpec has been renamed to SerializedMapSpec to avoid "
+            "colliding with anymap_ts.explore.MapSpec; import SerializedMapSpec instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return SerializedMapSpec
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
@@ -134,7 +149,7 @@ __all__ = [
     "LayerType",
     "LeafletControlPosition",
     "LegendItem",
-    "MapSpec",
     "ProjectionType",
+    "SerializedMapSpec",
     "ViewState",
 ]

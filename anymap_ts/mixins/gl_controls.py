@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..typing import ColormapName, ControlPosition
+
 
 class GLControlsMixin:
     """Mixin providing shared UI controls (colorbar, search, measure, print, split, etc.)."""
@@ -19,8 +21,8 @@ class GLControlsMixin:
     def add_control(
         self,
         control_type: str,
-        position: str = "top-right",
-        **kwargs,
+        position: ControlPosition = "top-right",
+        **kwargs: Any,
     ) -> None:
         """Add a map control.
 
@@ -50,7 +52,7 @@ class GLControlsMixin:
     def add_layer_control(
         self,
         layers: list[str] | None = None,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
     ) -> None:
         """Add a layer visibility control.
@@ -82,13 +84,13 @@ class GLControlsMixin:
 
     def add_colorbar(
         self,
-        colormap: str = "viridis",
+        colormap: ColormapName | str = "viridis",
         vmin: float = 0,
         vmax: float = 1,
         label: str = "",
         units: str = "",
         orientation: str = "horizontal",
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         bar_thickness: int | None = None,
         bar_length: int | None = None,
         ticks: dict | None = None,
@@ -226,7 +228,7 @@ class GLControlsMixin:
 
     def add_search_control(
         self,
-        position: str = "top-left",
+        position: ControlPosition = "top-left",
         placeholder: str = "Search places...",
         collapsed: bool = True,
         fly_to_zoom: int = 14,
@@ -283,7 +285,7 @@ class GLControlsMixin:
 
     def add_measure_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         default_mode: str = "distance",
         distance_unit: str = "kilometers",
@@ -348,7 +350,7 @@ class GLControlsMixin:
 
     def add_print_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         format: str = "png",
         filename: str = "map-export",
@@ -409,7 +411,7 @@ class GLControlsMixin:
 
     def add_coordinates_control(
         self,
-        position: str = "bottom-left",
+        position: ControlPosition = "bottom-left",
         precision: int = 4,
     ) -> None:
         """Add a coordinates display showing cursor lat/lng.
@@ -436,7 +438,7 @@ class GLControlsMixin:
     def add_style_switcher(
         self,
         styles: dict[str, str],
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
     ) -> None:
         """Add a dropdown to switch between map styles.
 
@@ -465,7 +467,7 @@ class GLControlsMixin:
     def add_opacity_slider(
         self,
         layer_id: str,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         label: str | None = None,
     ) -> None:
         """Add a UI slider to control layer opacity.
@@ -502,7 +504,7 @@ class GLControlsMixin:
         min_value: float = 0,
         max_value: float = 100,
         step: float = 1,
-        position: str = "bottom-left",
+        position: ControlPosition = "bottom-left",
         label: str = "Time",
         auto_play: bool = False,
         interval: int = 500,
@@ -623,12 +625,12 @@ class GLControlsMixin:
 
     def add_cog_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         default_url: str | None = None,
         load_default_url: bool = False,
         default_opacity: float = 1.0,
-        default_colormap: str = "viridis",
+        default_colormap: ColormapName | str = "viridis",
         default_bands: str = "1",
         default_rescale_min: float = 0,
         default_rescale_max: float = 255,
@@ -679,7 +681,7 @@ class GLControlsMixin:
 
     def add_zarr_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         default_url: str | None = None,
         load_default_url: bool = False,
@@ -729,7 +731,7 @@ class GLControlsMixin:
 
     def add_pmtiles_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         default_url: str | None = None,
         load_default_url: bool = False,
@@ -782,7 +784,7 @@ class GLControlsMixin:
 
     def add_vector_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         default_url: str | None = None,
         load_default_url: bool = False,

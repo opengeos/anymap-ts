@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 from urllib.request import Request
 
@@ -13,6 +13,7 @@ from ._http_security import (
     read_response_bounded,
     validate_http_url_scheme,
 )
+from .handles import LayerHandle
 from .utils import _FETCH_URL_VALIDATOR
 
 
@@ -266,6 +267,10 @@ def overture_maps_pmtiles_url(
 class OGCMixin:
     """Mixin adding OGC API, WFS, ArcGIS REST, Overpass, and Overture Maps loaders."""
 
+    if TYPE_CHECKING:
+
+        def layer(self, layer_id: str) -> LayerHandle: ...
+
     def add_ogc_features(
         self,
         base_url: str,
@@ -275,14 +280,14 @@ class OGCMixin:
         limit: int = 100,
         filter_cql: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Fetch and add an OGC API - Features collection."""
         layer_id: str = name or self._next_id(f"ogc-{collection}")  # type: ignore[attr-defined]
         fc = fetch_ogc_features(
             base_url, collection, bbox=bbox, limit=limit, filter_cql=filter_cql
         )
         self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return layer_id
+        return self.layer(layer_id)
 
     def add_ogc_tiles(
         self,
@@ -292,12 +297,12 @@ class OGCMixin:
         tile_matrix_set: str = "WebMercatorQuad",
         tile_format: str = "png",
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an OGC API - Tiles XYZ tile layer."""
         layer_id: str = name or self._next_id(f"ogc-tiles-{collection}")  # type: ignore[attr-defined]
         url = ogc_tiles_url(base_url, collection, tile_matrix_set, tile_format)
         self.add_tile_layer(url, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return layer_id
+        return self.layer(layer_id)
 
     def add_wfs_layer(
         self,
@@ -308,14 +313,14 @@ class OGCMixin:
         max_features: int = 500,
         version: str = "2.0.0",
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Fetch and add an OGC WFS vector layer."""
         layer_id: str = name or self._next_id("wfs")  # type: ignore[attr-defined]
         fc = fetch_wfs_features(
             url, type_name, bbox=bbox, max_features=max_features, version=version
         )
         self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return layer_id
+        return self.layer(layer_id)
 
     def add_arcgis_layer(
         self,
@@ -325,7 +330,7 @@ class OGCMixin:
         bbox: list[float] | None = None,
         mode: str = "auto",
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an ArcGIS REST FeatureServer, MapServer, or ImageServer layer."""
         layer_id: str = name or self._next_id("arcgis")  # type: ignore[attr-defined]
         lower = service_url.lower()
@@ -340,7 +345,7 @@ class OGCMixin:
         else:
             fc = fetch_arcgis_features(service_url, where=where, bbox=bbox)
             self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return layer_id
+        return self.layer(layer_id)
 
     def add_osm_overpass(
         self,
@@ -348,12 +353,12 @@ class OGCMixin:
         bbox: list[float],
         name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Query OpenStreetMap via Overpass API and add matching features."""
         layer_id: str = name or self._next_id("osm")  # type: ignore[attr-defined]
         fc = fetch_osm_overpass(tags, bbox)
         self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return layer_id
+        return self.layer(layer_id)
 
     def add_overture_layer(
         self,
@@ -361,7 +366,7 @@ class OGCMixin:
         release: str = "2026-01-21.0",
         name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an Overture Maps PMTiles vector layer (on GL backends)."""
         layer_id: str = name or self._next_id(f"overture-{theme}")  # type: ignore[attr-defined]
         url = overture_maps_pmtiles_url(theme=theme, release=release)
@@ -369,7 +374,7 @@ class OGCMixin:
             self.add_pmtiles_layer(url, layer_id=layer_id, **kwargs)  # type: ignore[attr-defined]
         else:
             self.call_js_method("addPMTilesLayer", url=url, id=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return layer_id
+        return self.layer(layer_id)
 
 
 __all__ = [
