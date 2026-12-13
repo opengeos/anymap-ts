@@ -256,7 +256,11 @@ class TestCrossBackendParity:
         assert m_ml._js_calls[-1]["kwargs"]["isBase64"] is False
 
     def test_cdn_asset_paths_wired_for_split_backends(self) -> None:
-        assert DeckGLMap._cdn_asset_paths() == ("cdn/deckgl.js", "deckgl.css", "deckgl.js")
+        assert DeckGLMap._cdn_asset_paths() == (
+            "cdn/deckgl.js",
+            "deckgl.css",
+            "deckgl.js",
+        )
         assert PotreeViewer._cdn_asset_paths() == ("cdn/potree.js", None, "potree.js")
         assert OpenLayersMap._cdn_asset_paths() == (
             "cdn/openlayers.js",

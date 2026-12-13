@@ -112,9 +112,9 @@ def main() -> int:
     test_init_text = (REPO_ROOT / "tests" / "python" / "test_init.py").read_text(
         encoding="utf-8"
     )
-    bundle_budget_text = (
-        REPO_ROOT / "scripts" / "check_bundle_size.mjs"
-    ).read_text(encoding="utf-8")
+    bundle_budget_text = (REPO_ROOT / "scripts" / "check_bundle_size.mjs").read_text(
+        encoding="utf-8"
+    )
 
     for backend in sorted(BACKEND_CAPABILITIES):
         cls_name = BACKEND_WIDGET_CLASSES.get(backend)
@@ -128,7 +128,10 @@ def main() -> int:
             )
 
         bundle_key = f"'{backend}.js'"
-        if bundle_key not in bundle_budget_text and f'"{backend}.js"' not in bundle_budget_text:
+        if (
+            bundle_key not in bundle_budget_text
+            and f'"{backend}.js"' not in bundle_budget_text
+        ):
             errors.append(
                 f"Backend {backend!r} ({backend}.js) missing from scripts/check_bundle_size.mjs"
             )
