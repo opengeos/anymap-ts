@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import inspect
 import uuid
 import warnings
 from pathlib import Path
 from typing import Any
 
-from ..adapters import geoparquet_to_geojson, xarray_to_image_overlay
+from ..adapters import geoparquet_to_geojson
 from ..geoarrow import pack_geoarrow
-from ..raster_math import band_math_to_image_overlay, compute_band_math
-from ..stac import build_zarr_scrubber_config, search_stac_catalog
+from ..stac import build_zarr_scrubber_config
 from ..streaming import StreamLayerHandle
 from ..utils import to_geojson
 from ..vector_tiles import (
@@ -19,9 +17,10 @@ from ..vector_tiles import (
     register_local_vector_layer,
     unregister_local_vector_layer,
 )
+from .raster_overlay import RasterOverlayMixin
 
 
-class DataPipelineMixin:
+class DataPipelineMixin(RasterOverlayMixin):
     """Mixin adding high-performance columnar and cloud-native data methods.
 
     Expected to be mixed into :class:`~anymap_ts.base.MapWidget` subclasses
@@ -397,69 +396,6 @@ class DataPipelineMixin:
         }
         return layer_id
 
-    def add_xarray(
-        self,
-        da: Any,
-        name: str | None = None,
-        colormap: str = "viridis",
-        vmin: float | None = None,
-        vmax: float | None = None,
-        nodata: float | None = None,
-        indexes: list[int] | int | None = None,
-        opacity: float = 0.85,
-        fit_bounds: bool = True,
-        **kwargs: Any,
-    ) -> str:
-        """Render an in-memory ``xarray.DataArray`` directly as a georeferenced overlay.
-
-        Requires no external tile server. Converts the DataArray to a base64
-        PNG image overlay with WGS84 coordinates.
-        """
-        layer_id: str = name or self._next_id("xarray")  # type: ignore[attr-defined]
-        data_url, bounds = xarray_to_image_overlay(
-            da,
-            colormap=colormap,
-            vmin=vmin,
-            vmax=vmax,
-            nodata=nodata,
-            indexes=indexes,
-        )
-        west, south, east, north = bounds
-        if hasattr(self, "add_image_layer"):
-            # MapLibre/Mapbox take 4 corners [TL, TR, BR, BL]
-            coordinates = [
-                [west, north],
-                [east, north],
-                [east, south],
-                [west, south],
-            ]
-            self.add_image_layer(  # type: ignore[attr-defined]
-                url=data_url,
-                coordinates=coordinates,
-                name=layer_id,
-                opacity=opacity,
-                **kwargs,
-            )
-        elif hasattr(self, "add_bitmap_layer"):
-            self.add_bitmap_layer(  # type: ignore[attr-defined]
-                image=data_url,
-                bounds=bounds,
-                name=layer_id,
-                opacity=opacity,
-                **kwargs,
-            )
-        elif hasattr(self, "add_image_overlay"):
-            self.add_image_overlay(  # type: ignore[attr-defined]
-                url=data_url,
-                bounds=bounds,
-                name=layer_id,
-                opacity=opacity,
-                **kwargs,
-            )
-        if fit_bounds and hasattr(self, "fit_bounds"):
-            self.fit_bounds(bounds)  # type: ignore[attr-defined]
-        return layer_id
-
     def add_stream_layer(
         self,
         name: str | None = None,
@@ -584,67 +520,6 @@ class DataPipelineMixin:
     def remove_sql_console(self) -> None:
         """Remove the SQL Console drawer."""
         self.call_js_method("removeSqlConsole")  # type: ignore[attr-defined]
-
-    def add_band_math_layer(
-        self,
-        bands: dict[str, Any],
-        bounds: list[float] | tuple[float, float, float, float],
-        expression: str | None = None,
-        preset: str | None = None,
-        name: str | None = None,
-        colormap: str = "rdylgn",
-        vmin: float | None = None,
-        vmax: float | None = None,
-        nodata: float | None = None,
-        opacity: float = 0.85,
-        fit_bounds: bool = True,
-        **kwargs: Any,
-    ) -> str:
-        """Evaluate a safe raster band math expression or preset and render as a map overlay."""
-        layer_id: str = name or self._next_id("band-math")  # type: ignore[attr-defined]
-        computed = compute_band_math(
-            bands,
-            expression=expression,
-            preset=preset,
-            nodata=nodata,
-        )
-        data_url, norm_bounds = band_math_to_image_overlay(
-            computed, bounds=bounds, colormap=colormap, vmin=vmin, vmax=vmax
-        )
-        west, south, east, north = norm_bounds
-        if hasattr(self, "add_image_layer"):
-            coordinates = [
-                [west, north],
-                [east, north],
-                [east, south],
-                [west, south],
-            ]
-            self.add_image_layer(  # type: ignore[attr-defined]
-                url=data_url,
-                coordinates=coordinates,
-                name=layer_id,
-                opacity=opacity,
-                **kwargs,
-            )
-        elif hasattr(self, "add_bitmap_layer"):
-            self.add_bitmap_layer(  # type: ignore[attr-defined]
-                image=data_url,
-                bounds=norm_bounds,
-                name=layer_id,
-                opacity=opacity,
-                **kwargs,
-            )
-        elif hasattr(self, "add_image_overlay"):
-            self.add_image_overlay(  # type: ignore[attr-defined]
-                url=data_url,
-                bounds=norm_bounds,
-                name=layer_id,
-                opacity=opacity,
-                **kwargs,
-            )
-        if fit_bounds and hasattr(self, "fit_bounds"):
-            self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
-        return layer_id
 
     def add_gpu_band_math(
         self,
@@ -823,35 +698,3 @@ class DataPipelineMixin:
     def remove_stac_search(self) -> None:
         """Remove the STAC search panel."""
         self.call_js_method("removeStacSearch")  # type: ignore[attr-defined]
-
-    def search_stac(
-        self,
-        catalog_url: str,
-        bbox: list[float] | tuple[float, float, float, float] | None = None,
-        collections: list[str] | None = None,
-        datetime: str | None = None,
-        query: dict[str, Any] | None = None,
-        limit: int = 20,
-        name: str = "stac-results",
-        fit_bounds: bool = True,
-    ) -> dict[str, Any]:
-        """Query a STAC API in Python, add matched footprints to the map, and return GeoJSON."""
-        fc = search_stac_catalog(
-            catalog_url=catalog_url,
-            bbox=bbox,
-            collections=collections,
-            datetime=datetime,
-            query=query,
-            limit=limit,
-        )
-        add_fn = getattr(self, "add_geojson", None)
-        if callable(add_fn) and fc.get("features"):
-            params = inspect.signature(add_fn).parameters
-            supports_fit_bounds = "fit_bounds" in params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-            )
-            if supports_fit_bounds:
-                add_fn(fc, name=name, fit_bounds=fit_bounds)
-            else:
-                add_fn(fc, name=name)
-        return fc

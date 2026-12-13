@@ -10,6 +10,7 @@ import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
+from .mixins import RasterOverlayMixin
 from .utils import fetch_geojson, get_bounds, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -24,7 +25,7 @@ def get_google_maps_api_key() -> str:
     return os.environ.get("GOOGLE_MAPS_API_KEY", "")
 
 
-class GoogleMapsMap(MapWidget):
+class GoogleMapsMap(RasterOverlayMixin, MapWidget):
     """Interactive map widget powered by the Google Maps JavaScript API.
 
     Loads Google's JavaScript API dynamically at runtime using a user-supplied

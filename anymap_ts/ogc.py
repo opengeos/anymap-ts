@@ -243,8 +243,15 @@ def fetch_osm_overpass(
     timeout: int = 25,
 ) -> dict[str, Any]:
     """Query OpenStreetMap Overpass API and return a GeoJSON FeatureCollection."""
+    from urllib.parse import parse_qsl, urlsplit, urlunsplit
+
     ql = build_overpass_query(tags, bbox, timeout=timeout)
-    url = f"{endpoint}?{urlencode({'data': ql})}"
+    parts = urlsplit(endpoint)
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    params.append(("data", ql))
+    url = urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment)
+    )
     return overpass_json_to_geojson(_http_get_json(url, timeout=timeout + 5))
 
 

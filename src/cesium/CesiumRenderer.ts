@@ -38,6 +38,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   }
 
   private pendingClippingPlanes: Map<string, Cesium.ClippingPlaneCollection> = new Map();
+  private pendingImageryState: Map<string, { show?: boolean; alpha?: number }> = new Map();
 
   private isAsyncOpActive(key: string, token: number): boolean {
     return !this.destroyed && this.viewer !== null && this.pendingAsyncOps.get(key) === token;
@@ -262,6 +263,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const alpha = (kwargs.alpha as number) ?? 1;
     const opKey = `imagery:${name}`;
     const token = this.beginAsyncOp(opKey);
+    this.pendingImageryState.delete(name);
 
     try {
       let imageryProvider: Cesium.ImageryProvider;
@@ -281,11 +283,24 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         });
       } else if (kwargs.type === 'arcgis') {
         imageryProvider = await Cesium.ArcGisMapServerImageryProvider.fromUrl(url);
+      } else if (kwargs.type === 'single_tile') {
+        const bounds = kwargs.bounds as [number, number, number, number] | undefined;
+        const options: Cesium.SingleTileImageryProvider.fromUrlOptions = {};
+        if (Array.isArray(bounds) && bounds.length === 4) {
+          options.rectangle = Cesium.Rectangle.fromDegrees(
+            bounds[0],
+            bounds[1],
+            bounds[2],
+            bounds[3]
+          );
+        }
+        imageryProvider = await Cesium.SingleTileImageryProvider.fromUrl(url, options);
       } else {
         imageryProvider = new Cesium.UrlTemplateImageryProvider({ url });
       }
 
       if (!this.isAsyncOpActive(opKey, token) || !this.viewer) return;
+      this.pendingAsyncOps.delete(opKey);
 
       const existing = this.imageryLayers.get(name);
       if (existing) {
@@ -293,9 +308,18 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       }
 
       const layer = this.viewer.imageryLayers.addImageryProvider(imageryProvider);
-      layer.alpha = alpha;
+      const pending = this.pendingImageryState.get(name);
+      this.pendingImageryState.delete(name);
+      layer.alpha = pending?.alpha !== undefined ? pending.alpha : alpha;
+      if (pending?.show !== undefined) {
+        layer.show = pending.show;
+      }
       this.imageryLayers.set(name, layer);
     } catch (error) {
+      if (this.pendingAsyncOps.get(opKey) === token) {
+        this.pendingAsyncOps.delete(opKey);
+        this.pendingImageryState.delete(name);
+      }
       console.error('Error loading imagery layer:', error);
     }
   }
@@ -303,6 +327,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private handleRemoveImageryLayer(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [name] = args as [string];
     this.cancelAsyncOp(`imagery:${name}`);
+    this.pendingImageryState.delete(name);
     if (!this.viewer) return;
 
     const layer = this.imageryLayers.get(name);
@@ -576,8 +601,16 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const [name, visible] = args as [string, boolean];
 
     const imageryLayer = this.imageryLayers.get(name);
+    const hasPendingImagery = this.pendingAsyncOps.has(`imagery:${name}`);
     if (imageryLayer) {
       imageryLayer.show = visible;
+    }
+    if (hasPendingImagery) {
+      const pending = this.pendingImageryState.get(name) ?? {};
+      pending.show = visible;
+      this.pendingImageryState.set(name, pending);
+    }
+    if (imageryLayer || hasPendingImagery) {
       return;
     }
 
@@ -601,6 +634,12 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const imageryLayer = this.imageryLayers.get(name);
     if (imageryLayer) {
       imageryLayer.alpha = opacity;
+    }
+
+    if (this.pendingAsyncOps.has(`imagery:${name}`)) {
+      const pending = this.pendingImageryState.get(name) ?? {};
+      pending.alpha = opacity;
+      this.pendingImageryState.set(name, pending);
     }
   }
 
@@ -947,6 +986,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   destroy(): void {
     this.destroyed = true;
     this.pendingAsyncOps.clear();
+    this.pendingImageryState.clear();
     this.removeModelListeners();
     if (this.viewer) {
       this.viewer.destroy();

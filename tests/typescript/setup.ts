@@ -360,9 +360,11 @@ vi.mock('maplibre-gl-lidar/style.css', () => ({}));
 vi.mock('maplibre-gl/dist/maplibre-gl.css', () => ({}));
 vi.mock('../../src/styles/maplibre.css', () => ({}));
 
-// Mock window.URL.createObjectURL
-if (typeof global.URL.createObjectURL === 'undefined') {
-  global.URL.createObjectURL = vi.fn();
+// Mock window.URL.createObjectURL unconditionally (newer jsdom/vitest builds define a
+// native bridge that throws "Vitest cannot read the bytes of a jsdom Blob" on jsdom Blobs).
+global.URL.createObjectURL = vi.fn(() => 'blob:mock');
+if (typeof global.URL.revokeObjectURL === 'undefined') {
+  global.URL.revokeObjectURL = vi.fn();
 }
 
 // Mock ResizeObserver (not available in jsdom)

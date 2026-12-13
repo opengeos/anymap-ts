@@ -339,13 +339,22 @@ class MapSpec:
 
             if is_xarray_dataarray(data) or layer.kind == "raster":
                 if hasattr(widget, "add_xarray"):
-                    widget.add_xarray(
+                    added_id = widget.add_xarray(
                         data,
                         name=layer_name,
                         colormap=enc.cmap,
                         opacity=enc.opacity,
                         fit_bounds=False,
                     )
+                    layer_meta = getattr(widget, "_layers", {}).get(
+                        added_id or layer_name
+                    )
+                    if (
+                        isinstance(layer_meta, dict)
+                        and isinstance(layer_meta.get("bounds"), list)
+                        and len(layer_meta["bounds"]) == 4
+                    ):
+                        all_bounds.append([float(b) for b in layer_meta["bounds"]])
                 else:
                     warnings.warn(
                         f"Backend {type(widget).__name__} does not support raster layers "

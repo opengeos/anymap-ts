@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as html_lib
 import math
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -493,13 +494,22 @@ class PrintLayout:
             Path(filepath).write_text(svg, encoding="utf-8")
         return svg
 
-    def to_html(self, filepath: str | Path | None = None) -> str:
+    def to_html(
+        self, filepath: str | Path | None = None, *, use_capture: bool = False
+    ) -> str:
         """Render a print-ready HTML layout embedding live map iframes plus cartographic elements."""
         bounds = self._resolved_bounds()
         scale = self._scale_info()
         map_frames: list[str] = []
         for idx, m in enumerate(self.maps):
-            raw_html = m.to_html(title=f"{self.title} ({idx + 1})") or ""
+            frame_title = f"{self.title} ({idx + 1})"
+            capture_fn = (
+                getattr(m, "_to_html_for_capture", None) if use_capture else None
+            )
+            if callable(capture_fn):
+                raw_html = str(capture_fn(title=frame_title) or "")
+            else:
+                raw_html = m.to_html(title=frame_title) or ""
             srcdoc = html_lib.escape(raw_html, quote=True)
             map_frames.append(
                 f'<div class="print-cell"><iframe title="Map {idx + 1}" srcdoc="{srcdoc}"></iframe></div>'
@@ -599,6 +609,7 @@ class PrintLayout:
         *,
         wait_ms: int = 1500,
         vector_only: bool = False,
+        block_private_network: bool = False,
     ) -> Path:
         """Export the cartographic layout to PDF using Playwright or WeasyPrint.
 
@@ -607,12 +618,12 @@ class PrintLayout:
             wait_ms: Wait time in ms for live map tiles when using Playwright.
             vector_only: Render the vector SVG composition via WeasyPrint without
                 launching a browser.
+            block_private_network: Block loopback/private network requests in
+                headless Chromium when rendering HTML.
 
         Returns:
             Resolved output ``Path``.
         """
-        import tempfile
-
         out = Path(filepath).resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -621,10 +632,13 @@ class PrintLayout:
             try:
                 from .export import _render_via_playwright_python
 
-                html_doc = self.to_html()
+                html_doc = self.to_html(use_capture=True)
                 with tempfile.TemporaryDirectory(prefix="anymap_print_") as tmpdir:
                     tmp_path = Path(tmpdir) / "layout.html"
                     tmp_path.write_text(html_doc, encoding="utf-8")
+                    render_kwargs: dict[str, Any] = {}
+                    if block_private_network:
+                        render_kwargs["block_private_network"] = True
                     ok, err_detail = _render_via_playwright_python(
                         tmp_path,
                         out,
@@ -633,6 +647,7 @@ class PrintLayout:
                         device_scale_factor=1.0,
                         wait_ms=wait_ms,
                         as_pdf=True,
+                        **render_kwargs,
                     )
                 if ok:
                     return out

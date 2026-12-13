@@ -23,6 +23,7 @@ from anymap_ts.d3geo import D3GeoMap
 from anymap_ts.deckgl import DeckGLMap
 from anymap_ts.echarts import EChartsMap
 from anymap_ts.explore import Encoding, Layer, MapSpec, explore
+from anymap_ts.export import HeadlessRenderer
 from anymap_ts.geoarrow import (
     pack_geoarrow,
     pack_geoarrow_lines,
@@ -64,6 +65,7 @@ from anymap_ts.solar import (
 from anymap_ts.stac import search_stac_catalog
 from anymap_ts.storymap import StoryChapter, StoryMap
 from anymap_ts.streaming import StreamLayerHandle
+from anymap_ts.timeline import export_timeline_gif
 from anymap_ts.vector_tiles import (
     register_local_vector_layer,
     start_vector_tile_server,
@@ -85,6 +87,7 @@ __all__ = [
     "ACTION_SCHEMAS",
     "BrushLink",
     "Encoding",
+    "HeadlessRenderer",
     "Layer",
     "MapMcpServer",
     "MapSpec",
@@ -95,6 +98,7 @@ __all__ = [
     "compute_scale_bar",
     "describe_state",
     "explore",
+    "export_timeline_gif",
     "link_brushing",
     "validate_action",
     "link_maps",
