@@ -42,7 +42,7 @@ print(get_backend_capabilities("cesium"))
 | GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | Yes (+TopoJSON) | Yes (3D Extrude) | Yes | Yes (+Custom SVG) |
 | GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No |
 | GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes | No | No | No | No | No | No | No |
-| COG / Zarr / Vector Tiles / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | Vector Tiles (ArcGIS) | No | No | No | No |
+| COG / Zarr / Vector Tiles / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | VectorTileServer (no PMTiles) | No | No | No | No |
 | 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes | Yes (SceneView) | Orthographic Globe | Yes (Three.js) | Tilt/Pitch | No |
 | 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No |
 | Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI | No | No | No | No | No |

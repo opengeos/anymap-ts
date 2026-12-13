@@ -249,9 +249,13 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
             continue;
           }
           if (![west, south, east, north].every((v) => Number.isFinite(v))) continue;
-          const lng = (west + east) / 2;
+          const eastN = east < west ? east + 360 : east;
+          let lng = (west + eastN) / 2;
+          if (lng > 180 || lng < -180) {
+            lng = ((((lng + 180) % 360) + 360) % 360) - 180;
+          }
           const lat = (south + north) / 2;
-          const span = Math.max(Math.abs(east - west), Math.abs(north - south), 0.001);
+          const span = Math.max(Math.abs(eastN - west), Math.abs(north - south), 0.001);
           center = [lng, lat];
           zoom = Math.max(0, Math.min(20, Math.log2(360 / span)));
           cameraPending = true;

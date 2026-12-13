@@ -109,7 +109,7 @@ BaseMapRenderer<TMap>
   +-- EChartsRenderer         (offline Apache ECharts thematic & SVG maps)
 ```
 
-KeplerGL and Potree use standalone widget entry points (`src/keplergl/index.ts` and `src/potree/PotreeRenderer.ts`).
+KeplerGL and Potree use standalone widget entry points (`src/keplergl/index.ts` and `src/potree/PotreeViewerWidget.ts`).
 
 ## Handler Registration
 

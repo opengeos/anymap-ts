@@ -134,7 +134,7 @@ def test_arcgis_capabilities_and_explore():
     caps = get_backend_capabilities("arcgis")
     assert caps["globe_3d"] is True
     assert caps["ogc_enterprise"] is True
-    assert caps["vector_tiles_pmtiles"] is True
+    assert caps["vector_tiles_pmtiles"] is False
     assert caps["offline_bundle"] is False
 
     m = explore(_sample_fc(), backend="arcgis", basemap="osm")

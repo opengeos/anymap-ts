@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from anymap_ts import (
     BACKEND_CAPABILITIES,
     AzureMapsMap,
@@ -181,6 +183,11 @@ class TestCrossBackendParity:
         assert methods.count("removeEntity") == 2
         assert m._layers == {}
 
+        # Untracked layer IDs should be a no-op without emitting removeDataSource
+        calls_before = len(m._js_calls)
+        m.remove_layer("nonexistent-layer")
+        assert len(m._js_calls) == calls_before
+
     def test_potree_set_opacity_both_signatures(self) -> None:
         v = PotreeViewer()
         v.load_point_cloud("https://example.com/cloud.js", name="pc1")
@@ -190,12 +197,33 @@ class TestCrossBackendParity:
         assert v._js_calls[-1]["method"] == "setOpacity"
         assert v._js_calls[-1]["kwargs"] == {"opacity": 0.4, "name": "pc1"}
 
+        # Keyword cross-backend signature
+        v.set_opacity(layer_id="pc1", opacity=0.35)
+        assert v._js_calls[-1]["kwargs"] == {"opacity": 0.35, "name": "pc1"}
+
+        # Mixed positional layer_id + keyword opacity
+        v.set_opacity("pc1", opacity=0.45)
+        assert v._js_calls[-1]["kwargs"] == {"opacity": 0.45, "name": "pc1"}
+
         # Legacy (opacity, name=...) signature
         v.set_opacity(0.75, name="pc1")
         assert v._js_calls[-1]["kwargs"] == {"opacity": 0.75, "name": "pc1"}
 
+        v.set_opacity(opacity=0.6, name="pc1")
+        assert v._js_calls[-1]["kwargs"] == {"opacity": 0.6, "name": "pc1"}
+
         v.set_opacity(0.9)
         assert v._js_calls[-1]["kwargs"] == {"opacity": 0.9}
+
+        with pytest.raises(TypeError):
+            v.set_opacity("pc1")  # type: ignore[call-overload]
+        with pytest.raises(TypeError):
+            v.set_opacity(layer_id="pc1", name="pc1", opacity=0.5)  # type: ignore[call-overload]
+
+    def test_d3geo_invalid_topojson_string_raises_value_error(self) -> None:
+        d3 = D3GeoMap()
+        with pytest.raises(ValueError, match="Invalid TopoJSON string"):
+            d3.add_topojson("{not-valid-json")
 
     def test_azuremaps_add_basemap_native_style_and_xyz_fallback(self) -> None:
         m = AzureMapsMap()
@@ -275,7 +303,7 @@ class TestCrossBackendParity:
 
     def test_capabilities_reconciled(self) -> None:
         assert get_backend_capabilities("openlayers")["legend_colorbar"] is False
-        assert get_backend_capabilities("arcgis")["vector_tiles_pmtiles"] is True
+        assert get_backend_capabilities("arcgis")["vector_tiles_pmtiles"] is False
         assert len(BACKEND_CAPABILITIES) == 16
 
     def test_release_sync_script_passes(self) -> None:

@@ -265,9 +265,15 @@ class D3GeoMap(MapWidget):
         if isinstance(topology, str) and topology.startswith(("http://", "https://")):
             topo_dict = fetch_geojson(topology)
         elif isinstance(topology, str) and topology.strip().startswith("{"):
-            topo_dict = json.loads(topology)
+            try:
+                topo_dict = json.loads(topology)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid TopoJSON string: {exc}") from exc
         elif isinstance(topology, (str, Path)):
-            topo_dict = json.loads(Path(topology).read_text(encoding="utf-8"))
+            try:
+                topo_dict = json.loads(Path(topology).read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid TopoJSON file: {exc}") from exc
         else:
             topo_dict = dict(topology)
         layer_id = name or object_name or self._next_id("topojson")

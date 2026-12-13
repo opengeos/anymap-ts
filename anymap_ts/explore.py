@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import html
 import inspect
+import logging
 import re
 import warnings
 from dataclasses import asdict, dataclass, field
@@ -12,6 +13,8 @@ from typing import Any
 
 from .adapters import is_xarray_dataarray
 from .utils import get_bounds, to_geojson
+
+logger = logging.getLogger(__name__)
 
 _LNG_KEYS = ("lng", "lon", "longitude", "x")
 _LAT_KEYS = ("lat", "latitude", "y")
@@ -356,12 +359,18 @@ class MapSpec:
                 self._add_via_geoarrow(widget, data, layer_name, enc, layer.tooltip)
                 try:
                     bounds = get_bounds(data)
-                    if bounds is None:
-                        bounds = get_bounds(_coerce_to_geojson(data))
+                    if bounds is None and not isinstance(data, dict):
+                        coerced = _coerce_to_geojson(data)
+                        if coerced is not data:
+                            bounds = get_bounds(coerced)
                     if bounds:
                         all_bounds.append(list(bounds))
-                except Exception:
-                    pass
+                except (TypeError, ValueError) as exc:
+                    logger.debug(
+                        "Failed to compute bounds for geoarrow layer %r: %s",
+                        layer_name,
+                        exc,
+                    )
                 continue
 
             fc = _coerce_to_geojson(data)

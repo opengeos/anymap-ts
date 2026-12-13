@@ -424,6 +424,8 @@ class CesiumMap(MapWidget):
         """
         meta = self._layers.get(layer_id)
         layer_type = meta.get("type") if isinstance(meta, dict) else None
+        if layer_type is None:
+            return
         if layer_type == "imagery":
             self.remove_imagery_layer(layer_id)
         elif layer_type == "3dtiles":
@@ -434,8 +436,6 @@ class CesiumMap(MapWidget):
             isinstance(layer_type, str) and layer_type.startswith("entity")
         ):
             self.remove_entity(layer_id)
-        else:
-            self.remove_data_source(layer_id)
 
     def set_visibility(self, name: str, visible: bool) -> None:
         """Set layer visibility.

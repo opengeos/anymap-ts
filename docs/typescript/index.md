@@ -28,7 +28,7 @@ Each map type has a corresponding TypeScript renderer that:
 | `DeckGLRenderer` | Standalone DeckGL (`@deck.gl/core`) | `src/deckgl/DeckGLRenderer.ts` |
 | `CesiumRenderer` | Cesium | `src/cesium/CesiumRenderer.ts` |
 | `KeplerGL` widget | Kepler.gl | `src/keplergl/index.ts` |
-| `PotreeRenderer` | Potree (`potree-core`) | `src/potree/PotreeRenderer.ts` |
+| `PotreeViewerWidget` | Potree (`potree-core`) | `src/potree/PotreeViewerWidget.ts` |
 | `GeoLibreRenderer` | GeoLibre (iframe bridge) | `src/geolibre/GeoLibreRenderer.ts` |
 | `GoogleMapsRenderer` | Google Maps JS API | `src/googlemaps/GoogleMapsRenderer.ts` |
 | `RustGISRenderer` | RustGIS (iframe bridge) | `src/rustgis/RustGISRenderer.ts` |

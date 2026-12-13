@@ -626,9 +626,13 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       return;
     }
     if (![west, south, east, north].every((v) => Number.isFinite(v))) return;
-    const lng = (west + east) / 2;
+    const eastN = east < west ? east + 360 : east;
+    let lng = (west + eastN) / 2;
+    if (lng > 180 || lng < -180) {
+      lng = ((((lng + 180) % 360) + 360) % 360) - 180;
+    }
     const lat = (south + north) / 2;
-    const maxSpan = Math.max(Math.abs(east - west), Math.abs(north - south), 0.01);
+    const maxSpan = Math.max(Math.abs(eastN - west), Math.abs(north - south), 0.01);
     const zoom = Math.max(0, Math.min(12, Math.log2(360 / maxSpan)));
     const altitude = zoomToAltitude(zoom);
     const duration = Number.isFinite(toFiniteNumber(kwargs.duration))

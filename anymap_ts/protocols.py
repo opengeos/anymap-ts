@@ -332,7 +332,7 @@ BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
     "arcgis": {
         "basemaps": True,
         "vector_geojson": True,
-        "vector_tiles_pmtiles": True,
+        "vector_tiles_pmtiles": False,
         "geoarrow_binary": False,
         "geoparquet_duckdb": False,
         "cog_raster": False,
