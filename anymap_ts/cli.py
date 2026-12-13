@@ -8,9 +8,14 @@ import hashlib
 import json
 import shutil
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Any
+
+from ._http_security import (
+    open_validated_url,
+    read_response_bounded,
+    validate_http_url_scheme,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB per remote file
@@ -136,21 +141,10 @@ def _read_url_bounded(
     timeout: float = 30.0,
     max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) -> bytes:
-    """Read a remote URL into bytes while enforcing a hard size cap."""
-    chunks: list[bytes] = []
-    total = 0
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(
-                    f"Remote asset {url!r} exceeded maximum allowed size of {max_bytes} bytes."
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
+    """Read a remote HTTP(S) URL into bytes while enforcing a hard size cap."""
+    safe_url = validate_http_url_scheme(url)
+    with open_validated_url(safe_url, timeout=timeout) as resp:
+        return read_response_bounded(resp, max_bytes=max_bytes)
 
 
 def _stream_url_to_file(
@@ -160,12 +154,16 @@ def _stream_url_to_file(
     timeout: float = 30.0,
     max_bytes: int | None = None,
 ) -> int:
-    """Stream a remote URL directly to disk in chunks without buffering it in memory."""
+    """Stream a remote HTTP(S) URL directly to disk in chunks without buffering it in memory."""
+    safe_url = validate_http_url_scheme(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     total = 0
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp, tmp.open("wb") as fh:
+        with (
+            open_validated_url(safe_url, timeout=timeout) as resp,
+            tmp.open("wb") as fh,
+        ):
             while True:
                 chunk = resp.read(262144)
                 if not chunk:
@@ -355,6 +353,7 @@ def download_assets(
                     remote_dest.write_bytes(payload)
 
     if pmtiles_url:
+        safe_pmtiles_url = validate_http_url_scheme(pmtiles_url)
         rel_pmtiles = "pmtiles/basemap.pmtiles"
         copied.append(rel_pmtiles)
         if not dry_run:
@@ -364,7 +363,7 @@ def download_assets(
                     f"Unsafe PMTiles destination path {rel_pmtiles!r} (resolves outside {root})."
                 )
             _stream_url_to_file(
-                pmtiles_url,
+                safe_pmtiles_url,
                 pmtiles_dest,
                 timeout=timeout,
                 max_bytes=max_pmtiles_bytes,

@@ -16,11 +16,11 @@ Run directly via::
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import contextlib
 import html as html_lib
 import inspect
-import ipaddress
 import json
 import os
 import socket
@@ -29,10 +29,18 @@ import tempfile
 import threading
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from ._http_security import (
+    LOOPBACK_HOSTS,
+    is_loopback_host,
+    validate_loopback_host_header,
+    validate_loopback_origin,
+    validate_public_http_url,
+)
 from ._version import __version__
 from .ai_control import (
     ACTION_SCHEMAS,
@@ -48,13 +56,15 @@ from .base import (
     _redact_url_secrets,
 )
 from .basemaps import BASEMAP_SHORTCUTS, MAPLIBRE_STYLES, get_basemap_names
-from .explore import explore
+from .explore import EXPLORE_SUPPORTED_BACKENDS, explore
+from .export import build_cartographic_html
 from .protocols import BACKEND_CAPABILITIES, recommend_backend
 from .utils import _FETCH_URL_VALIDATOR
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
-LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB
+MIN_IMAGE_DIM = 64
+MAX_IMAGE_DIM = 4096
 
 SERVER_INSTRUCTIONS = (
     "anymap-ts MCP server manages interactive geospatial maps across 16 mapping "
@@ -70,83 +80,17 @@ SERVER_INSTRUCTIONS = (
 
 def _is_loopback_origin(origin: str) -> bool:
     """Return True if an HTTP Origin header refers strictly to a loopback host."""
-    try:
-        parsed = urllib.parse.urlparse(origin)
-    except ValueError:
-        return False
-    if parsed.scheme not in {"http", "https"}:
-        return False
-    host = (parsed.hostname or "").lower()
-    return host in LOOPBACK_HOSTS
+    return validate_loopback_origin(origin)
 
 
 def _is_loopback_host_header(host_header: str) -> bool:
     """Return True if an HTTP Host header refers strictly to a loopback host."""
-    raw = host_header.strip()
-    if not raw:
-        return False
-    try:
-        parsed = urllib.parse.urlparse(f"http://{raw}")
-    except ValueError:
-        return False
-    host = (parsed.hostname or "").lower()
-    return host in LOOPBACK_HOSTS
+    return validate_loopback_host_header(host_header)
 
 
 def _validate_remote_url(url: str) -> str:
     """Reject loopback, private, link-local, or cloud-metadata HTTP(S) targets (SSRF guard)."""
-    parsed = urllib.parse.urlparse(url)
-    host = (parsed.hostname or "").strip().lower()
-    if not host:
-        raise ValueError(f"URL {url!r} must include a valid host")
-    if (
-        host in LOOPBACK_HOSTS
-        or host == "metadata.google.internal"
-        or host.endswith(".local")
-        or host.endswith(".internal")
-    ):
-        raise ValueError(
-            f"Remote URL host {host!r} targets a loopback or internal address and is not allowed over MCP"
-        )
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        ip = None
-    if ip is not None:
-        if (
-            ip.is_loopback
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise ValueError(
-                f"Remote URL IP {host!r} targets a private or non-public network and is not allowed over MCP"
-            )
-    else:
-        try:
-            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-        except OSError:
-            infos = []
-        for info in infos:
-            addr = str(info[4][0]).split("%")[0]
-            try:
-                resolved_ip = ipaddress.ip_address(addr)
-            except ValueError:
-                continue
-            if (
-                resolved_ip.is_loopback
-                or resolved_ip.is_private
-                or resolved_ip.is_link_local
-                or resolved_ip.is_multicast
-                or resolved_ip.is_reserved
-                or resolved_ip.is_unspecified
-            ):
-                raise ValueError(
-                    f"Remote URL host {host!r} resolves to non-public IP {addr!r} and is not allowed over MCP"
-                )
-    return url
+    return validate_public_http_url(url, require_dns=False)
 
 
 def _safe_map_id(map_id: str) -> str:
@@ -211,19 +155,99 @@ class MapMcpServer:
             raise ValueError("data: and blob: URLs are not allowed over MCP")
         return str(self._resolve_workspace_path(cleaned))
 
-    _GEOJSON_TYPES: frozenset[str] = frozenset(
-        {
-            "FeatureCollection",
-            "Feature",
-            "Point",
-            "MultiPoint",
-            "LineString",
-            "MultiLineString",
-            "Polygon",
-            "MultiPolygon",
-            "GeometryCollection",
-        }
+    _URL_SCHEME_PREFIXES: tuple[str, ...] = (
+        "http://",
+        "https://",
+        "file:",
+        "javascript:",
+        "vbscript:",
+        "data:",
+        "blob:",
     )
+
+    @classmethod
+    def _sanitize_inline_string(cls, raw: str, *, context: str = "MCP") -> str:
+        """Reject disallowed URL schemes and validate HTTP(S) URLs on arbitrary string fields."""
+        cleaned = raw.strip()
+        low = cleaned.lower()
+        if low.startswith("file:"):
+            raise ValueError(f"file:// URLs are not allowed in {context}")
+        if low.startswith(("javascript:", "vbscript:", "data:", "blob:")):
+            raise ValueError(
+                f"Script, data:, and blob: URLs are not allowed in {context}"
+            )
+        if low.startswith(("http://", "https://")):
+            return _validate_remote_url(cleaned)
+        return raw
+
+    def _sanitize_nested_value(self, obj: Any, *, context: str = "MCP") -> Any:
+        """Recursively sanitize nested dicts/lists while preserving genuine GeoJSON Feature properties."""
+        url_keys = {
+            "url",
+            "project_url",
+            "app_url",
+            "tile_url",
+            "tiles",
+            "pmtiles_url",
+            "asset_base_url",
+            "portal_url",
+            "globe_image_url",
+            "bump_image_url",
+            "background_image_url",
+            "sprite",
+            "glyphs",
+        }
+        path_keys = {
+            "data",
+            "initial_data",
+            "project",
+            "geojson",
+            "file",
+            "filepath",
+            "path",
+        }
+
+        if isinstance(obj, list):
+            return [self._sanitize_nested_value(item, context=context) for item in obj]
+        if isinstance(obj, dict):
+            is_feature = obj.get("type") == "Feature" and "geometry" in obj
+            out: dict[str, Any] = {}
+            for k, v in obj.items():
+                if is_feature and k == "properties" and isinstance(v, dict):
+                    out[k] = v
+                    continue
+                kl = str(k).lower()
+                if (
+                    (kl in url_keys or kl.endswith("_url"))
+                    and isinstance(v, str)
+                    and v.strip()
+                ):
+                    out[k] = self._sanitize_url_param(v)
+                elif kl == "tiles" and isinstance(v, list):
+                    out[k] = [
+                        (
+                            self._sanitize_url_param(t)
+                            if isinstance(t, str)
+                            else self._sanitize_nested_value(t, context=context)
+                        )
+                        for t in v
+                    ]
+                elif kl in path_keys and isinstance(v, (str, dict, list)):
+                    out[k] = self._sanitize_data_param(v)
+                elif kl == "style":
+                    if isinstance(v, str) and v.strip():
+                        if v.strip().lower().startswith(self._URL_SCHEME_PREFIXES):
+                            out[k] = self._sanitize_url_param(v)
+                        else:
+                            out[k] = v
+                    else:
+                        out[k] = self._sanitize_nested_value(v, context=context)
+                else:
+                    out[k] = self._sanitize_nested_value(v, context=context)
+            return out
+        if isinstance(obj, str):
+            return self._sanitize_inline_string(obj, context=context)
+        return obj
 
     def _sanitize_data_param(self, raw_data: Any) -> Any:
         """Confine local file paths and validate URLs inside ``data`` without mutating GeoJSON properties."""
@@ -257,76 +281,16 @@ class MapMcpServer:
                 for item in raw_data
             ]
         if isinstance(raw_data, dict):
-            # Preserve GeoJSON Feature / FeatureCollection / Geometry objects intact
-            # (never rewrite user attributes inside feature properties).
-            if raw_data.get("type") in self._GEOJSON_TYPES:
-                return raw_data
-            url_keys = {"url", "tile_url", "project_url", "app_url", "pmtiles_url"}
-            path_keys = {"file", "filepath", "path", "project"}
-            out: dict[str, Any] = {}
-            for k, v in raw_data.items():
-                kl = str(k).lower()
-                if kl == "properties":
-                    out[k] = v
-                elif kl in url_keys and isinstance(v, str) and v.strip():
-                    out[k] = self._sanitize_url_param(v)
-                elif kl in path_keys and isinstance(v, str) and v.strip():
-                    out[k] = self._sanitize_data_param(v)
-                elif kl == "data" and isinstance(v, (str, dict, list)):
-                    out[k] = self._sanitize_data_param(v)
-                else:
-                    out[k] = v
-            return out
+            return self._sanitize_nested_value(raw_data, context="MCP data")
         return raw_data
 
     def _sanitize_project_spec(self, spec: Any) -> dict[str, Any]:
         """Validate URL and path fields inside a loaded ``.anymap.json`` project spec."""
         if not isinstance(spec, dict):
             raise ValueError("Project spec must be a JSON object")
-
-        url_keys = {"url", "project_url", "app_url", "tile_url", "tiles", "pmtiles_url"}
-        path_keys = {"data", "project", "geojson", "file", "filepath", "path"}
-
-        def _walk(obj: Any) -> Any:
-            if isinstance(obj, list):
-                return [_walk(item) for item in obj]
-            if isinstance(obj, dict):
-                # Do not rewrite user feature attributes inside GeoJSON objects
-                if obj.get("type") in self._GEOJSON_TYPES:
-                    return obj
-                out: dict[str, Any] = {}
-                for k, v in obj.items():
-                    kl = str(k).lower()
-                    if kl == "properties":
-                        out[k] = v
-                    elif kl in url_keys and isinstance(v, str) and v.strip():
-                        out[k] = self._sanitize_url_param(v)
-                    elif kl == "tiles" and isinstance(v, list):
-                        out[k] = [
-                            self._sanitize_url_param(t) if isinstance(t, str) else t
-                            for t in v
-                        ]
-                    elif kl in path_keys and isinstance(v, (str, dict, list)):
-                        out[k] = self._sanitize_data_param(v)
-                    else:
-                        out[k] = _walk(v)
-                return out
-            if isinstance(obj, str):
-                cleaned = obj.strip()
-                low = cleaned.lower()
-                if low.startswith("file:"):
-                    raise ValueError(
-                        "file:// URLs are not allowed in MCP project specs"
-                    )
-                if low.startswith(("javascript:", "vbscript:", "data:", "blob:")):
-                    raise ValueError(
-                        "Script, data:, and blob: URLs are not allowed in MCP project specs"
-                    )
-                if low.startswith(("http://", "https://")):
-                    return _validate_remote_url(cleaned)
-            return obj
-
-        sanitized = _walk(spec)
+        if "type" in spec:
+            raise ValueError("Project spec root must not contain a 'type' key")
+        sanitized = self._sanitize_nested_value(spec, context="MCP project specs")
         if not isinstance(sanitized, dict):
             raise ValueError("Project spec must be a JSON object")
         return sanitized
@@ -422,9 +386,28 @@ class MapMcpServer:
             "azure_key",
             "secret",
             "password",
+            "allow_custom_assets",
+            "plugins",
         }
-        file_option_keys = {"project", "data", "geojson", "file", "filepath", "path"}
-        url_option_keys = {"url", "project_url", "app_url"}
+        file_option_keys = {
+            "project",
+            "data",
+            "initial_data",
+            "geojson",
+            "file",
+            "filepath",
+            "path",
+        }
+        url_option_keys = {
+            "url",
+            "project_url",
+            "app_url",
+            "asset_base_url",
+            "portal_url",
+            "globe_image_url",
+            "bump_image_url",
+            "background_image_url",
+        }
         for opt_key, opt_val in (options or {}).items():
             if not isinstance(opt_key, str) or not opt_key.strip():
                 raise ValueError("Option keys must be non-empty strings")
@@ -434,6 +417,8 @@ class MapMcpServer:
                 )
             norm_key = opt_key.strip().lower()
             if norm_key in blocked_keys:
+                if norm_key in {"allow_custom_assets", "plugins"}:
+                    raise ValueError(f"Option {opt_key!r} is not allowed over MCP.")
                 raise ValueError(
                     f"Passing secret parameter {opt_key!r} over MCP is not allowed; "
                     "configure provider credentials via environment variables instead."
@@ -447,29 +432,56 @@ class MapMcpServer:
                 )
             if norm_key in file_option_keys:
                 opt_val = self._sanitize_data_param(opt_val)
-            elif norm_key in url_option_keys:
-                opt_val = self._sanitize_url_param(opt_val)
+            elif norm_key in url_option_keys or norm_key.endswith("_url"):
+                if isinstance(opt_val, str) and not opt_val.strip():
+                    opt_val = ""
+                elif opt_val is not None:
+                    opt_val = self._sanitize_url_param(opt_val)
+            elif norm_key == "style":
+                if isinstance(opt_val, str) and opt_val.strip():
+                    if opt_val.strip().lower().startswith(self._URL_SCHEME_PREFIXES):
+                        opt_val = self._sanitize_url_param(opt_val)
+                elif isinstance(opt_val, dict):
+                    opt_val = self._sanitize_nested_value(opt_val, context="MCP style")
             kwargs[opt_key] = opt_val
         return cls(**kwargs)
 
-    @staticmethod
-    def _has_redacted_credentials(widget: Any) -> bool:
+    _DIRECT_SECRET_TRAITS: tuple[str, ...] = (
+        "access_token",
+        "mapbox_token",
+        "api_key",
+        "subscription_key",
+    )
+
+    _REDACTABLE_STATE_TRAITS: tuple[str, ...] = (
+        "_js_calls",
+        "_layers",
+        "_sources",
+        "_controls",
+        "_plugins",
+        "project_data",
+        "extra_params",
+        "initial_data",
+        "project_url",
+        "app_url",
+        "portal_url",
+        "globe_image_url",
+        "bump_image_url",
+        "background_image_url",
+        "style",
+    )
+
+    @classmethod
+    def _has_redacted_credentials(cls, widget: Any) -> bool:
         """Return True if any live widget trait contains credentials that redaction alters."""
         trait_vals = getattr(widget, "_trait_values", None)
         if not isinstance(trait_vals, dict):
             return False
-        for key in (
-            "_js_calls",
-            "_layers",
-            "_sources",
-            "_controls",
-            "project_data",
-            "extra_params",
-            "initial_data",
-            "project_url",
-            "app_url",
-            "style",
-        ):
+        for secret_key in cls._DIRECT_SECRET_TRAITS:
+            sval = trait_vals.get(secret_key)
+            if isinstance(sval, str) and sval.strip():
+                return True
+        for key in cls._REDACTABLE_STATE_TRAITS:
             val = trait_vals.get(key)
             if val is None:
                 continue
@@ -487,8 +499,8 @@ class MapMcpServer:
                     return True
         return False
 
-    @staticmethod
-    def _export_redacted_html(widget: Any, title: str) -> str:
+    @classmethod
+    def _export_redacted_html(cls, widget: Any, title: str) -> str:
         """Render standalone HTML with credentials redacted without mutating live state."""
         trait_vals = getattr(widget, "_trait_values", None)
         if not isinstance(trait_vals, dict):
@@ -496,18 +508,11 @@ class MapMcpServer:
 
         saved: dict[str, Any] = {}
         try:
-            for key in (
-                "_js_calls",
-                "_layers",
-                "_sources",
-                "_controls",
-                "project_data",
-                "extra_params",
-                "initial_data",
-                "project_url",
-                "app_url",
-                "style",
-            ):
+            for secret_key in cls._DIRECT_SECRET_TRAITS:
+                if secret_key in trait_vals and trait_vals[secret_key]:
+                    saved[secret_key] = trait_vals[secret_key]
+                    trait_vals[secret_key] = ""
+            for key in cls._REDACTABLE_STATE_TRAITS:
                 if key in trait_vals and trait_vals[key] is not None:
                     saved[key] = trait_vals[key]
                     val = trait_vals[key]
@@ -526,7 +531,41 @@ class MapMcpServer:
         return str(_redact_url_secrets(html_out))
 
     @staticmethod
-    def _render_svg_via_playwright(html_text: str, width: int, height: int) -> str:
+    def _is_allowed_playwright_request(url: str, allowed_file_uri: str) -> bool:
+        """Allow only the temporary local HTML document, data:/blob:, and public HTTP(S) URLs."""
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return False
+        low = cleaned.lower()
+        if low.startswith(("data:", "blob:")):
+            return True
+        if low.startswith("file:"):
+            base_uri = cleaned.split("#", 1)[0].split("?", 1)[0]
+            return base_uri == allowed_file_uri
+        if low.startswith(("http://", "https://")):
+            try:
+                validate_public_http_url(cleaned, require_dns=True)
+                return True
+            except ValueError:
+                return False
+        return False
+
+    @classmethod
+    def _install_playwright_route_guard(cls, page: Any, html_path: Path) -> None:
+        """Attach a Playwright network route filter blocking non-public and loopback requests."""
+        allowed_uri = html_path.resolve().as_uri()
+
+        def _handle_route(route: Any) -> None:
+            req_url = str(getattr(route.request, "url", "") or "")
+            if cls._is_allowed_playwright_request(req_url, allowed_uri):
+                route.continue_()
+            else:
+                route.abort("blockedbyclient")
+
+        page.route("**/*", _handle_route)
+
+    @classmethod
+    def _render_svg_via_playwright(cls, html_text: str, width: int, height: int) -> str:
         """Render an SVG map widget in headless Playwright and return its outerHTML."""
         try:
             from playwright.sync_api import sync_playwright
@@ -542,6 +581,7 @@ class MapMcpServer:
                         page = browser.new_page(
                             viewport={"width": width, "height": height}
                         )
+                        cls._install_playwright_route_guard(page, html_path)
                         page.goto(
                             html_path.resolve().as_uri(),
                             wait_until="load",
@@ -556,6 +596,87 @@ class MapMcpServer:
                         browser.close()
             except Exception:
                 return ""
+
+    @classmethod
+    def _render_html_to_file_via_playwright(
+        cls,
+        html_text: str,
+        out_path: Path,
+        *,
+        width: int,
+        height: int,
+        as_pdf: bool,
+        img_format: str = "png",
+        wait_ms: int = 2500,
+    ) -> None:
+        """Render redacted HTML to PNG/JPEG/PDF in headless Playwright with network SSRF filtering."""
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "Static image/PDF export over MCP requires Python Playwright "
+                "(`pip install playwright && playwright install chromium`)."
+            ) from exc
+
+        def _run_sync() -> None:
+            with tempfile.TemporaryDirectory(prefix="anymap_mcp_export_") as tmpdir:
+                html_path = Path(tmpdir) / "map.html"
+                html_path.write_text(html_text, encoding="utf-8")
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(
+                        headless=True,
+                        args=[
+                            "--use-gl=angle",
+                            "--use-angle=swiftshader",
+                            "--enable-webgl",
+                        ],
+                    )
+                    try:
+                        context = browser.new_context(
+                            viewport={"width": width, "height": height},
+                            device_scale_factor=1.0,
+                        )
+                        page = context.new_page()
+                        cls._install_playwright_route_guard(page, html_path)
+                        page.goto(
+                            html_path.resolve().as_uri(),
+                            wait_until="load",
+                            timeout=60000,
+                        )
+                        try:
+                            page.wait_for_load_state("networkidle", timeout=10000)
+                        except Exception:
+                            pass
+                        if wait_ms > 0:
+                            page.wait_for_timeout(wait_ms)
+                        if as_pdf:
+                            page.pdf(
+                                path=str(out_path),
+                                width=f"{width}px",
+                                height=f"{height}px",
+                                print_background=True,
+                            )
+                        else:
+                            page.screenshot(
+                                path=str(out_path),
+                                type="jpeg" if img_format == "jpeg" else "png",
+                                full_page=False,
+                            )
+                    finally:
+                        browser.close()
+
+        has_running_loop = False
+        try:
+            asyncio.get_running_loop()
+            has_running_loop = True
+        except RuntimeError:
+            has_running_loop = False
+
+        if has_running_loop:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(_run_sync).result()
+        else:
+            _run_sync()
 
     # -------------------------------------------------------------------------
     # MCP Tools Discovery
@@ -762,7 +883,7 @@ class MapMcpServer:
                         },
                         "backend": {
                             "type": "string",
-                            "enum": backend_enum,
+                            "enum": list(EXPLORE_SUPPORTED_BACKENDS),
                             "default": "maplibre",
                         },
                         "column": {"type": "string"},
@@ -809,8 +930,18 @@ class MapMcpServer:
                             "enum": ["png", "jpeg", "pdf", "svg"],
                             "default": "png",
                         },
-                        "width": {"type": "integer", "default": 1280},
-                        "height": {"type": "integer", "default": 720},
+                        "width": {
+                            "type": "integer",
+                            "default": 1280,
+                            "minimum": MIN_IMAGE_DIM,
+                            "maximum": MAX_IMAGE_DIM,
+                        },
+                        "height": {
+                            "type": "integer",
+                            "default": 720,
+                            "minimum": MIN_IMAGE_DIM,
+                            "maximum": MAX_IMAGE_DIM,
+                        },
                         "title": {"type": "string"},
                         "return_image": {
                             "type": "boolean",
@@ -1120,7 +1251,7 @@ class MapMcpServer:
             class PreviewHandler(BaseHTTPRequestHandler):
                 def do_GET(self) -> None:  # noqa: N802
                     host_hdr = self.headers.get("Host")
-                    if host_hdr and not _is_loopback_host_header(host_hdr):
+                    if not _is_loopback_host_header(host_hdr or ""):
                         self.send_response(403)
                         self.end_headers()
                         return
@@ -1177,7 +1308,11 @@ class MapMcpServer:
                 def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                     return
 
-            httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), PreviewHandler)
+            class _PreviewHTTPServer(ThreadingHTTPServer):
+                daemon_threads = True
+                allow_reuse_address = True
+
+            httpd = _PreviewHTTPServer(("127.0.0.1", int(port)), PreviewHandler)
             bound_port = httpd.server_address[1]
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)
             thread.start()
@@ -1215,18 +1350,8 @@ class MapMcpServer:
         if layer_kind == "basemap":
             basemap = str(
                 p.pop("basemap", None) or p.pop("name", None) or "OpenStreetMap"
-            )
-            if basemap.lower().startswith(
-                (
-                    "http://",
-                    "https://",
-                    "file:",
-                    "javascript:",
-                    "vbscript:",
-                    "data:",
-                    "blob:",
-                )
-            ):
+            ).strip()
+            if basemap.lower().startswith(self._URL_SCHEME_PREFIXES):
                 basemap = self._sanitize_url_param(basemap)
             explicit_name = p.get("name")
             res = widget.add_basemap(basemap, **p)
@@ -1317,11 +1442,12 @@ class MapMcpServer:
         self, name: str, arguments: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Dispatch a named MCP tool call and return a JSON-serializable result."""
-        token = _FETCH_URL_VALIDATOR.set(_validate_remote_url)
-        try:
-            return self._call_tool_inner(name, arguments)
-        finally:
-            _FETCH_URL_VALIDATOR.reset(token)
+        with self._lock:
+            token = _FETCH_URL_VALIDATOR.set(validate_public_http_url)
+            try:
+                return self._call_tool_inner(name, arguments)
+            finally:
+                _FETCH_URL_VALIDATOR.reset(token)
 
     def _call_tool_inner(
         self, name: str, arguments: dict[str, Any] | None = None
@@ -1548,8 +1674,10 @@ class MapMcpServer:
                 raise ValueError(
                     f"Unsupported export format {fmt!r}. Choose from 'png', 'jpeg', 'pdf', or 'svg'."
                 )
-            width = int(args.get("width", 1280))
-            height = int(args.get("height", 720))
+            width = max(MIN_IMAGE_DIM, min(MAX_IMAGE_DIM, int(args.get("width", 1280))))
+            height = max(
+                MIN_IMAGE_DIM, min(MAX_IMAGE_DIM, int(args.get("height", 720)))
+            )
             export_title: str | None = (
                 str(args["title"]) if args.get("title") is not None else None
             )
@@ -1582,36 +1710,47 @@ class MapMcpServer:
                     "output_path": str(out_path),
                     "bytes": len(svg_text.encode("utf-8")),
                 }
+            if fmt != "pdf":
+                # Reject mismatched image file extensions so file suffix matches encoded bytes
+                allowed_suffixes = {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
+                if out_path.suffix and out_path.suffix.lower() not in allowed_suffixes:
+                    raise ValueError(
+                        f"Output path extension {out_path.suffix!r} does not match "
+                        f"requested format {fmt!r} (expected {sorted(allowed_suffixes)})."
+                    )
             out_path.parent.mkdir(parents=True, exist_ok=True)
+            redacted_html = self._export_redacted_html(
+                widget, title=export_title or map_id
+            )
+            html_doc = build_cartographic_html(
+                redacted_html,
+                title=export_title,
+                north_arrow=(fmt == "pdf"),
+                scale_bar=(fmt == "pdf"),
+            )
             if fmt == "pdf":
-                widget.to_pdf(out_path, width=width, height=height, title=export_title)
+                self._render_html_to_file_via_playwright(
+                    html_doc,
+                    out_path,
+                    width=width,
+                    height=height,
+                    as_pdf=True,
+                )
                 return {
                     "map_id": map_id,
                     "format": "pdf",
                     "output_path": str(out_path),
                     "bytes": out_path.stat().st_size,
                 }
-            # Reject mismatched image file extensions so file suffix matches encoded bytes
-            allowed_suffixes = {".jpg", ".jpeg"} if fmt == "jpeg" else {".png"}
-            if out_path.suffix and out_path.suffix.lower() not in allowed_suffixes:
-                raise ValueError(
-                    f"Output path extension {out_path.suffix!r} does not match "
-                    f"requested format {fmt!r} (expected {sorted(allowed_suffixes)})."
-                )
-            desired_suffix = ".jpg" if fmt == "jpeg" else ".png"
-            if not out_path.suffix:
-                with tempfile.TemporaryDirectory(prefix="anymap_mcp_img_") as tmpdir:
-                    tmp_img = Path(tmpdir) / f"render{desired_suffix}"
-                    widget.to_image(
-                        tmp_img, width=width, height=height, title=export_title
-                    )
-                    raw_bytes = tmp_img.read_bytes()
-                    out_path.write_bytes(raw_bytes)
-            else:
-                widget.to_image(
-                    out_path, width=width, height=height, title=export_title
-                )
-                raw_bytes = out_path.read_bytes()
+            self._render_html_to_file_via_playwright(
+                html_doc,
+                out_path,
+                width=width,
+                height=height,
+                as_pdf=False,
+                img_format=fmt,
+            )
+            raw_bytes = out_path.read_bytes()
 
             actual_fmt = "jpeg" if raw_bytes.startswith(b"\xff\xd8\xff") else "png"
             result_info: dict[str, Any] = {
@@ -1653,6 +1792,12 @@ class MapMcpServer:
         ):
             return None
 
+        with self._lock:
+            return self._handle_request_locked(req_id, method, params)
+
+    def _handle_request_locked(
+        self, req_id: Any, method: Any, params: dict[str, Any]
+    ) -> dict[str, Any]:
         try:
             if method == "initialize":
                 requested_ver = str(params.get("protocolVersion") or "")
@@ -1772,11 +1917,12 @@ class MapMcpServer:
         port: int = 8765,
     ) -> ThreadingHTTPServer:
         """Create a loopback-only Streamable HTTP JSON-RPC 2.0 MCP server."""
-        if host.strip().lower() not in LOOPBACK_HOSTS:
+        if not is_loopback_host(host):
             raise ValueError(
                 f"HTTP MCP transport only binds to loopback hosts ({sorted(LOOPBACK_HOSTS)}), "
                 f"got {host!r}."
             )
+        bind_host = host.strip().strip("[]")
         mcp_server = self
         session_id = uuid.uuid4().hex
 
@@ -1792,7 +1938,7 @@ class MapMcpServer:
 
             def _check_origin(self) -> bool:
                 host_hdr = self.headers.get("Host")
-                if host_hdr and not _is_loopback_host_header(host_hdr):
+                if not _is_loopback_host_header(host_hdr or ""):
                     self._send_json(
                         403, {"error": "Forbidden non-loopback Host header"}
                     )
@@ -1809,13 +1955,15 @@ class MapMcpServer:
                 if not self._check_origin():
                     return
                 if self.path == "/health":
+                    with mcp_server._lock:
+                        active_maps = len(mcp_server.maps)
                     self._send_json(
                         200,
                         {
                             "status": "ok",
                             "server": "anymap-ts-mcp",
                             "version": __version__,
-                            "active_maps": len(mcp_server.maps),
+                            "active_maps": active_maps,
                         },
                     )
                     return
@@ -1867,9 +2015,11 @@ class MapMcpServer:
                 return
 
         class _LoopbackHTTPServer(ThreadingHTTPServer):
-            address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+            daemon_threads = True
+            allow_reuse_address = True
+            address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
 
-        return _LoopbackHTTPServer((host, int(port)), McpHttpHandler)
+        return _LoopbackHTTPServer((bind_host, int(port)), McpHttpHandler)
 
     def serve_http(self, host: str = "127.0.0.1", port: int = 8765) -> None:
         """Serve MCP JSON-RPC 2.0 over loopback HTTP at ``http://<host>:<port>/mcp``."""

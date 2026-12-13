@@ -4,4 +4,10 @@
 
 export { parseColor, hexToRgba } from './colors';
 export { toLngLat, toLatLng, inferGeometryType } from './geo';
-export { escapeHtml, sanitizeHtml, renderSafeHtml, sanitizeCssColor } from './html';
+export {
+  escapeHtml,
+  sanitizeHtml,
+  renderSafeHtml,
+  sanitizeCssColor,
+  isAllowedHttpsOrLocalhostUrl,
+} from './html';

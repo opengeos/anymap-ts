@@ -59,15 +59,119 @@ export function escapeHtml(value: unknown): string {
   return String(value).replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]);
 }
 
-function isUnsafeUrl(value: string): boolean {
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i;
+const URL_SCHEME_RE = /^([a-z][a-z0-9+.-]*):/;
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function isSafeUrl(value: string): boolean {
   // Strip ASCII control characters and whitespace before scheme inspection
-  const normalized = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  return (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:text/html') ||
-    normalized.startsWith('data:image/svg+xml')
-  );
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const normalized = trimmed.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (!normalized) return false;
+
+  // Reject protocol-relative URLs (e.g. //evil.example/x)
+  if (normalized.startsWith('//')) {
+    return false;
+  }
+
+  // Allow fragment-only and relative URLs
+  if (
+    normalized.startsWith('#') ||
+    normalized.startsWith('./') ||
+    normalized.startsWith('../') ||
+    normalized.startsWith('/')
+  ) {
+    return true;
+  }
+
+  const schemeMatch = URL_SCHEME_RE.exec(normalized);
+  if (!schemeMatch) {
+    // No explicit scheme -> relative URL path
+    return true;
+  }
+
+  const scheme = schemeMatch[1];
+  if (scheme === 'http' || scheme === 'https' || scheme === 'mailto' || scheme === 'tel') {
+    return true;
+  }
+  if (scheme === 'data') {
+    return SAFE_DATA_IMAGE_RE.test(normalized);
+  }
+  return false;
+}
+
+function sanitizeSrcset(value: string): string | null {
+  const safeCandidates: string[] = [];
+  let i = 0;
+  const len = value.length;
+
+  while (i < len) {
+    while (i < len && (value[i] <= ' ' || value[i] === ',')) {
+      i++;
+    }
+    if (i >= len) break;
+
+    const urlStart = i;
+    const isDataPrefix = value.slice(i, i + 5).toLowerCase() === 'data:';
+    let seenDataComma = false;
+    while (i < len && value[i] > ' ') {
+      if (value[i] === ',') {
+        if (isDataPrefix && !seenDataComma) {
+          seenDataComma = true;
+          i++;
+          continue;
+        }
+        break;
+      }
+      i++;
+    }
+    const url = value.slice(urlStart, i);
+
+    while (i < len && value[i] <= ' ') {
+      i++;
+    }
+
+    const descStart = i;
+    while (i < len && value[i] !== ',') {
+      i++;
+    }
+    const descriptor = value.slice(descStart, i).trim();
+
+    if (url && isSafeUrl(url)) {
+      safeCandidates.push(descriptor ? `${url} ${descriptor}` : url);
+    }
+
+    if (i < len && value[i] === ',') {
+      i++;
+    }
+  }
+
+  return safeCandidates.length > 0 ? safeCandidates.join(', ') : null;
+}
+
+/**
+ * Return true only for `https:` URLs or loopback `http:` URLs
+ * (`localhost`, `127.0.0.1`, `[::1]`). Rejects `javascript:`, `data:`,
+ * `blob:`, `file:`, and non-loopback `http:` URLs.
+ */
+export function isAllowedHttpsOrLocalhostUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'https:') {
+    return Boolean(parsed.hostname);
+  }
+  if (parsed.protocol === 'http:') {
+    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  }
+  return false;
 }
 
 /**
@@ -99,7 +203,14 @@ export function sanitizeHtml(html: string): string {
         const name = attr.name.toLowerCase();
         if (name.startsWith('on') || name === 'srcdoc' || name === 'style') {
           child.removeAttribute(attr.name);
-        } else if (URL_ATTRIBUTES.has(name) && isUnsafeUrl(attr.value)) {
+        } else if (name === 'srcset') {
+          const cleaned = sanitizeSrcset(attr.value);
+          if (cleaned) {
+            child.setAttribute(attr.name, cleaned);
+          } else {
+            child.removeAttribute(attr.name);
+          }
+        } else if (URL_ATTRIBUTES.has(name) && !isSafeUrl(attr.value)) {
           child.removeAttribute(attr.name);
         }
       }

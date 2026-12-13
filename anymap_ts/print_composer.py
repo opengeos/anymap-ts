@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .export import _safe_css_color
+
 
 def compute_scale_bar(
     lat: float,
@@ -492,7 +494,7 @@ class PrintLayout:
             )
             for idx, item in enumerate(self.legend_items):
                 iy = ly + 24 + idx * 18
-                color = html_lib.escape(str(item.get("color", "#3388ff")))
+                color = _safe_css_color(item.get("color", "#3388ff"))
                 label = html_lib.escape(str(item.get("label", "")))
                 parts.append(
                     f'  <rect x="{lx + 8}" y="{iy}" width="12" height="10" fill="{color}" stroke="#475569" stroke-width="0.5" />'
@@ -535,7 +537,7 @@ class PrintLayout:
         legend_html = ""
         if self.legend_items:
             rows = "".join(
-                f'<div class="print-leg-row"><span class="print-swatch" style="background:{html_lib.escape(str(i.get("color", "#3388ff")))}"></span>'
+                f'<div class="print-leg-row"><span class="print-swatch" style="background:{_safe_css_color(i.get("color", "#3388ff"))}"></span>'
                 f'<span>{html_lib.escape(str(i.get("label", "")))}</span></div>'
                 for i in self.legend_items
             )

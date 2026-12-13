@@ -3,16 +3,34 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 import traitlets
 
-from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .basemaps import get_basemap_url
 from .utils import fetch_geojson, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+_SDK_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,2}")
+
+
+def _validate_sdk_version(version: str) -> str:
+    cleaned = str(version or "").strip()
+    if not _SDK_VERSION_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid ArcGIS sdk_version {version!r}; expected numeric version like '4.32'."
+        )
+    return cleaned
+
 
 ARCGIS_PUBLIC_BASEMAPS: frozenset[str] = frozenset(
     {
@@ -104,6 +122,7 @@ class ArcGISMap(MapWidget):
             ground if ground is not None else ("world-elevation" if scene else "")
         )
         norm_theme = "dark" if str(theme).strip().lower() == "dark" else "light"
+        validated_sdk_version = _validate_sdk_version(sdk_version or "4.32")
         self._include_api_key_in_html: bool = False
 
         super().__init__(
@@ -119,7 +138,7 @@ class ArcGISMap(MapWidget):
             theme=norm_theme,
             webmap_id=str(webmap_id or ""),
             portal_url=str(portal_url or ""),
-            sdk_version=str(sdk_version or "4.32"),
+            sdk_version=validated_sdk_version,
             tilt=float(tilt),
             heading=float(heading),
             **kwargs,
@@ -547,7 +566,7 @@ class ArcGISMap(MapWidget):
             "ground": str(self.ground),
             "theme": str(self.theme),
             "webmap_id": str(self.webmap_id),
-            "portal_url": str(self.portal_url),
+            "portal_url": _redact_url_secrets(str(self.portal_url)),
             "sdk_version": str(self.sdk_version),
             "tilt": float(self.tilt),
             "heading": float(self.heading),
@@ -580,7 +599,7 @@ class ArcGISMap(MapWidget):
             if opts.get("portal_url") is not None:
                 widget.portal_url = str(opts["portal_url"])
             if opts.get("sdk_version"):
-                widget.sdk_version = str(opts["sdk_version"])
+                widget.sdk_version = _validate_sdk_version(str(opts["sdk_version"]))
             if opts.get("tilt") is not None:
                 widget.tilt = float(opts["tilt"])
             if opts.get("heading") is not None:
@@ -634,7 +653,7 @@ class ArcGISMap(MapWidget):
             "ground": self.ground,
             "theme": self.theme,
             "webmap_id": self.webmap_id,
-            "portal_url": self.portal_url,
+            "portal_url": _redact_url_secrets(self.portal_url),
             "sdk_version": self.sdk_version,
             "tilt": self.tilt,
             "heading": self.heading,

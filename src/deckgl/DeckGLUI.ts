@@ -4,7 +4,7 @@
  */
 
 import type { PickingInfo } from '@deck.gl/core';
-import { escapeHtml } from '../utils/html';
+import { escapeHtml, sanitizeHtml } from '../utils/html';
 import type {
   ControlPosition,
   DeckLayerMeta,
@@ -178,8 +178,10 @@ export function formatTooltipContent(
         : undefined;
 
   if (htmlTemplate) {
-    const rendered = htmlTemplate.replace(/\{([^}]+)\}/g, (_match, key: string) =>
-      escapeHtml(resolveFieldRaw(key)),
+    const rendered = sanitizeHtml(
+      htmlTemplate.replace(/\{([^}]+)\}/g, (_match, key: string) =>
+        escapeHtml(resolveFieldRaw(key)),
+      ),
     );
     return rendered.trim() ? { content: rendered, isHtml: true } : null;
   }

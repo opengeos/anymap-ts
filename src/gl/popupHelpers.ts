@@ -2,7 +2,7 @@
  * Shared popup, tooltip, and contrast-wrapping utilities for MapLibre and Mapbox renderers.
  */
 
-import { escapeHtml, renderSafeHtml } from '../utils/html';
+import { escapeHtml, renderSafeHtml, sanitizeHtml } from '../utils/html';
 
 /**
  * Wrap popup/tooltip content with dark-text-on-light-background inline styles
@@ -29,9 +29,10 @@ export function buildFeaturePopupHtml(
 ): string {
   const { template, selectedProperties } = options;
   if (template) {
-    return template.replace(/\{(\w+)\}/g, (_, key: string) =>
+    const replaced = template.replace(/\{(\w+)\}/g, (_, key: string) =>
       properties[key] !== undefined ? escapeHtml(properties[key]) : '',
     );
+    return sanitizeHtml(replaced);
   }
   const entries = selectedProperties
     ? selectedProperties
