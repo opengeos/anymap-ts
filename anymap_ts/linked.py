@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 import html as html_lib
+import re
 from pathlib import Path
 from typing import Any
 
 from .base import MapWidget
+
+_SAFE_CSS_LENGTH_RE = re.compile(
+    r"^(?:0|\d+(?:\.\d+)?(?:px|%|em|rem|vh|vw|vmin|vmax|ch|ex|cm|mm|in|pt|pc))$",
+    re.IGNORECASE,
+)
+
+
+def _safe_css_length(value: object, fallback: str) -> str:
+    """Validate a CSS length string strictly, returning ``fallback`` on invalid input."""
+    cleaned = str(value or "").strip()
+    if _SAFE_CSS_LENGTH_RE.fullmatch(cleaned):
+        return cleaned
+    return fallback
 
 
 class MapLink:
@@ -283,15 +297,15 @@ class GridMap:
     .grid-wrap {{
       display: grid;
       grid-template-columns: repeat({self.columns}, minmax(0, 1fr));
-      gap: {html_lib.escape(self.gap)};
-      padding: {html_lib.escape(self.gap)};
+      gap: {_safe_css_length(self.gap, "8px")};
+      padding: {_safe_css_length(self.gap, "8px")};
       width: 100%;
       min-height: 100%;
     }}
     .grid-cell {{
       display: flex;
       flex-direction: column;
-      height: {html_lib.escape(self.cell_height)};
+      height: {_safe_css_length(self.cell_height, "400px")};
       background: #1e293b;
       border-radius: 8px;
       overflow: hidden;

@@ -24,7 +24,7 @@ from urllib.request import url2pathname
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -1105,14 +1105,14 @@ class PotreeViewer(MapWidget):
             "edl_enabled": self.edl_enabled,
             "edl_radius": self.edl_radius,
             "edl_strength": self.edl_strength,
-            "point_clouds": self.point_clouds,
-            "annotations": self.annotations,
+            "point_clouds": _redact_sensitive_mapping(dict(self.point_clouds)),
+            "annotations": _redact_sensitive_mapping(dict(self.annotations)),
             "clip_boxes": self.clip_boxes,
             "clip_mode": self.clip_mode,
             "camera_position": self.camera_position,
             "camera_target": self.camera_target,
             "width": self.width,
             "height": self.height,
-            "js_calls": self._js_calls,
+            "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

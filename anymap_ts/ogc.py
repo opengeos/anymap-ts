@@ -3,24 +3,27 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from ._http_security import (
+    open_validated_url,
+    read_response_bounded,
+    validate_http_url_scheme,
+)
+from .utils import _FETCH_URL_VALIDATOR
 
 
 def _http_get_json(url: str, timeout: int = 30) -> dict[str, Any]:
-    from urllib.parse import urlsplit
-
-    scheme = urlsplit(url).scheme.lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(
-            f"Unsupported URL scheme {scheme!r}; only 'http' and 'https' are allowed."
-        )
+    safe_url = validate_http_url_scheme(url)
     req = Request(
-        url, headers={"User-Agent": "anymap-ts", "Accept": "application/json"}
+        safe_url, headers={"User-Agent": "anymap-ts", "Accept": "application/json"}
     )
-    with urlopen(req, timeout=timeout) as resp:
-        data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+    validator = _FETCH_URL_VALIDATOR.get()
+    with open_validated_url(req, timeout=timeout, validator=validator) as resp:
+        data: dict[str, Any] = json.loads(read_response_bounded(resp).decode("utf-8"))
         return data
 
 
@@ -177,7 +180,17 @@ def build_overpass_query(
     timeout: int = 25,
 ) -> str:
     """Build an Overpass QL query for ``bbox = [west, south, east, north]``."""
-    west, south, east, north = bbox
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        raise ValueError("bbox must contain 4 numbers: [west, south, east, north]")
+    coords: list[float] = []
+    for coord in bbox:
+        if isinstance(coord, bool):
+            raise ValueError(f"Invalid bbox coordinate: {coord!r}")
+        fval = float(coord)
+        if not math.isfinite(fval):
+            raise ValueError(f"bbox coordinates must be finite numbers, got {coord!r}")
+        coords.append(fval)
+    west, south, east, north = coords
     tag_clauses = ""
     for k, v in tags.items():
         safe_k = _escape_overpass_str(k)

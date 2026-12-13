@@ -13,7 +13,12 @@ from urllib.parse import urlencode
 import traitlets
 
 from .adapters import is_xarray_dataarray
-from .base import MapWidget
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .basemaps import get_basemap_url, get_maplibre_style
 from .mixins import (
     AnimationMixin,
@@ -3822,10 +3827,19 @@ class MapLibreMap(
 
     def _generate_html_template(self) -> str:
         """Generate standalone HTML for the map using the built MapLibre bundle."""
+        redacted_style = (
+            _redact_url_secrets(self.style)
+            if isinstance(self.style, str)
+            else (
+                _redact_sensitive_mapping(dict(self.style))
+                if isinstance(self.style, dict)
+                else self.style
+            )
+        )
         state = {
             "center": self.center,
             "zoom": self.zoom,
-            "style": self.style,
+            "style": redacted_style,
             "bearing": self.bearing,
             "pitch": self.pitch,
             "antialias": self.antialias,
@@ -3835,11 +3849,15 @@ class MapLibreMap(
             "max_zoom": self.max_zoom,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "sources": self._sources,
-            "controls": _redact_geoagent_secrets_in_controls(self._controls),
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(
+                _redact_geoagent_secrets_in_controls(self._controls)
+            ),
             "draw_data": self._draw_data,
-            "plugins": self._plugins,
-            "js_calls": _redact_geoagent_secrets_in_calls(self._get_export_js_calls()),
+            "plugins": _redact_sensitive_mapping(dict(self._plugins)),
+            "js_calls": _redact_calls(
+                _redact_geoagent_secrets_in_calls(self._get_export_js_calls())
+            ),
         }
         return self._generate_bundle_html(state)

@@ -19,6 +19,7 @@ from typing import Any
 
 import traitlets
 
+from ._http_security import validate_http_url_scheme
 from .base import (
     MapWidget,
     _redact_calls,
@@ -391,7 +392,9 @@ class RustGISMap(MapWidget):
         session: Any = None,
         **kwargs: Any,
     ) -> None:
-        resolved_url = (app_url or get_rustgis_web_url()).strip()
+        resolved_url = validate_http_url_scheme(
+            (app_url or get_rustgis_web_url()).strip()
+        )
         norm_basemap = RUSTGIS_BASEMAPS.get(basemap.strip().lower(), "Paper")
         proj_json = _normalize_projection(projection)
         proj_label = proj_json if isinstance(proj_json, str) else proj_json["Custom"]
@@ -976,7 +979,7 @@ class RustGISMap(MapWidget):
         """
         spec = super().to_dict(include_calls=include_calls)
         spec["rustgis_options"] = {
-            "app_url": str(self.app_url),
+            "app_url": _redact_url_secrets(str(self.app_url)),
             "lang": str(self.lang),
             "theme": str(self.theme),
             "projection": str(self.projection),
@@ -998,7 +1001,7 @@ class RustGISMap(MapWidget):
         opts = spec.get("rustgis_options")
         if isinstance(opts, dict):
             if opts.get("app_url"):
-                widget.app_url = str(opts["app_url"])
+                widget.app_url = validate_http_url_scheme(str(opts["app_url"]))
             if opts.get("lang") is not None:
                 widget.lang = str(opts["lang"])
             if opts.get("theme") is not None:
@@ -1018,7 +1021,7 @@ class RustGISMap(MapWidget):
             "zoom": self.zoom,
             "width": self.width,
             "height": self.height,
-            "app_url": self.app_url,
+            "app_url": _redact_url_secrets(self.app_url),
             "lang": self.lang,
             "theme": self.theme,
             "projection": self.projection,

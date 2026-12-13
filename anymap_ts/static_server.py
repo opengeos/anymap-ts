@@ -16,6 +16,13 @@ import socketserver
 import threading
 from pathlib import Path
 
+from ._http_security import (
+    LOOPBACK_HOSTS,
+    is_loopback_host,
+    validate_loopback_host_header,
+    validate_loopback_origin,
+)
+
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -33,27 +40,41 @@ _ALLOWED_ASSET_EXTENSIONS: frozenset[str] = frozenset(
         ".json",
     }
 )
-_ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
 class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
     """HTTP handler serving static JS/CSS bundles with loopback protections."""
 
+    def translate_path(self, path: str) -> str:
+        translated = super().translate_path(path)
+        root = Path(self.directory).resolve()
+        try:
+            resolved = Path(translated).resolve()
+        except OSError:
+            return str(root / "__forbidden__")
+        if not resolved.is_relative_to(root):
+            return str(root / "__forbidden__")
+        return translated
+
     def _validate_request(self) -> bool:
-        host_header = (self.headers.get("Host") or "").strip().lower()
-        if host_header:
-            if host_header.startswith("["):
-                hostname = host_header.split("]", 1)[0] + "]"
-            else:
-                hostname = host_header.split(":", 1)[0]
-            if hostname not in _ALLOWED_HOSTS:
-                self.send_error(403, "Forbidden Host header")
-                return False
+        if not validate_loopback_host_header(self.headers.get("Host")):
+            self.send_error(403, "Forbidden Host header")
+            return False
         req_path = self.path.split("?", 1)[0].split("#", 1)[0]
         ext = Path(req_path).suffix.lower()
         if ext not in _ALLOWED_ASSET_EXTENSIONS:
             self.send_error(403, "Forbidden file type")
+            return False
+        raw_translated = super().translate_path(self.path)
+        root = Path(self.directory).resolve()
+        try:
+            resolved = Path(raw_translated).resolve()
+        except OSError:
+            self.send_error(403, "Forbidden path")
+            return False
+        if not resolved.is_relative_to(root):
+            self.send_error(403, "Forbidden path")
             return False
         return True
 
@@ -153,18 +174,10 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
         if is_bundled:
             self.send_header("Access-Control-Allow-Origin", "*")
         else:
-            from urllib.parse import urlsplit
-
             origin = (self.headers.get("Origin") or "").strip()
-            if origin:
-                parsed = urlsplit(origin)
-                if parsed.scheme in ("http", "https") and parsed.hostname in (
-                    "127.0.0.1",
-                    "localhost",
-                    "::1",
-                ):
-                    self.send_header("Access-Control-Allow-Origin", origin)
-                    self.send_header("Vary", "Origin")
+            if origin and validate_loopback_origin(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
@@ -176,6 +189,9 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        if not validate_loopback_host_header(self.headers.get("Host")):
+            self.send_error(403, "Forbidden Host header")
+            return
         self.send_response(204)
         self.end_headers()
 
@@ -234,6 +250,11 @@ def start_static_server(
             different parameters and ``restart=False``.
     """
     global _server_instance, _server_url, _server_config
+    if not is_loopback_host(host):
+        raise ValueError(
+            f"Static server only binds to loopback hosts ({sorted(LOOPBACK_HOSTS)}), got {host!r}."
+        )
+    bind_host = host.strip().strip("[]")
     resolved_default = STATIC_DIR.resolve()
     resolved_dir = (
         Path(static_dir) if static_dir is not None else STATIC_DIR
@@ -247,7 +268,7 @@ def start_static_server(
     with _server_lock:
         if _server_instance is not None and _server_url is not None:
             same_dir = _server_config is not None and _server_config[0] == directory
-            same_host = _server_config is not None and _server_config[1] == host
+            same_host = _server_config is not None and _server_config[1] == bind_host
             same_port = port == 0 or (
                 _server_config is not None and _server_config[2] == port
             )
@@ -265,8 +286,8 @@ def start_static_server(
             _server_config = None
 
         handler = functools.partial(_CORSStaticHandler, directory=directory)
-        server_cls = _ThreadingTCPServerV6 if ":" in host else _ThreadingTCPServer
-        server = server_cls((host, port), handler)
+        server_cls = _ThreadingTCPServerV6 if ":" in bind_host else _ThreadingTCPServer
+        server = server_cls((bind_host, port), handler)
         bound_port = server.server_address[1]
         thread = threading.Thread(
             target=server.serve_forever,
@@ -275,9 +296,9 @@ def start_static_server(
         )
         thread.start()
         _server_instance = server
-        host_url = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        host_url = f"[{bind_host}]" if ":" in bind_host else bind_host
         _server_url = f"http://{host_url}:{bound_port}"
-        _server_config = (directory, host, bound_port)
+        _server_config = (directory, bind_host, bound_port)
         return _server_url
 
 
