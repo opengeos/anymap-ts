@@ -172,6 +172,12 @@ function parseArgs(argv) {
   }
 
   const selected = targets ?? (positional.length > 0 ? positional : ALL_TARGETS);
+  if (selected.length === 0) {
+    console.error(
+      `No build targets selected. Valid targets: ${ALL_TARGETS.join(', ')}`,
+    );
+    process.exit(1);
+  }
   for (const name of selected) {
     if (!Object.prototype.hasOwnProperty.call(BACKEND_CONFIGS, name)) {
       console.error(

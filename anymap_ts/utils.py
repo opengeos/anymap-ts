@@ -228,7 +228,7 @@ def load_feature_collection(data: Any) -> dict[str, Any]:
         ValueError: If the data cannot be loaded or normalized to a FeatureCollection.
     """
     raw: Any
-    if isinstance(data, str) and data.startswith(("http://", "https://")):
+    if isinstance(data, str) and data.lower().startswith(("http://", "https://")):
         raw = fetch_geojson(data)
     elif isinstance(data, str) and data.strip().startswith("{"):
         try:
@@ -243,9 +243,6 @@ def load_feature_collection(data: Any) -> dict[str, Any]:
             raw = to_geojson(data)
     else:
         raw = to_geojson(data)
-
-    if isinstance(raw, dict) and raw.get("type") == "url":
-        raw = fetch_geojson(str(raw["url"]))
 
     if isinstance(raw, dict):
         geo_type = raw.get("type")

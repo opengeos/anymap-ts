@@ -100,6 +100,13 @@ class TestLoadFeatureCollection:
         assert loaded_url == fc
         assert called_urls == ["https://example.com/points.geojson"]
 
+        # Plain dict with {"type": "url"} must not trigger a server-side fetch
+        with pytest.raises(ValueError):
+            load_feature_collection(
+                {"type": "url", "url": "https://example.com/unintended.geojson"}
+            )
+        assert called_urls == ["https://example.com/points.geojson"]
+
         geo_file = tmp_path / "points.geojson"
         geo_file.write_text(json.dumps(fc), encoding="utf-8")
         assert load_feature_collection(geo_file) == fc

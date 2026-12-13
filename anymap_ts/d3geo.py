@@ -398,14 +398,18 @@ class D3GeoMap(MapWidget):
         radius: float = 5.0,
         marker_id: str | None = None,
     ) -> str:
-        """Add an SVG point marker at ``(lng, lat)``."""
+        """Add an SVG point marker at ``(lng, lat)``.
+
+        When ``popup`` is omitted, ``D3GeoRenderer`` falls back to ``title``
+        (which defaults to ``tooltip`` when ``title`` is empty) for the marker label.
+        """
         mid = marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             id=mid,
             lng=float(lng),
             lat=float(lat),
-            popup=popup if popup is not None else tooltip,
+            popup=popup,
             title=title or tooltip or "",
             color=color,
             radius=float(radius),

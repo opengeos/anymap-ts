@@ -359,18 +359,15 @@ class MapSpec:
                 self._add_via_geoarrow(widget, data, layer_name, enc, layer.tooltip)
                 try:
                     bounds = get_bounds(data)
-                    if bounds is None and not isinstance(data, dict):
-                        coerced = _coerce_to_geojson(data)
-                        if coerced is not data:
-                            bounds = get_bounds(coerced)
-                    if bounds:
-                        all_bounds.append(list(bounds))
                 except (TypeError, ValueError) as exc:
                     logger.debug(
                         "Failed to compute bounds for geoarrow layer %r: %s",
                         layer_name,
                         exc,
                     )
+                    bounds = None
+                if bounds:
+                    all_bounds.append(list(bounds))
                 continue
 
             fc = _coerce_to_geojson(data)
