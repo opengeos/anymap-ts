@@ -20,6 +20,9 @@ class GLLayersMixin:
         def _call_js_method_ephemeral(
             self, method: str, *args: Any, **kwargs: Any
         ) -> None: ...
+        async def _call_js_rpc_async(
+            self, method: str, *args: Any, timeout: float = 15.0, **kwargs: Any
+        ) -> Any: ...
         def _process_deck_data(self, data: Any) -> Any: ...
 
     def _add_to_layer_dict(self, layer_id: str, category: str = "Overlays") -> None:
@@ -686,6 +689,56 @@ class GLLayersMixin:
             return gpd.GeoDataFrame.from_features(geojson.get("features", []))
         except ImportError:
             raise ImportError("geopandas is required for to_geopandas()")
+
+    async def get_visible_features_async(
+        self,
+        layers: list[str] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve all rendered features visible in the viewport."""
+        result = await self._call_js_rpc_async(
+            "rpcGetVisibleFeatures",
+            layers=layers,
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        if isinstance(result, list):
+            return {"type": "FeatureCollection", "features": result}
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetVisibleFeatures: {result!r}"
+        )
+
+    async def to_geojson_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve a layer/source's GeoJSON FeatureCollection via RPC."""
+        result = await self._call_js_rpc_async(
+            "rpcGetLayerData",
+            sourceId=str(layer_id),
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetLayerData for {layer_id!r}: {result!r}"
+        )
+
+    async def to_geopandas_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> Any:
+        """Asynchronously retrieve a layer/source's features as a GeoDataFrame."""
+        geojson = await self.to_geojson_async(layer_id, timeout=timeout)
+        try:
+            import geopandas as gpd
+
+            return gpd.GeoDataFrame.from_features(geojson.get("features", []))
+        except ImportError as exc:
+            raise ImportError("geopandas is required for to_geopandas_async()") from exc
 
     def set_projection(self, projection: ProjectionType = "mercator") -> None:
         """Set the map projection.

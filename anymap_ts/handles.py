@@ -43,25 +43,72 @@ class LayerHandle(str):
     @property
     def config(self) -> dict[str, Any] | None:
         """Current layer metadata stored on the widget, if available."""
-        layers = getattr(self._widget, "_layers", {})
-        if isinstance(layers, dict) and self._layer_id in layers:
-            val = layers.get(self._layer_id)
-            return dict(val) if isinstance(val, dict) else None
-        deck_layers = getattr(self._widget, "_deck_layers", {})
-        if isinstance(deck_layers, dict) and self._layer_id in deck_layers:
-            val = deck_layers.get(self._layer_id)
-            return dict(val) if isinstance(val, dict) else None
+        for attr in (
+            "_layers",
+            "_deck_layers",
+            "point_clouds",
+            "annotations",
+            "datasets",
+        ):
+            mapping = getattr(self._widget, attr, None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                val = mapping.get(self._layer_id)
+                return dict(val) if isinstance(val, dict) else None
+        clip_boxes = getattr(self._widget, "clip_boxes", None)
+        if isinstance(clip_boxes, list):
+            for box in clip_boxes:
+                if isinstance(box, dict) and box.get("id") == self._layer_id:
+                    return dict(box)
+        kepler_cfg = getattr(self._widget, "config", None)
+        if isinstance(kepler_cfg, dict):
+            inner = kepler_cfg.get("config", kepler_cfg)
+            if isinstance(inner, dict):
+                vis = inner.get("visState")
+                if isinstance(vis, dict) and isinstance(vis.get("layers"), list):
+                    for lyr in vis["layers"]:
+                        if isinstance(lyr, dict) and (
+                            lyr.get("id") == self._layer_id
+                            or (
+                                isinstance(lyr.get("config"), dict)
+                                and lyr["config"].get("label") == self._layer_id
+                            )
+                        ):
+                            return dict(lyr)
         return None
 
     @property
     def exists(self) -> bool:
         """Whether this layer is currently registered on the parent widget."""
-        layers = getattr(self._widget, "_layers", {})
-        if isinstance(layers, dict) and self._layer_id in layers:
+        for attr in (
+            "_layers",
+            "_deck_layers",
+            "point_clouds",
+            "annotations",
+            "datasets",
+        ):
+            mapping = getattr(self._widget, attr, None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                return True
+        clip_boxes = getattr(self._widget, "clip_boxes", None)
+        if isinstance(clip_boxes, list) and any(
+            isinstance(b, dict) and b.get("id") == self._layer_id for b in clip_boxes
+        ):
             return True
-        deck_layers = getattr(self._widget, "_deck_layers", {})
-        if isinstance(deck_layers, dict) and self._layer_id in deck_layers:
-            return True
+        kepler_cfg = getattr(self._widget, "config", None)
+        if isinstance(kepler_cfg, dict):
+            inner = kepler_cfg.get("config", kepler_cfg)
+            if isinstance(inner, dict):
+                vis = inner.get("visState")
+                if isinstance(vis, dict) and isinstance(vis.get("layers"), list):
+                    for lyr in vis["layers"]:
+                        if isinstance(lyr, dict) and (
+                            lyr.get("id") == self._layer_id
+                            or (
+                                isinstance(lyr.get("config"), dict)
+                                and lyr["config"].get("label") == self._layer_id
+                            )
+                        ):
+                            return True
         return False
 
     def set_visibility(self, visible: bool) -> LayerHandle:

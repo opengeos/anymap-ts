@@ -13,7 +13,10 @@ from .base import (
     _redact_sensitive_mapping,
     _redact_url_secrets,
 )
-from .utils import fetch_geojson, to_geojson
+from .handles import LayerHandle
+from .namespaces import LegendControlsNamespace
+from .typing import ColormapName, ControlPosition
+from .utils import fetch_geojson, get_bounds, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -117,6 +120,19 @@ class GlobeGLMap(MapWidget):
             altitude=float(altitude) if altitude is not None else 0.0,
             **kwargs,
         )
+
+    # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> LegendControlsNamespace:
+        """Bound accessor for layer and legend controls."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = LegendControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
 
     # -------------------------------------------------------------------------
     # Camera & Appearance
@@ -235,7 +251,7 @@ class GlobeGLMap(MapWidget):
         dash_gap: float = 0.25,
         dash_animate_time: int = 2200,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add animated 3D great-circle arcs (flight routes, network links, flows)."""
         layer_id = name or self._next_id("arcs")
         norm_color = list(color) if isinstance(color, (list, tuple)) else str(color)
@@ -256,7 +272,7 @@ class GlobeGLMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "arcs", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_points(
         self,
@@ -267,7 +283,7 @@ class GlobeGLMap(MapWidget):
         radius: float = 0.4,
         altitude: float = 0.1,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add 3D extruded point columns/spikes on the globe surface."""
         layer_id = name or self._next_id("points")
         self.call_js_method(
@@ -283,7 +299,7 @@ class GlobeGLMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "points", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_rings(
         self,
@@ -295,7 +311,7 @@ class GlobeGLMap(MapWidget):
         propagation_speed: float = 2.0,
         repeat_period: int = 1200,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add pulsing animated ripple rings (earthquakes, events, hubs)."""
         layer_id = name or self._next_id("rings")
         self.call_js_method(
@@ -312,7 +328,7 @@ class GlobeGLMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "rings", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_polygons(
         self,
@@ -325,9 +341,10 @@ class GlobeGLMap(MapWidget):
         altitude: float = 0.02,
         label_property: str = "name",
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add 3D elevated GeoJSON polygons onto the globe."""
         fc = self._load_fc(data)
+        bounds = get_bounds(fc)
         layer_id = name or self._next_id("polygons")
         self.call_js_method(
             "addPolygons",
@@ -340,11 +357,18 @@ class GlobeGLMap(MapWidget):
             labelProperty=str(label_property),
             visible=bool(visible),
         )
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "polygons",
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "polygons", "visible": bool(visible)},
+            layer_id: meta,
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_geojson(
         self,
@@ -358,9 +382,10 @@ class GlobeGLMap(MapWidget):
         label_property: str = "name",
         visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add GeoJSON polygons and/or points onto the 3D globe."""
         fc = self._load_fc(data)
+        bounds = get_bounds(fc)
         layer_id = name or self._next_id("geojson")
         self.call_js_method(
             "addGeoJSON",
@@ -373,13 +398,22 @@ class GlobeGLMap(MapWidget):
             labelProperty=str(label_property),
             visible=bool(visible),
         )
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "geojson",
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
+            layer_id: meta,
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
-    def add_vector(self, data: Any, name: str | None = None, **kwargs: Any) -> str:
+    def add_vector(
+        self, data: Any, name: str | None = None, **kwargs: Any
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Shapefile, GeoPackage, etc.)."""
         return self.add_geojson(data, name=name, **kwargs)
 
@@ -389,7 +423,9 @@ class GlobeGLMap(MapWidget):
         column: str,
         name: str | None = None,
         *,
-        cmap: str = "viridis",
+        cmap: ColormapName | str | None = None,
+        colormap: ColormapName | str | None = None,
+        layer_id: str | None = None,
         colors: list[str] | None = None,
         extrude: bool = True,
         base_altitude: float = 0.01,
@@ -399,23 +435,33 @@ class GlobeGLMap(MapWidget):
         label_property: str = "name",
         legend: bool = True,
         legend_title: str | None = None,
-        legend_position: str = "bottom-right",
+        legend_position: ControlPosition = "bottom-right",
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a 3D extruded choropleth polygon layer colored by a numeric column."""
-        cmap_norm = str(cmap).strip().lower()
+        if name is not None and layer_id is not None:
+            raise ValueError("Pass either 'name' or 'layer_id', not both")
+        if cmap is not None and colormap is not None:
+            raise ValueError("Pass either 'colormap' or 'cmap', not both")
+        resolved_cmap = (
+            str(colormap)
+            if colormap is not None
+            else (str(cmap) if cmap is not None else "viridis")
+        )
+        cmap_norm = resolved_cmap.strip().lower()
         if colors is None and cmap_norm not in GLOBE_COLOR_RAMPS:
             raise ValueError(
-                f"Unknown cmap {cmap!r}; expected one of {', '.join(GLOBE_COLOR_RAMPS)}"
+                f"Unknown cmap {resolved_cmap!r}; expected one of {', '.join(GLOBE_COLOR_RAMPS)}"
             )
         fc = self._load_fc(data)
-        layer_id = name or self._next_id("choropleth")
+        bounds = get_bounds(fc)
+        resolved_id = name or layer_id or self._next_id("choropleth")
         self.call_js_method(
             "addChoropleth",
-            name=layer_id,
+            name=resolved_id,
             data=fc,
             column=str(column),
-            cmap=str(cmap),
+            cmap=resolved_cmap,
             colors=colors,
             extrude=bool(extrude),
             baseAltitude=float(base_altitude),
@@ -428,19 +474,26 @@ class GlobeGLMap(MapWidget):
             legendPosition=legend_position,
             visible=bool(visible),
         )
+        meta: dict[str, Any] = {
+            "id": resolved_id,
+            "type": "choropleth",
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "choropleth", "visible": bool(visible)},
+            resolved_id: meta,
         }
         if legend:
             self._controls = {
                 **self._controls,
-                f"legend-__choropleth-{layer_id}": {
+                f"legend-__choropleth-{resolved_id}": {
                     "type": "legend",
                     "position": legend_position,
                 },
             }
-        return layer_id
+        return LayerHandle(self, resolved_id)
 
     def add_hex_bins(
         self,
@@ -453,7 +506,7 @@ class GlobeGLMap(MapWidget):
         side_color: str = "#b45309",
         altitude_scale: float = 0.005,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add 3D hexagonal bin aggregation columns on the globe."""
         layer_id = name or self._next_id("hexbins")
         self.call_js_method(
@@ -471,7 +524,7 @@ class GlobeGLMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "hexbins", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_paths(
         self,
@@ -484,7 +537,7 @@ class GlobeGLMap(MapWidget):
         dash_gap: float = 0.02,
         dash_animate_time: int = 4000,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add 3D elevated paths/trajectories (e.g. satellite tracks, shipping lanes)."""
         layer_id = name or self._next_id("paths")
         self.call_js_method(
@@ -502,7 +555,7 @@ class GlobeGLMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "paths", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_labels(
         self,
@@ -514,7 +567,7 @@ class GlobeGLMap(MapWidget):
         dot_radius: float = 0.35,
         altitude: float = 0.015,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add 3D text labels placed on the globe surface."""
         layer_id = name or self._next_id("labels")
         self.call_js_method(
@@ -531,7 +584,7 @@ class GlobeGLMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "labels", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_marker(
         self,
@@ -544,10 +597,14 @@ class GlobeGLMap(MapWidget):
         altitude: float = 0.08,
         marker_id: str | None = None,
         tooltip: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a 3D point marker on the globe."""
-        mid = marker_id or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        mid = name or marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             id=mid,
@@ -559,11 +616,25 @@ class GlobeGLMap(MapWidget):
             radius=float(radius),
             altitude=float(altitude),
         )
-        return mid
+        self._layers = {
+            **self._layers,
+            mid: {
+                "id": mid,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, mid)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            updated = dict(self._layers)
+            del updated[mid]
+            self._layers = updated
+        self.call_js_method("removeMarker", mid)
 
     # -------------------------------------------------------------------------
     # Layer Management & Controls
@@ -571,22 +642,24 @@ class GlobeGLMap(MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Show or hide a named globe layer."""
-        self.call_js_method("setVisibility", layer_id, bool(visible))
-        if layer_id in self._layers:
-            updated = dict(self._layers)
-            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
-            self._layers = updated
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a named globe layer (and any auto-generated choropleth legend)."""
-        self.call_js_method("removeLayer", layer_id)
-        layer_meta = self._layers.get(layer_id)
-        if layer_id in self._layers:
+        """Remove a named globe layer or marker (and any auto-generated choropleth legend)."""
+        lid = str(layer_id)
+        layer_meta = self._layers.get(lid)
+        if isinstance(layer_meta, dict) and layer_meta.get("type") == "marker":
+            self.remove_marker(lid)
+            return
+        self.call_js_method("removeLayer", lid)
+        if lid in self._layers:
             updated = dict(self._layers)
-            del updated[layer_id]
+            del updated[lid]
             self._layers = updated
         if layer_meta and layer_meta.get("type") == "choropleth":
-            legend_key = f"legend-__choropleth-{layer_id}"
+            legend_key = f"legend-__choropleth-{lid}"
             if legend_key in self._controls:
                 updated_controls = dict(self._controls)
                 del updated_controls[legend_key]
@@ -594,7 +667,7 @@ class GlobeGLMap(MapWidget):
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = False,
         layers: list[str] | None = None,
     ) -> None:
@@ -629,22 +702,25 @@ class GlobeGLMap(MapWidget):
         colors: list[str] | None = None,
         *,
         legend_dict: dict[str, str] | None = None,
-        position: str = "bottom-right",
+        items: list[dict[str, str]] | None = None,
+        position: ControlPosition = "bottom-right",
         name: str = "legend",
         **kwargs: Any,
     ) -> None:
         """Add a floating swatch legend overlay."""
         if legend_dict is not None:
-            items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+            resolved_items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+        elif items is not None:
+            resolved_items = list(items)
         else:
             lbls = list(labels or [])
             cols = list(colors or [])
-            items = [
+            resolved_items = [
                 {"label": lbl, "color": cols[i] if i < len(cols) else "#38bdf8"}
                 for i, lbl in enumerate(lbls)
             ]
         self.call_js_method(
-            "addLegend", id=name, title=title, items=items, position=position
+            "addLegend", id=name, title=title, items=resolved_items, position=position
         )
         self._controls = {
             **self._controls,

@@ -22,11 +22,13 @@ import traitlets
 from ._http_security import validate_http_url_scheme
 from .base import (
     MapWidget,
+    _normalize_bounds,
     _redact_calls,
     _redact_sensitive_mapping,
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
 from .utils import fetch_geojson, get_bounds, to_geojson
 
 logger = logging.getLogger(__name__)
@@ -546,9 +548,9 @@ class RustGISMap(MapWidget):
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
-        """Fit camera to ``[west, south, east, north]``."""
+        """Fit camera to ``[west, south, east, north]`` or ``[[w, s], [e, n]]``."""
         del padding, duration
-        west, south, east, north = (float(b) for b in bounds)
+        west, south, east, north = _normalize_bounds(bounds)
         cx = (west + east) / 2.0
         cy = (south + north) / 2.0
         mx0, my0 = _lnglat_to_mercator(west, south)
@@ -590,12 +592,12 @@ class RustGISMap(MapWidget):
     # Basemaps & Tile Layers (XYZ, Vector, COG, PMTiles, WMS, Zarr)
     # -------------------------------------------------------------------------
 
-    def add_basemap(self, basemap: str = "OpenStreetMap", **kwargs: Any) -> str:
+    def add_basemap(self, basemap: str = "OpenStreetMap", **kwargs: Any) -> LayerHandle:
         """Add a built-in RustGIS backdrop or an ``xyzservices`` tile basemap."""
         key = basemap.strip().lower()
         if key in RUSTGIS_BASEMAPS:
             self.set_basemap(basemap)
-            return RUSTGIS_BASEMAPS[key]
+            return LayerHandle(self, RUSTGIS_BASEMAPS[key])
         url, attribution = get_basemap_url(basemap)
         layer_name = str(kwargs.pop("name", basemap))
         return self.add_tile_layer(
@@ -620,7 +622,7 @@ class RustGISMap(MapWidget):
         tile_size: int = 256,
         tms: bool = False,
         overlay: bool = False,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a RustGIS tile layer (``raster``, ``vector``, ``style``, ``pmtiles``, ``cog``, ``wms``, ``zarr``).
 
         Note that tile URLs (including any query tokens) are synced to the
@@ -628,6 +630,7 @@ class RustGISMap(MapWidget):
         ``to_dict()``, and ``save_rgis()`` redact secret query parameters by
         default.
         """
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tile")
         tiles = self._active_map().setdefault("tiles", [])
         tiles[:] = [t for t in tiles if t.get("name") != layer_id]
@@ -640,7 +643,7 @@ class RustGISMap(MapWidget):
             "tileSize": int(tile_size),
             "attribution": str(attribution),
             "visible": bool(visible),
-            "opacity": float(max(0.0, min(1.0, opacity))),
+            "opacity": float(opacity),
         }
         if tms:
             tile_entry["tms"] = True
@@ -653,11 +656,12 @@ class RustGISMap(MapWidget):
                 "id": layer_id,
                 "type": f"tile:{kind}",
                 "url": url,
-                "visible": visible,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
         self._sync_project_trait()
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_cog_layer(
         self,
@@ -665,7 +669,7 @@ class RustGISMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a Cloud Optimized GeoTIFF (COG) layer rendered natively in RustGIS."""
         return self.add_tile_layer(
             url,
@@ -681,12 +685,31 @@ class RustGISMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a PMTiles archive layer rendered natively in RustGIS."""
         return self.add_tile_layer(
             url,
             name=name or self._next_id("pmtiles"),
             kind="pmtiles",
+            opacity=opacity,
+            visible=visible,
+        )
+
+    def add_pmtiles_layer(
+        self,
+        url: str,
+        name: str | None = None,
+        *,
+        layer_id: str | None = None,
+        opacity: float = 1.0,
+        visible: bool = True,
+    ) -> LayerHandle:
+        """Cross-backend alias for :meth:`add_pmtiles`."""
+        if name is not None and layer_id is not None:
+            raise ValueError("Pass either 'name' or 'layer_id', not both")
+        return self.add_pmtiles(
+            url,
+            name=name or layer_id,
             opacity=opacity,
             visible=visible,
         )
@@ -709,8 +732,9 @@ class RustGISMap(MapWidget):
         fit_bounds: bool = True,
         label_field: str | None = None,
         heatmap: dict[str, Any] | None = None,
-    ) -> str:
+    ) -> LayerHandle:
         """Add GeoJSON data (dict, URL, file path, or GeoDataFrame) as a native RustGIS vector layer."""
+        self._validate_opacity(opacity)
         if isinstance(data, str) and (
             data.startswith("http://") or data.startswith("https://")
         ):
@@ -777,32 +801,39 @@ class RustGISMap(MapWidget):
         }
         layers.append(layer_entry)
 
+        data_bounds = get_bounds(fc)
         synced = False
-        if fit_bounds:
-            bounds = get_bounds(fc)
-            if bounds:
-                west, south, east, north = bounds
-                if abs(east - west) > 1e-6 or abs(north - south) > 1e-6:
-                    self.fit_bounds([west, south, east, north])
-                    synced = True
-                else:
-                    self.fly_to(west, south, zoom=max(float(self.zoom), 10.0))
-                    synced = True
+        if fit_bounds and data_bounds:
+            west, south, east, north = data_bounds
+            if abs(east - west) > 1e-6 or abs(north - south) > 1e-6:
+                self.fit_bounds([west, south, east, north])
+                synced = True
+            else:
+                self.fly_to(west, south, zoom=max(float(self.zoom), 10.0))
+                synced = True
 
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "geojson",
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if data_bounds is not None:
+            meta["bounds"] = data_bounds
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
+            layer_id: meta,
         }
         if not synced:
             self._sync_project_trait()
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_vector(
         self,
         data: Any,
         name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Shapefile, GeoPackage, etc.)."""
         return self.add_geojson(data, name=name, **kwargs)
 
@@ -813,10 +844,18 @@ class RustGISMap(MapWidget):
         *,
         radius: float = 25.0,
         opacity: float = 0.85,
-        ramp: str = "Inferno",
+        ramp: str | None = None,
+        colormap: str | None = None,
         max_intensity: float | None = None,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a point heatmap layer from ``[[lng, lat], ...]`` or ``[[lng, lat, weight], ...]``."""
+        if ramp is not None and colormap is not None:
+            raise ValueError("Pass either 'colormap' or 'ramp', not both")
+        resolved_ramp = (
+            str(colormap)
+            if colormap is not None
+            else (str(ramp) if ramp is not None else "Inferno")
+        )
         features = []
         max_w = 1.0
         for pt in data:
@@ -841,7 +880,7 @@ class RustGISMap(MapWidget):
                 "radius": float(radius),
                 "weight": "weight",
                 "max": float(max_intensity if max_intensity is not None else max_w),
-                "ramp": str(ramp),
+                "ramp": resolved_ramp,
             },
         }
         self._project_dict.setdefault("requires", [])
@@ -862,41 +901,43 @@ class RustGISMap(MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Show or hide a vector or tile layer by name."""
+        lid = str(layer_id)
         amap = self._active_map()
         for lyr in amap.get("layers", []):
-            if lyr.get("name") == layer_id:
+            if lyr.get("name") == lid:
                 lyr["visible"] = bool(visible)
         for tile in amap.get("tiles", []):
-            if tile.get("name") == layer_id:
+            if tile.get("name") == lid:
                 tile["visible"] = bool(visible)
-        if layer_id in self._layers:
-            updated = dict(self._layers)
-            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
-            self._layers = updated
+        self._update_layer_meta(lid, visible=bool(visible))
         self._sync_project_trait()
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Set layer opacity in ``[0.0, 1.0]``."""
-        clamped = max(0.0, min(1.0, float(opacity)))
+        lid = str(layer_id)
+        self._validate_opacity(opacity)
+        val = float(opacity)
         amap = self._active_map()
         for lyr in amap.get("layers", []):
-            if lyr.get("name") == layer_id:
-                lyr["transparency"] = 1.0 - clamped
+            if lyr.get("name") == lid:
+                lyr["transparency"] = 1.0 - val
         for tile in amap.get("tiles", []):
-            if tile.get("name") == layer_id:
-                tile["opacity"] = clamped
+            if tile.get("name") == lid:
+                tile["opacity"] = val
+        self._update_layer_meta(lid, opacity=val)
         self._sync_project_trait()
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a vector or tile layer by name."""
+        lid = str(layer_id)
         amap = self._active_map()
         amap["layers"] = [
-            lyr for lyr in amap.get("layers", []) if lyr.get("name") != layer_id
+            lyr for lyr in amap.get("layers", []) if lyr.get("name") != lid
         ]
-        amap["tiles"] = [t for t in amap.get("tiles", []) if t.get("name") != layer_id]
-        if layer_id in self._layers:
+        amap["tiles"] = [t for t in amap.get("tiles", []) if t.get("name") != lid]
+        if lid in self._layers:
             updated = dict(self._layers)
-            del updated[layer_id]
+            del updated[lid]
             self._layers = updated
         self._sync_project_trait()
 

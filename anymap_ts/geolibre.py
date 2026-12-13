@@ -12,13 +12,19 @@ import traitlets
 from ._http_security import validate_http_url_scheme
 from .base import (
     MapWidget,
+    _normalize_bounds,
     _redact_calls,
     _redact_sensitive_mapping,
     _redact_sensitive_value,
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
+from .options import RasterRenderOptions
+from .typing import ColormapName
 from .utils import fetch_geojson, get_bounds, to_geojson
+
+_UNSET: Any = object()
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -310,14 +316,15 @@ class GeoLibreMap(MapWidget):
 
     def fit_bounds(
         self,
-        bounds: Sequence[float],
+        bounds: Sequence[Any],
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
-        """Fit the camera to ``[west, south, east, north]`` bounds.
+        """Fit the camera to ``[west, south, east, north]`` or ``[[w, s], [e, n]]`` bounds.
 
         Args:
-            bounds: Bounding box as ``[west, south, east, north]``.
+            bounds: Bounding box as ``[west, south, east, north]`` or
+                ``[[west, south], [east, north]]``.
             padding: Accepted for :class:`MapWidget` API compatibility.
                 GeoLibre's ``fitBounds`` command uses its own default padding
                 and ignores this parameter.
@@ -325,16 +332,17 @@ class GeoLibreMap(MapWidget):
                 GeoLibre's ``fitBounds`` command uses its own default animation
                 duration and ignores this parameter.
         """
-        if len(bounds) != 4:
+        norm_bounds = _normalize_bounds(list(bounds))
+        if len(norm_bounds) != 4:
             raise ValueError(
                 "bounds must contain 4 numbers: [west, south, east, north]"
             )
         del padding, duration
-        self.call_js_method("fitBounds", list(bounds))
+        self.call_js_method("fitBounds", norm_bounds)
 
     def zoom_to_layer(self, layer_id: str) -> None:
         """Zoom the map to the extent of a layer by name or ID."""
-        self.call_js_method("zoomToLayer", layer_id)
+        self.call_js_method("zoomToLayer", str(layer_id))
 
     # -------------------------------------------------------------------------
     # Data & Layer Methods
@@ -346,7 +354,9 @@ class GeoLibreMap(MapWidget):
         name: str | None = None,
         style: dict[str, Any] | None = None,
         fit_bounds: bool = True,
-    ) -> None:
+        *,
+        visible: bool = True,
+    ) -> LayerHandle:
         """Add a GeoJSON layer (dict, file path, HTTP(S) URL, GeoDataFrame, etc.).
 
         Args:
@@ -355,6 +365,10 @@ class GeoLibreMap(MapWidget):
             name: Layer name.
             style: Optional GeoLibre layer style patch dict.
             fit_bounds: Whether to fit the map to the layer's bounds.
+            visible: Initial layer visibility.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the added layer.
         """
         geojson = to_geojson(data)
         if (
@@ -365,7 +379,8 @@ class GeoLibreMap(MapWidget):
             geojson = fetch_geojson(geojson["url"])
 
         layer_name = name or self._next_layer_name("geojson")
-        bounds = get_bounds(geojson) if fit_bounds else None
+        data_bounds = get_bounds(geojson)
+        bounds = data_bounds if fit_bounds else None
 
         kwargs: dict[str, Any] = {
             "name": layer_name,
@@ -377,10 +392,20 @@ class GeoLibreMap(MapWidget):
         if bounds is not None:
             kwargs["bounds"] = bounds
         self.call_js_method("addGeoJSON", **kwargs)
+        meta: dict[str, Any] = {
+            "id": layer_name,
+            "type": "geojson",
+            "visible": bool(visible),
+        }
+        if data_bounds is not None:
+            meta["bounds"] = data_bounds
         self._layers = {
             **self._layers,
-            layer_name: {"id": layer_name, "type": "geojson", "visible": True},
+            layer_name: meta,
         }
+        if not visible:
+            self.set_visibility(layer_name, False)
+        return LayerHandle(self, layer_name)
 
     def add_vector(
         self,
@@ -388,9 +413,17 @@ class GeoLibreMap(MapWidget):
         name: str | None = None,
         style: dict[str, Any] | None = None,
         fit_bounds: bool = True,
-    ) -> None:
+        *,
+        visible: bool = True,
+    ) -> LayerHandle:
         """Add vector data (alias for :meth:`add_geojson`)."""
-        self.add_geojson(data, name=name, style=style, fit_bounds=fit_bounds)
+        return self.add_geojson(
+            data,
+            name=name,
+            style=style,
+            fit_bounds=fit_bounds,
+            visible=visible,
+        )
 
     def add_tile_layer(
         self,
@@ -401,7 +434,9 @@ class GeoLibreMap(MapWidget):
         min_zoom: int | None = None,
         max_zoom: int | None = None,
         tile_size: int | None = None,
-    ) -> None:
+        *,
+        visible: bool = True,
+    ) -> LayerHandle:
         """Add an XYZ raster tile layer.
 
         Args:
@@ -412,7 +447,12 @@ class GeoLibreMap(MapWidget):
             min_zoom: Optional minimum zoom level.
             max_zoom: Optional maximum zoom level.
             tile_size: Optional tile size in pixels.
+            visible: Initial layer visibility.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the added tile layer.
         """
+        self._validate_opacity(opacity)
         layer_name = name or self._next_layer_name("tiles")
         kwargs: dict[str, Any] = {
             "name": layer_name,
@@ -430,8 +470,16 @@ class GeoLibreMap(MapWidget):
         self.call_js_method("addTileLayer", **kwargs)
         self._layers = {
             **self._layers,
-            layer_name: {"id": layer_name, "type": "raster", "visible": True},
+            layer_name: {
+                "id": layer_name,
+                "type": "raster",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
+        if not visible:
+            self.set_visibility(layer_name, False)
+        return LayerHandle(self, layer_name)
 
     def add_basemap(
         self,
@@ -439,7 +487,7 @@ class GeoLibreMap(MapWidget):
         name: str | None = None,
         attribution: str | None = None,
         opacity: float = 1.0,
-    ) -> None:
+    ) -> LayerHandle:
         """Set a basemap style URL or add an XYZ basemap layer.
 
         If ``basemap`` is an HTTP(S) or root-relative style JSON URL without
@@ -455,11 +503,14 @@ class GeoLibreMap(MapWidget):
             name: Optional layer name when adding an XYZ tile basemap.
             attribution: Optional attribution text.
             opacity: Layer opacity between 0 and 1 (for XYZ tile basemaps).
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the basemap.
         """
         stripped = basemap.strip()
         if stripped.startswith(("http://", "https://", "/")) and "{z}" not in stripped:
             self.call_js_method("addBasemap", url=stripped)
-            return
+            return LayerHandle(self, name or stripped)
 
         try:
             url, default_attribution = get_basemap_url(stripped)
@@ -472,7 +523,7 @@ class GeoLibreMap(MapWidget):
                 ) from None
             url, default_attribution = stripped, ""
 
-        self.add_tile_layer(
+        return self.add_tile_layer(
             url=url,
             name=name or stripped,
             attribution=attribution if attribution is not None else default_attribution,
@@ -483,12 +534,15 @@ class GeoLibreMap(MapWidget):
         self,
         url: str,
         name: str | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         rescale: tuple[float, float] | None = None,
         nodata: float | None = None,
-        opacity: float = 1.0,
-        fit_bounds: bool = True,
-    ) -> None:
+        opacity: Any = _UNSET,
+        fit_bounds: Any = _UNSET,
+        *,
+        visible: Any = _UNSET,
+        options: RasterRenderOptions | None = None,
+    ) -> LayerHandle:
         """Add a Cloud-Optimized GeoTIFF (COG) layer.
 
         Args:
@@ -499,54 +553,93 @@ class GeoLibreMap(MapWidget):
             nodata: Optional nodata value.
             opacity: Layer opacity between 0 and 1.
             fit_bounds: Whether to zoom to the COG extent on load.
-        """
-        layer_name = name or self._next_layer_name("cog")
-        options: dict[str, Any] = {"opacity": opacity, "zoomTo": fit_bounds}
-        if colormap is not None:
-            options["colormap"] = colormap
-        if rescale is not None:
-            options["rescaleMin"] = rescale[0]
-            options["rescaleMax"] = rescale[1]
-        if nodata is not None:
-            options["nodata"] = nodata
+            visible: Initial layer visibility.
+            options: Optional :class:`~anymap_ts.options.RasterRenderOptions`
+                instance providing defaults for ``opacity``, ``visible``, and
+                ``fit_bounds``.
 
-        self.call_js_method("addCOGLayer", name=layer_name, url=url, options=options)
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the added COG layer.
+        """
+        opts = options or RasterRenderOptions()
+        eff_opacity = opts.opacity if opacity is _UNSET else opacity
+        eff_fit_bounds = opts.fit_bounds if fit_bounds is _UNSET else fit_bounds
+        eff_visible = opts.visible if visible is _UNSET else visible
+        self._validate_opacity(eff_opacity)
+
+        layer_name = name or self._next_layer_name("cog")
+        js_options: dict[str, Any] = {
+            "opacity": float(eff_opacity),
+            "zoomTo": bool(eff_fit_bounds),
+        }
+        if colormap is not None:
+            js_options["colormap"] = colormap
+        if rescale is not None:
+            js_options["rescaleMin"] = rescale[0]
+            js_options["rescaleMax"] = rescale[1]
+        if nodata is not None:
+            js_options["nodata"] = nodata
+
+        self.call_js_method("addCOGLayer", name=layer_name, url=url, options=js_options)
         self._layers = {
             **self._layers,
-            layer_name: {"id": layer_name, "type": "cog", "visible": True},
+            layer_name: {
+                "id": layer_name,
+                "type": "cog",
+                "opacity": float(eff_opacity),
+                "visible": bool(eff_visible),
+            },
         }
+        if not eff_visible:
+            self.set_visibility(layer_name, False)
+        return LayerHandle(self, layer_name)
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer by name or ID."""
-        if layer_id in self._layers:
+        lid = str(layer_id)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[layer_id]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("removeLayer", layer_id)
+        self.call_js_method("removeLayer", lid)
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Show or hide a layer by name or ID."""
-        self.call_js_method("setVisibility", layer_id, visible)
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Set a layer's opacity (0 to 1) by name or ID."""
-        self.call_js_method("setOpacity", layer_id, opacity)
+        lid = str(layer_id)
+        self._validate_opacity(opacity)
+        self._update_layer_meta(lid, opacity=float(opacity))
+        self.call_js_method("setOpacity", lid, float(opacity))
 
     def set_layer_style(self, layer_id: str, style: dict[str, Any]) -> None:
         """Apply a GeoLibre style patch dict to a layer."""
-        self.call_js_method("setLayerStyle", layer_id, style)
+        lid = str(layer_id)
+        self._update_layer_meta(lid, style=dict(style))
+        self.call_js_method("setLayerStyle", lid, style)
 
     def set_filter(
         self,
         layer_id: str,
-        expression: list[Any] | str | None,
+        expression: list[Any] | str | None = None,
+        *,
+        filter: list[Any] | str | None = None,
     ) -> None:
         """Apply or clear (``None``) a MapLibre filter expression on a layer."""
-        self.call_js_method("setFilter", layer_id, expression)
+        if expression is not None and filter is not None:
+            raise ValueError("Pass either 'filter' or 'expression', not both")
+        resolved = filter if filter is not None else expression
+        lid = str(layer_id)
+        self._update_layer_meta(lid, filter=resolved)
+        self.call_js_method("setFilter", lid, resolved)
 
     def set_labels(self, layer_id: str, labels: dict[str, Any]) -> None:
         """Update label styling for a vector layer."""
-        self.call_js_method("setLabels", layer_id, labels)
+        self.call_js_method("setLabels", str(layer_id), labels)
 
     # -------------------------------------------------------------------------
     # GeoLibre-Specific Methods

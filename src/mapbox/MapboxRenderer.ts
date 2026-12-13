@@ -541,6 +541,88 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       this.runDetached('addFlatGeobuf', this.handleAddFlatGeobuf(args, kwargs));
     });
     this.registerMethod('removeFlatGeobuf', this.handleRemoveFlatGeobuf.bind(this));
+
+    // Async RPC handlers
+    this.registerRpc('rpcQueryRenderedFeatures', (_args, kwargs) => {
+      if (!this.map) return [];
+      const geometry = kwargs.geometry as
+        | mapboxgl.PointLike
+        | [mapboxgl.PointLike, mapboxgl.PointLike]
+        | undefined;
+      const options: { layers?: string[]; filter?: unknown[] } = {};
+      if (Array.isArray(kwargs.layers)) options.layers = kwargs.layers as string[];
+      if (kwargs.filter) options.filter = kwargs.filter as unknown[];
+      const canvas = this.map.getCanvas();
+      const bbox: [mapboxgl.PointLike, mapboxgl.PointLike] = canvas
+        ? [[0, 0], [canvas.width, canvas.height]]
+        : [[0, 0], [256, 256]];
+      const features = geometry
+        ? this.map.queryRenderedFeatures(geometry, options as any)
+        : this.map.queryRenderedFeatures(bbox, options as any);
+      return features.map((f) => ({
+        type: 'Feature',
+        geometry: f.geometry,
+        properties: f.properties,
+        id: f.id,
+      }));
+    });
+
+    this.registerRpc('rpcQuerySourceFeatures', (_args, kwargs) => {
+      if (!this.map) return [];
+      const sourceId = kwargs.sourceId as string;
+      if (!sourceId) return [];
+      const options: { sourceLayer?: string; filter?: unknown[] } = {};
+      if (typeof kwargs.sourceLayer === 'string' && kwargs.sourceLayer) {
+        options.sourceLayer = kwargs.sourceLayer;
+      }
+      if (kwargs.filter) options.filter = kwargs.filter as unknown[];
+      let features: GeoJSON.Feature[] = [];
+      try {
+        features = this.map.querySourceFeatures(sourceId, options as any);
+      } catch {
+        try {
+          features = this.map.querySourceFeatures(`${sourceId}-source`, options as any);
+        } catch {
+          features = [];
+        }
+      }
+      return features.map((f) => ({
+        type: 'Feature',
+        geometry: f.geometry,
+        properties: f.properties,
+        id: f.id,
+      }));
+    });
+
+    this.registerRpc('rpcGetDrawData', () => {
+      if (this.mapboxDraw) {
+        const data = this.mapboxDraw.getAll();
+        this.model.set('_draw_data', data);
+        this.model.save_changes();
+        return data;
+      }
+      return this.model.get('_draw_data') || { type: 'FeatureCollection', features: [] };
+    });
+
+    this.registerRpc('rpcGetVisibleFeatures', (_args, kwargs) => {
+      const layers = kwargs.layers as string[] | undefined;
+      return this.getVisibleFeaturesCollection(layers);
+    });
+
+    this.registerRpc('rpcGetLayerData', (_args, kwargs) => {
+      const sourceId = (kwargs.sourceId ?? kwargs.layerId) as string;
+      if (!sourceId) {
+        return { type: 'FeatureCollection', features: [] };
+      }
+      return this.getLayerDataCollection(sourceId);
+    });
+  }
+
+  private resolveBeforeId(beforeId: unknown): string | undefined {
+    if (typeof beforeId === 'string' && beforeId && this.map?.getLayer(beforeId)) {
+      return beforeId;
+    }
+    return undefined;
   }
 
   // -------------------------------------------------------------------------
@@ -891,7 +973,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       source: sourceId,
       paint: layerPaint,
     };
-    this.map.addLayer(geojsonLayerConfig);
+    const beforeId = this.resolveBeforeId(kwargs.beforeId);
+    this.map.addLayer(geojsonLayerConfig, beforeId);
     this.stateManager.addLayer(layerId, geojsonLayerConfig as unknown as LayerConfig);
     this.userOverlayLayerIds.push(layerId);
 
@@ -994,7 +1077,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         maxzoom: maxZoom,
         ...(opacity !== undefined ? { paint: { 'raster-opacity': opacity } } : {}),
       };
-      this.map.addLayer(tileLayerConfig);
+      const beforeId = this.resolveBeforeId(kwargs.beforeId);
+      this.map.addLayer(tileLayerConfig, beforeId);
       this.stateManager.addLayer(layerId, tileLayerConfig as unknown as LayerConfig);
     }
   }
@@ -2817,9 +2901,10 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     }
   }
 
-  private handleGetVisibleFeatures(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const layers = kwargs.layers as string[] | undefined;
+  private getVisibleFeaturesCollection(layers?: string[]): FeatureCollection {
+    if (!this.map) {
+      return { type: 'FeatureCollection', features: [] };
+    }
     const canvas = this.map.getCanvas();
     const bbox: [mapboxgl.PointLike, mapboxgl.PointLike] = canvas
       ? [[0, 0], [canvas.width, canvas.height]]
@@ -2827,18 +2912,20 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const features = layers
       ? this.map.queryRenderedFeatures(bbox, { layers })
       : this.map.queryRenderedFeatures(bbox);
-    const geojson: FeatureCollection = {
+    return {
       type: 'FeatureCollection',
-      features: features.map((f) => ({ type: 'Feature' as const, geometry: f.geometry, properties: f.properties })),
+      features: features.map((f) => ({
+        type: 'Feature' as const,
+        geometry: f.geometry,
+        properties: f.properties,
+      })),
     };
-    this.model.set('_queried_features', { type: 'visible_features', data: geojson });
-    this.model.save_changes();
   }
 
-  private handleGetLayerData(args: unknown[], kwargs: Record<string, unknown>): void {
-    if (!this.map) return;
-    const sourceId = kwargs.sourceId as string;
-    if (!sourceId) return;
+  private getLayerDataCollection(sourceId: string): FeatureCollection {
+    if (!this.map) {
+      return { type: 'FeatureCollection', features: [] };
+    }
     let features: GeoJSON.Feature[] = [];
     try {
       features = this.map.querySourceFeatures(sourceId);
@@ -2849,10 +2936,29 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         // ignore
       }
     }
-    const geojson: FeatureCollection = {
+    return {
       type: 'FeatureCollection',
-      features: features.map((f) => ({ type: 'Feature' as const, geometry: f.geometry, properties: f.properties })),
+      features: features.map((f) => ({
+        type: 'Feature' as const,
+        geometry: f.geometry,
+        properties: f.properties,
+      })),
     };
+  }
+
+  private handleGetVisibleFeatures(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const layers = kwargs.layers as string[] | undefined;
+    const geojson = this.getVisibleFeaturesCollection(layers);
+    this.model.set('_queried_features', { type: 'visible_features', data: geojson });
+    this.model.save_changes();
+  }
+
+  private handleGetLayerData(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const sourceId = kwargs.sourceId as string;
+    if (!sourceId) return;
+    const geojson = this.getLayerDataCollection(sourceId);
     this.model.set('_queried_features', { type: 'layer_data', sourceId, data: geojson });
     this.model.save_changes();
   }
@@ -3858,6 +3964,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       this.stateManager.addSource(sourceId, sourceConfig as unknown as SourceConfig);
     }
 
+    const beforeId = this.resolveBeforeId(kwargs.beforeId);
+
     if (!this.map.getLayer(name)) {
       const fillConfig = {
         id: name,
@@ -3870,7 +3978,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
             : fillOpacity,
         },
       };
-      this.map.addLayer(fillConfig as mapboxgl.AnyLayer);
+      this.map.addLayer(fillConfig as mapboxgl.AnyLayer, beforeId);
       this.stateManager.addLayer(name, fillConfig as unknown as LayerConfig);
     }
 
@@ -3887,7 +3995,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
             : lineWidth,
         },
       };
-      this.map.addLayer(outlineConfig as mapboxgl.AnyLayer);
+      this.map.addLayer(outlineConfig as mapboxgl.AnyLayer, beforeId);
       this.stateManager.addLayer(outlineId, outlineConfig as unknown as LayerConfig);
     }
 

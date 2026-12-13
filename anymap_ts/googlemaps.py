@@ -10,7 +10,10 @@ import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
 from .mixins import RasterOverlayMixin
+from .namespaces import SimpleControlsNamespace
+from .typing import ControlPosition
 from .utils import fetch_geojson, get_bounds, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -135,6 +138,19 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         return norm
 
     # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> SimpleControlsNamespace:
+        """Bound accessor for layer and legend controls."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = SimpleControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    # -------------------------------------------------------------------------
     # View & Camera Controls
     # -------------------------------------------------------------------------
 
@@ -193,7 +209,7 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         basemap: str = "roadmap",
         opacity: float = 1.0,
         **kwargs: Any,
-    ) -> None:
+    ) -> LayerHandle:
         """Set a native Google map type or overlay an ``xyzservices`` XYZ basemap.
 
         Args:
@@ -202,13 +218,16 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
                 ``"CartoDB.Positron"``).
             opacity: Opacity (0-1) for XYZ tile basemap overlays.
             **kwargs: Additional options forwarded to ``add_tile_layer``.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the basemap.
         """
         lower = basemap.strip().lower()
         if lower in GOOGLE_MAP_TYPES:
             self.set_map_type(lower)
-            return
+            return LayerHandle(self, lower)
         url, _attribution = get_basemap_url(basemap)
-        self.add_tile_layer(url, name=basemap, opacity=opacity, **kwargs)
+        return self.add_tile_layer(url, name=basemap, opacity=opacity, **kwargs)
 
     def add_tile_layer(
         self,
@@ -217,9 +236,12 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         opacity: float = 1.0,
         min_zoom: int = 0,
         max_zoom: int = 20,
+        *,
+        visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Overlay an XYZ raster tile layer on top of Google Maps."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tile")
         self.call_js_method(
             "addTileLayer",
@@ -232,9 +254,17 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "tile", "url": url, "visible": True},
+            layer_id: {
+                "id": layer_id,
+                "type": "tile",
+                "url": url,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
 
     # -------------------------------------------------------------------------
     # Vector / GeoJSON Layers
@@ -247,14 +277,17 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         name: str | None = None,
         fit_bounds: bool = True,
         popup_properties: list[str] | bool = True,
+        *,
+        visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add GeoJSON, GeoDataFrame, DataFrame, or vector file as a Google Maps Data layer."""
         geojson = to_geojson(data)
         if geojson.get("type") == "url":
             geojson = fetch_geojson(geojson["url"])
         layer_id = name or self._next_id("geojson")
-        bounds = get_bounds(geojson) if fit_bounds else None
+        data_bounds = get_bounds(geojson)
+        bounds = data_bounds if fit_bounds else None
         self.call_js_method(
             "addGeoJSON",
             data=geojson,
@@ -265,16 +298,21 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
             popupProperties=popup_properties,
             **kwargs,
         )
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "geojson",
+            "style": dict(style or {}),
+            "visible": bool(visible),
+        }
+        if data_bounds is not None:
+            meta["bounds"] = data_bounds
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "geojson",
-                "style": dict(style or {}),
-                "visible": True,
-            },
+            layer_id: meta,
         }
-        return layer_id
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
 
     def add_vector(
         self,
@@ -283,8 +321,10 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         name: str | None = None,
         fit_bounds: bool = True,
         popup_properties: list[str] | bool = True,
+        *,
+        visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Alias for :meth:`add_geojson` accepting any vector input supported by ``to_geojson``."""
         return self.add_geojson(
             data,
@@ -292,6 +332,7 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
             name=name,
             fit_bounds=fit_bounds,
             popup_properties=popup_properties,
+            visible=visible,
             **kwargs,
         )
 
@@ -310,9 +351,13 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         draggable: bool = False,
         marker_id: str | None = None,
         allow_html: bool = False,
-    ) -> str:
+        *,
+        name: str | None = None,
+    ) -> LayerHandle:
         """Add a marker at ``(lng, lat)`` with optional XSS-safe popup InfoWindow."""
-        mid = marker_id or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        mid = name or marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             float(lng),
@@ -325,11 +370,20 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
             draggable=bool(draggable),
             allowHtml=bool(allow_html),
         )
-        return mid
+        self._layers = {
+            **self._layers,
+            mid: {
+                "id": mid,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, mid)
 
-    def add_markers(self, markers: list[dict[str, Any]]) -> list[str]:
+    def add_markers(self, markers: list[dict[str, Any]]) -> list[LayerHandle]:
         """Add multiple markers from a list of dicts with ``lng``/``lon`` and ``lat`` keys."""
-        ids: list[str] = []
+        ids: list[LayerHandle] = []
         for item in markers:
             lng = item.get("lng", item.get("lon", item.get("longitude")))
             lat = item.get("lat", item.get("latitude"))
@@ -344,6 +398,8 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
                     title=item.get("title"),
                     label=item.get("label"),
                     draggable=bool(item.get("draggable", False)),
+                    marker_id=item.get("marker_id"),
+                    name=item.get("name"),
                     allow_html=bool(item.get("allow_html", False)),
                 )
             )
@@ -351,7 +407,12 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            layers = dict(self._layers)
+            del layers[mid]
+            self._layers = layers
+        self.call_js_method("removeMarker", mid)
 
     def show_popup(
         self,
@@ -380,22 +441,31 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         color: str = "#2563eb",
         weight: float = 3.0,
         opacity: float = 0.9,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a polyline from ``[[lng, lat], ...]`` coordinates."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("polyline")
+        coords = [[float(c[0]), float(c[1])] for c in coordinates]
         self.call_js_method(
             "addPolyline",
             name=layer_id,
-            coordinates=[[float(c[0]), float(c[1])] for c in coordinates],
+            coordinates=coords,
             color=color,
             weight=float(weight),
             opacity=float(opacity),
         )
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "polyline", "visible": True},
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "polyline",
+            "opacity": float(opacity),
+            "visible": True,
         }
-        return layer_id
+        if coords:
+            lngs = [c[0] for c in coords]
+            lats = [c[1] for c in coords]
+            meta["bounds"] = [min(lngs), min(lats), max(lngs), max(lats)]
+        self._layers = {**self._layers, layer_id: meta}
+        return LayerHandle(self, layer_id)
 
     def add_polygon(
         self,
@@ -406,24 +476,34 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         weight: float = 2.0,
         opacity: float = 0.9,
         fill_opacity: float = 0.35,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a polygon from ``[[lng, lat], ...]`` ring coordinates."""
+        self._validate_opacity(opacity)
+        self._validate_opacity(fill_opacity, "fill_opacity")
         layer_id = name or self._next_id("polygon")
+        coords = [[float(c[0]), float(c[1])] for c in coordinates]
         self.call_js_method(
             "addPolygon",
             name=layer_id,
-            coordinates=[[float(c[0]), float(c[1])] for c in coordinates],
+            coordinates=coords,
             color=color,
             fillColor=fill_color,
             weight=float(weight),
             opacity=float(opacity),
             fillOpacity=float(fill_opacity),
         )
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "polygon", "visible": True},
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "polygon",
+            "opacity": float(opacity),
+            "visible": True,
         }
-        return layer_id
+        if coords:
+            lngs = [c[0] for c in coords]
+            lats = [c[1] for c in coords]
+            meta["bounds"] = [min(lngs), min(lats), max(lngs), max(lats)]
+        self._layers = {**self._layers, layer_id: meta}
+        return LayerHandle(self, layer_id)
 
     def add_circle(
         self,
@@ -436,8 +516,10 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         weight: float = 2.0,
         opacity: float = 0.9,
         fill_opacity: float = 0.35,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a geographic circle centered at ``(lng, lat)`` with ``radius`` in meters."""
+        self._validate_opacity(opacity)
+        self._validate_opacity(fill_opacity, "fill_opacity")
         layer_id = name or self._next_id("circle")
         self.call_js_method(
             "addCircle",
@@ -453,9 +535,14 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "circle", "visible": True},
+            layer_id: {
+                "id": layer_id,
+                "type": "circle",
+                "opacity": float(opacity),
+                "visible": True,
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_rectangle(
         self,
@@ -466,13 +553,16 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         weight: float = 2.0,
         opacity: float = 0.9,
         fill_opacity: float = 0.3,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a geographic rectangle for ``[west, south, east, north]``."""
+        self._validate_opacity(opacity)
+        self._validate_opacity(fill_opacity, "fill_opacity")
         layer_id = name or self._next_id("rectangle")
+        norm_bounds = [float(b) for b in bounds]
         self.call_js_method(
             "addRectangle",
             name=layer_id,
-            bounds=[float(b) for b in bounds],
+            bounds=norm_bounds,
             color=color,
             fillColor=fill_color,
             weight=float(weight),
@@ -481,9 +571,15 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "rectangle", "visible": True},
+            layer_id: {
+                "id": layer_id,
+                "type": "rectangle",
+                "bounds": norm_bounds,
+                "opacity": float(opacity),
+                "visible": True,
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_image_overlay(
         self,
@@ -491,21 +587,77 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         bounds: list[float] | tuple[float, float, float, float],
         name: str | None = None,
         opacity: float = 0.85,
-    ) -> str:
+        *,
+        visible: bool = True,
+    ) -> LayerHandle:
         """Overlay a georeferenced image (``GroundOverlay``) across ``[west, south, east, north]``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("image")
+        norm_bounds = [float(b) for b in bounds]
         self.call_js_method(
             "addImageOverlay",
             name=layer_id,
             url=url,
-            bounds=[float(b) for b in bounds],
+            bounds=norm_bounds,
             opacity=float(opacity),
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "image", "url": url, "visible": True},
+            layer_id: {
+                "id": layer_id,
+                "type": "image",
+                "url": url,
+                "bounds": norm_bounds,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
+
+    def add_image_layer(
+        self,
+        url: str,
+        bounds: list[float] | tuple[float, float, float, float] | None = None,
+        *,
+        coordinates: list[list[float]] | None = None,
+        name: str | None = None,
+        opacity: float = 0.85,
+        visible: bool = True,
+    ) -> LayerHandle:
+        """Cross-backend alias for :meth:`add_image_overlay`.
+
+        Accepts either ``bounds=[west, south, east, north]`` or 4-corner
+        ``coordinates=[[w, n], [e, n], [e, s], [w, s]]``.
+        """
+        if bounds is not None and coordinates is not None:
+            raise ValueError("Pass either 'bounds' or 'coordinates', not both")
+        if bounds is None and coordinates is None:
+            raise ValueError("Either 'bounds' or 'coordinates' must be provided")
+        if coordinates is not None:
+            if len(coordinates) != 4:
+                raise ValueError(
+                    "coordinates must be a 4-corner list [[w, n], [e, n], [e, s], [w, s]]"
+                )
+            lngs = [float(pt[0]) for pt in coordinates]
+            lats = [float(pt[1]) for pt in coordinates]
+            resolved_bounds: list[float] | tuple[float, float, float, float] = [
+                min(lngs),
+                min(lats),
+                max(lngs),
+                max(lats),
+            ]
+        else:
+            assert bounds is not None
+            resolved_bounds = bounds
+        return self.add_image_overlay(
+            url=url,
+            bounds=resolved_bounds,
+            name=name,
+            opacity=opacity,
+            visible=visible,
+        )
 
     def add_heatmap(
         self,
@@ -515,8 +667,11 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         opacity: float = 0.7,
         max_intensity: float | None = None,
         dissipating: bool = True,
-    ) -> str:
+        *,
+        visible: bool = True,
+    ) -> LayerHandle:
         """Add a Google Maps Visualization HeatmapLayer from ``[[lng, lat] | [lng, lat, weight], ...]``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("heatmap")
         normalized = [
             (
@@ -537,9 +692,16 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "heatmap", "visible": True},
+            layer_id: {
+                "id": layer_id,
+                "type": "heatmap",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
 
     # -------------------------------------------------------------------------
     # Google Native Layers & Street View
@@ -585,27 +747,33 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Toggle visibility of a tracked overlay layer."""
-        if layer_id in self._layers:
-            layers = dict(self._layers)
-            layers[layer_id] = {**layers[layer_id], "visible": bool(visible)}
-            self._layers = layers
-        self.call_js_method("setVisibility", layer_id, bool(visible))
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Set opacity (0.0 to 1.0) of a tracked overlay layer."""
-        self.call_js_method("setOpacity", layer_id, float(opacity))
+        lid = str(layer_id)
+        self._validate_opacity(opacity)
+        self._update_layer_meta(lid, opacity=float(opacity))
+        self.call_js_method("setOpacity", lid, float(opacity))
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a tracked overlay layer by ID."""
-        if layer_id in self._layers:
+        """Remove a tracked overlay layer or marker by ID."""
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
+        if isinstance(meta, dict) and meta.get("type") == "marker":
+            self.remove_marker(lid)
+            return
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[layer_id]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("removeLayer", layer_id)
+        self.call_js_method("removeLayer", lid)
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = False,
         layers: list[str] | None = None,
     ) -> None:
@@ -639,24 +807,38 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         labels: list[str] | None = None,
         colors: list[str] | None = None,
         items: list[dict[str, str]] | None = None,
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         name: str = "legend",
+        *,
+        legend_dict: dict[str, str] | None = None,
     ) -> str:
         """Add a map legend overlay."""
-        if items is None:
+        if legend_dict is not None:
+            resolved_items = [
+                {"label": str(k), "color": str(v)} for k, v in legend_dict.items()
+            ]
+        elif items is not None:
+            resolved_items = list(items)
+        else:
             labels = labels or []
             colors = colors or []
-            items = [{"label": lbl, "color": col} for lbl, col in zip(labels, colors)]
+            resolved_items = [
+                {"label": lbl, "color": col} for lbl, col in zip(labels, colors)
+            ]
         self.call_js_method(
             "addLegend",
             id=name,
             title=title,
-            items=items,
+            items=resolved_items,
             position=position,
         )
         self._controls = {
             **self._controls,
-            f"legend-{name}": {"title": title, "items": items, "position": position},
+            f"legend-{name}": {
+                "title": title,
+                "items": resolved_items,
+                "position": position,
+            },
         }
         return name
 

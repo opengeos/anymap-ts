@@ -1083,6 +1083,23 @@ class MapWidget(anywidget.AnyWidget):
     # LayerHandle & Reactive Brushing Helpers
     # -------------------------------------------------------------------------
 
+    def _update_layer_meta(self, layer_id: str, **updates: Any) -> None:
+        """Merge updated state fields into ``self._layers[layer_id]`` if changed."""
+        lid = str(layer_id)
+        existing = self._layers.get(lid)
+        if not isinstance(existing, dict):
+            return
+        if all(k in existing and existing[k] == v for k, v in updates.items()):
+            return
+        self._layers = {**self._layers, lid: {**existing, **updates}}
+
+    @staticmethod
+    def _validate_opacity(opacity: float, param_name: str = "opacity") -> float:
+        """Validate opacity value is between 0 and 1."""
+        if not 0 <= opacity <= 1:
+            raise ValueError(f"{param_name} must be between 0 and 1, got {opacity}")
+        return opacity
+
     def layer(self, layer_id: str) -> LayerHandle:
         """Return a fluent :class:`LayerHandle` for ``layer_id``."""
         return LayerHandle(self, layer_id)
@@ -1091,11 +1108,12 @@ class MapWidget(anywidget.AnyWidget):
     def layers(self) -> dict[str, LayerHandle]:
         """Mapping of known layer IDs to :class:`LayerHandle` instances."""
         ids: list[str] = list(self._layers.keys())
-        deck_layers = getattr(self, "_deck_layers", None)
-        if isinstance(deck_layers, dict):
-            for lid in deck_layers:
-                if lid not in ids:
-                    ids.append(lid)
+        for attr in ("_deck_layers", "point_clouds", "datasets"):
+            extra = getattr(self, attr, None)
+            if isinstance(extra, dict):
+                for lid in extra:
+                    if lid not in ids:
+                        ids.append(lid)
         return {lid: LayerHandle(self, lid) for lid in ids}
 
     def on_hover(self, handler: Callable[[dict[str, Any]], None]) -> None:

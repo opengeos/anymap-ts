@@ -25,6 +25,8 @@ from urllib.request import url2pathname
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .handles import LayerHandle
+from .typing import ColormapName
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -519,8 +521,10 @@ class PotreeViewer(MapWidget):
         elevation_range: tuple[float, float] | None = None,
         opacity: float | None = None,
         fit_to_screen: bool = True,
+        *,
+        colormap: ColormapName | str | None = None,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Load a Potree 1.x or 2.0 point cloud from a URL or local path.
 
         Supports both remote HTTP(S) URLs and local filesystem paths (either a
@@ -542,17 +546,24 @@ class PotreeViewer(MapWidget):
                 ``'intensity'``, ``'intensity_gradient'``, ``'classification'``,
                 ``'normal'``, ``'lod'``, ``'color'``, ``'depth'``,
                 ``'return_number'``, ``'source'``, ``'composite'``).
-            gradient: Color gradient name for elevation/intensity modes
+            gradient: Legacy alias for ``colormap`` for elevation/intensity modes
                 (``'spectral'``, ``'viridis'``, ``'plasma'``, ``'inferno'``,
                 ``'rainbow'``, ``'grayscale'``, ``'yellow_green'``).
             elevation_range: Optional ``(min_z, max_z)`` tuple for elevation coloring.
             opacity: Point opacity between 0.0 and 1.0.
             fit_to_screen: Automatically frame the camera on the loaded point cloud.
+            colormap: Canonical alias for ``gradient``.
             **kwargs: Additional material options.
 
         Returns:
-            The point cloud identifier.
+            :class:`~anymap_ts.handles.LayerHandle` for the loaded point cloud.
         """
+        if colormap is not None and gradient is not None:
+            raise ValueError("Pass either 'colormap' or 'gradient', not both")
+        resolved_gradient = str(colormap) if colormap is not None else gradient
+        if opacity is not None:
+            self._validate_opacity(opacity)
+
         resolved_url = _resolve_point_cloud_url(url)
         if name is None:
             cloud_id = self._next_id("pointcloud", sep="_")
@@ -570,8 +581,8 @@ class PotreeViewer(MapWidget):
         }
         if point_color_type is not None:
             material["pointColorType"] = point_color_type
-        if gradient is not None:
-            material["gradient"] = gradient
+        if resolved_gradient is not None:
+            material["gradient"] = resolved_gradient
         if elevation_range is not None:
             material["elevationRange"] = list(elevation_range)
         if opacity is not None:
@@ -596,7 +607,7 @@ class PotreeViewer(MapWidget):
             fitToScreen=fit_to_screen,
             material=material,
         )
-        return cloud_id
+        return LayerHandle(self, cloud_id)
 
     def load_local_point_cloud(
         self,
@@ -612,8 +623,10 @@ class PotreeViewer(MapWidget):
         elevation_range: tuple[float, float] | None = None,
         opacity: float | None = None,
         fit_to_screen: bool = True,
+        *,
+        colormap: ColormapName | str | None = None,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Load a local Potree 1.x or 2.0 point cloud directory or metadata file.
 
         Starts a localhost (``127.0.0.1``) HTTP server with CORS and HTTP
@@ -633,14 +646,15 @@ class PotreeViewer(MapWidget):
             shape: Point shape (``'square'``, ``'circle'``, or ``'paraboloid'``).
             color: Solid point color hex string.
             point_color_type: Color attribute mode.
-            gradient: Color gradient name.
+            gradient: Color gradient name (legacy alias for ``colormap``).
             elevation_range: Optional ``(min_z, max_z)`` tuple.
             opacity: Point opacity between 0.0 and 1.0.
             fit_to_screen: Automatically frame the camera on the loaded point cloud.
+            colormap: Canonical alias for ``gradient``.
             **kwargs: Additional material options.
 
         Returns:
-            The point cloud identifier.
+            :class:`~anymap_ts.handles.LayerHandle` for the loaded point cloud.
         """
         resolved_url = _resolve_point_cloud_url(path, require_local=True)
         if name is None:
@@ -661,6 +675,7 @@ class PotreeViewer(MapWidget):
             color=color,
             point_color_type=point_color_type,
             gradient=gradient,
+            colormap=colormap,
             elevation_range=elevation_range,
             opacity=opacity,
             fit_to_screen=fit_to_screen,
@@ -673,11 +688,12 @@ class PotreeViewer(MapWidget):
         Args:
             name: Point cloud name to remove.
         """
-        if name in self.point_clouds:
+        cid = str(name)
+        if cid in self.point_clouds:
             clouds = dict(self.point_clouds)
-            del clouds[name]
+            del clouds[cid]
             self.point_clouds = clouds
-        self.call_js_method("removePointCloud", name=name)
+        self.call_js_method("removePointCloud", name=cid)
 
     def set_point_cloud_visibility(self, name: str, visible: bool) -> None:
         """Set point cloud visibility.
@@ -686,13 +702,41 @@ class PotreeViewer(MapWidget):
             name: Point cloud name.
             visible: Whether to show the point cloud.
         """
-        if name in self.point_clouds:
+        cid = str(name)
+        if cid in self.point_clouds:
             clouds = {
-                k: ({**v, "visible": visible} if k == name else v)
+                k: ({**v, "visible": visible} if k == cid else v)
                 for k, v in self.point_clouds.items()
             }
             self.point_clouds = clouds
-        self.call_js_method("setPointCloudVisibility", name=name, visible=visible)
+        self.call_js_method("setPointCloudVisibility", name=cid, visible=visible)
+
+    def set_visibility(self, layer_id: str, visible: bool) -> None:
+        """Set visibility of a point cloud layer (cross-backend alias)."""
+        self.set_point_cloud_visibility(str(layer_id), bool(visible))
+
+    def remove_layer(self, layer_id: str) -> None:
+        """Remove a point cloud, annotation, or clip box by identifier."""
+        lid = str(layer_id)
+        if lid in self.point_clouds:
+            self.remove_point_cloud(lid)
+            return
+        if lid in self.annotations:
+            self.remove_annotation(lid)
+            return
+        remaining_boxes = [
+            b
+            for b in self.clip_boxes
+            if not (isinstance(b, dict) and b.get("id") == lid)
+        ]
+        if len(remaining_boxes) != len(self.clip_boxes):
+            if not remaining_boxes:
+                self.clear_clip_boxes()
+            else:
+                self.clip_boxes = remaining_boxes
+                self.call_js_method("clearClipBoxes")
+                for box in remaining_boxes:
+                    self.call_js_method("addClipBox", **box)
 
     def _update_stored_material(
         self, patch: dict[str, Any], name: str | None = None
@@ -1027,7 +1071,9 @@ class PotreeViewer(MapWidget):
         camera_position: Sequence[float] | None = None,
         camera_target: Sequence[float] | None = None,
         annotation_id: str | None = None,
-    ) -> str:
+        *,
+        name: str | None = None,
+    ) -> LayerHandle:
         """Add a 3D annotation marker in world coordinates.
 
         Args:
@@ -1036,17 +1082,21 @@ class PotreeViewer(MapWidget):
             description: Optional popup description shown on click.
             camera_position: Optional ``(x, y, z)`` camera position to fly to on click.
             camera_target: Optional ``(x, y, z)`` camera target to look at on click.
-            annotation_id: Optional unique identifier (auto-generated if omitted).
+            annotation_id: Optional unique identifier (legacy alias for ``name``).
+            name: Optional canonical identifier (auto-generated if omitted).
 
         Returns:
-            The annotation identifier.
+            :class:`~anymap_ts.handles.LayerHandle` for the annotation.
         """
-        if annotation_id is None:
+        if name is not None and annotation_id is not None:
+            raise ValueError("Pass either 'name' or 'annotation_id', not both")
+        explicit_id = name or annotation_id
+        if explicit_id is None:
             ann_id = self._next_id("annotation", sep="_")
             while ann_id in self.annotations:
                 ann_id = self._next_id("annotation", sep="_")
         else:
-            ann_id = annotation_id
+            ann_id = explicit_id
         entry: dict[str, Any] = {
             "id": ann_id,
             "position": [float(position[0]), float(position[1]), float(position[2])],
@@ -1068,7 +1118,7 @@ class PotreeViewer(MapWidget):
 
         self.annotations = {**self.annotations, ann_id: entry}
         self.call_js_method("addAnnotation", **entry)
-        return ann_id
+        return LayerHandle(self, ann_id)
 
     def remove_annotation(self, annotation_id: str) -> None:
         """Remove a 3D annotation by identifier.
@@ -1076,11 +1126,12 @@ class PotreeViewer(MapWidget):
         Args:
             annotation_id: Annotation ID returned by :meth:`add_annotation`.
         """
-        if annotation_id in self.annotations:
+        aid = str(annotation_id)
+        if aid in self.annotations:
             anns = dict(self.annotations)
-            del anns[annotation_id]
+            del anns[aid]
             self.annotations = anns
-        self.call_js_method("removeAnnotation", id=annotation_id)
+        self.call_js_method("removeAnnotation", id=aid)
 
     def clear_annotations(self) -> None:
         """Remove all 3D annotations."""
@@ -1097,7 +1148,9 @@ class PotreeViewer(MapWidget):
         size: Sequence[float],
         mode: str | None = None,
         box_id: str | None = None,
-    ) -> str:
+        *,
+        name: str | None = None,
+    ) -> LayerHandle:
         """Add a 3D clipping box volume.
 
         Args:
@@ -1105,18 +1158,22 @@ class PotreeViewer(MapWidget):
             size: ``(width, depth, height)`` dimensions of the box.
             mode: Optional per-box mode (``'include'`` or ``'exclude'``). When
                 omitted, inherits the global :meth:`set_clip_mode`.
-            box_id: Optional identifier for replacing/tracking the box.
+            box_id: Optional identifier for replacing/tracking the box (legacy alias for ``name``).
+            name: Optional canonical identifier for the clip box.
 
         Returns:
-            The clip box identifier.
+            :class:`~anymap_ts.handles.LayerHandle` for the clip box.
         """
+        if name is not None and box_id is not None:
+            raise ValueError("Pass either 'name' or 'box_id', not both")
+        explicit_id = name or box_id
         existing_ids = {b.get("id") for b in self.clip_boxes}
-        if box_id is None:
+        if explicit_id is None:
             cid = self._next_id("clipbox", sep="_")
             while cid in existing_ids:
                 cid = self._next_id("clipbox", sep="_")
         else:
-            cid = box_id
+            cid = explicit_id
         entry: dict[str, Any] = {
             "id": cid,
             "center": [float(center[0]), float(center[1]), float(center[2])],
@@ -1131,7 +1188,7 @@ class PotreeViewer(MapWidget):
         if self.clip_mode == "disabled":
             self.clip_mode = "clip_outside"
         self.call_js_method("addClipBox", **entry)
-        return cid
+        return LayerHandle(self, cid)
 
     def set_clip_mode(self, mode: str) -> None:
         """Set the global clipping mode for clip boxes.
