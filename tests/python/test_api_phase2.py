@@ -755,6 +755,32 @@ class TestReviewRegressions:
                 )
             )
 
+    def test_normalize_colormap_colors_single_color(self) -> None:
+        one = normalize_colormap_colors("viridis", n=1)
+        assert len(one) == 1
+        assert one[0].startswith("#")
+        with pytest.raises(ValueError, match="n must be >= 1"):
+            normalize_colormap_colors("viridis", n=0)
+
+    def test_add_raster_deckgl_rejects_local_file(self, tmp_path) -> None:
+        m = MapLibreMap()
+        local_tif = tmp_path / "dem.tif"
+        local_tif.write_bytes(b"II*\x00fake")
+        with pytest.raises(ValueError, match="local file path"):
+            m.add_raster(local_tif, backend="deckgl")
+
+    def test_add_vector_auto_vector_tile_rejects_declarative_color(
+        self, monkeypatch
+    ) -> None:
+        from anymap_ts import vector_tiles
+
+        monkeypatch.setattr(
+            vector_tiles, "should_auto_vector_tile", lambda data, threshold_mb=50: True
+        )
+        m = MapLibreMap()
+        with pytest.raises(ValueError, match="auto_vector_tile=True"):
+            m.add_vector(SAMPLE_POINTS, color="pop", auto_vector_tile=True)
+
 
 class TestCrossBackendProtocols:
     """Protocol conformance across all 16 map backend classes."""

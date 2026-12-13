@@ -535,14 +535,43 @@ class MapLibreMap(
         if auto_vector_tile and should_auto_vector_tile(
             data, threshold_mb=vector_tile_threshold_mb
         ):
-            return self.add_local_vector_tiles(
+            if color is not None or legend:
+                raise ValueError(
+                    "Declarative 'color' and 'legend' styling are not supported with "
+                    "auto_vector_tile=True; pass auto_vector_tile=False or provide "
+                    "an explicit 'paint' dict."
+                )
+            tile_kwargs = dict(kwargs)
+            if before_id is not None and "before_id" not in tile_kwargs:
+                tile_kwargs["before_id"] = before_id
+            handle = self.add_local_vector_tiles(
                 data,
                 name=name,
                 layer_type=layer_type,
                 paint=paint,
                 fit_bounds=fit_bounds,
-                **kwargs,
+                **tile_kwargs,
             )
+            tile_id = str(handle)
+            if opacity is not None:
+                self.set_opacity(tile_id, opacity)
+            if not visible:
+                self.set_visibility(tile_id, False)
+            if tooltip is True:
+                self.add_tooltip(tile_id)
+            elif isinstance(tooltip, str):
+                self.add_tooltip(tile_id, properties=[tooltip])
+            elif isinstance(tooltip, list):
+                self.add_tooltip(tile_id, properties=tooltip)
+            if popup is True:
+                self.add_popup(tile_id)
+            elif isinstance(popup, str):
+                self.add_popup(tile_id, properties=[popup])
+            elif isinstance(popup, list):
+                self.add_popup(tile_id, properties=popup)
+            if hover:
+                self.add_hover_effect(tile_id)
+            return handle
 
         geojson = to_geojson(data)
 
@@ -1140,10 +1169,15 @@ class MapLibreMap(
         is_bytes = isinstance(source, (bytes, bytearray, memoryview))
 
         if normalized_backend == "deckgl":
-            if is_bytes:
+            is_local_file = isinstance(source, Path) or (
+                isinstance(source, str)
+                and not source.startswith(("http://", "https://", "data:", "blob:"))
+                and Path(source).exists()
+            )
+            if is_bytes or is_local_file:
                 raise ValueError(
-                    "backend='deckgl' requires a URL or file path, not raw bytes; "
-                    "use backend='wasm' or backend='auto'."
+                    "backend='deckgl' requires a remote COG URL, not raw bytes or a "
+                    "local file path; use backend='wasm' or backend='auto'."
                 )
             return self.add_cog_layer(
                 url=source,

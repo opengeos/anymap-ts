@@ -365,7 +365,11 @@ def normalize_colormap_colors(
     if colormap is None:
         return list(default) if default is not None else ["#000000", "#ffffff"]
     if isinstance(colormap, str):
-        return get_choropleth_colors(colormap, max(2, n))
+        if n < 1:
+            raise ValueError(f"n must be >= 1, got {n}")
+        if n == 1:
+            return [get_choropleth_colors(colormap, 2)[0]]
+        return get_choropleth_colors(colormap, n)
     colors = list(colormap)
     if not colors:
         raise ValueError("colormap must be a non-empty list of colors")
@@ -390,7 +394,7 @@ def normalize_colormap_stops(
             [1, "rgb(178,24,43)"],
         ]
     if isinstance(colormap, str):
-        colors = get_choropleth_colors(colormap, max(2, n))
+        colors = normalize_colormap_colors(colormap, n=n)
         stops: list[list[Any]] = [[0.0, "rgba(0,0,0,0)"]]
         count = len(colors)
         for idx, col in enumerate(colors):
