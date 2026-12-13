@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+import tempfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .base import MapWidget
+
+if TYPE_CHECKING:
+    from .export import HeadlessRenderer
 
 
 class TimelineController:
@@ -98,6 +103,40 @@ class TimelineController:
         """Step backward by one frame."""
         return self.set_step(self._current_index - 1)
 
+    def export_gif(
+        self,
+        output_path: str | Path,
+        *,
+        width: int = 960,
+        height: int = 600,
+        duration_ms: int | None = None,
+        loop: int = 0,
+        wait_ms: int = 1000,
+        renderer: HeadlessRenderer | None = None,
+        frame_renderer: (
+            Callable[[MapWidget, int, Any, Path], Path | None] | None
+        ) = None,
+        use_cdn: bool | None = False,
+        cdn_url: str | None = None,
+        title: str | None = None,
+    ) -> Path:
+        """Capture every timeline step and stitch frames into an animated GIF."""
+        return export_timeline_gif(
+            self.widget,
+            self,
+            output_path,
+            width=width,
+            height=height,
+            duration_ms=self.interval_ms if duration_ms is None else duration_ms,
+            loop=loop,
+            wait_ms=wait_ms,
+            renderer=renderer,
+            frame_renderer=frame_renderer,
+            use_cdn=use_cdn,
+            cdn_url=cdn_url,
+            title=title,
+        )
+
 
 def add_time_control(
     widget: MapWidget,
@@ -152,31 +191,166 @@ def add_time_control(
     return ctrl
 
 
-def export_animation(
-    frame_paths: list[str | Path],
+def _stitch_frames_to_gif(
+    frame_paths: Sequence[str | Path],
     output_path: str | Path,
-    fps: float = 4.0,
+    *,
+    duration_ms: int,
     loop: int = 0,
 ) -> Path:
-    """Assemble PNG/JPEG frames into an animated GIF file."""
+    """Open image frames with context managers and save them as an animated GIF."""
     if not frame_paths:
         raise ValueError("frame_paths must contain at least one image path")
     from PIL import Image
 
     out = Path(output_path)
-    frames = [Image.open(Path(p)).convert("RGBA") for p in frame_paths]
-    duration_ms = max(20, int(round(1000.0 / max(fps, 0.1))))
-    frames[0].save(
-        out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=duration_ms,
-        loop=loop,
-        optimize=True,
-    )
-    for img in frames:
-        img.close()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    safe_duration = max(20, int(duration_ms))
+    safe_loop = max(0, int(loop))
+
+    with contextlib.ExitStack() as stack:
+        converted: list[Any] = []
+        try:
+            for fp in frame_paths:
+                src = stack.enter_context(Image.open(Path(fp)))
+                converted.append(src.convert("RGBA"))
+            converted[0].save(
+                out,
+                save_all=True,
+                append_images=converted[1:],
+                duration=safe_duration,
+                loop=safe_loop,
+                optimize=True,
+            )
+        finally:
+            for img in converted:
+                img.close()
     return out
 
 
-__all__ = ["TimelineController", "add_time_control", "export_animation"]
+def export_animation(
+    frame_paths: Sequence[str | Path],
+    output_path: str | Path,
+    fps: float = 4.0,
+    loop: int = 0,
+) -> Path:
+    """Assemble PNG/JPEG frames into an animated GIF file."""
+    duration_ms = max(20, int(round(1000.0 / max(fps, 0.1))))
+    return _stitch_frames_to_gif(
+        frame_paths,
+        output_path,
+        duration_ms=duration_ms,
+        loop=loop,
+    )
+
+
+def export_timeline_gif(
+    widget: MapWidget,
+    controller: TimelineController,
+    output_path: str | Path,
+    *,
+    width: int = 960,
+    height: int = 600,
+    duration_ms: int = 500,
+    loop: int = 0,
+    wait_ms: int = 1000,
+    renderer: HeadlessRenderer | None = None,
+    frame_renderer: Callable[[MapWidget, int, Any, Path], Path | None] | None = None,
+    use_cdn: bool | None = False,
+    cdn_url: str | None = None,
+    title: str | None = None,
+) -> Path:
+    """Step through every step of ``controller`` and export an animated GIF.
+
+    Reuses a single :class:`~anymap_ts.export.HeadlessRenderer` Chromium session
+    across all frames unless ``renderer`` or a custom ``frame_renderer`` callback
+    is supplied.
+
+    Args:
+        widget: Map widget to capture on each step.
+        controller: :class:`TimelineController` defining the temporal steps.
+        output_path: Destination ``.gif`` file path.
+        width: Capture viewport width in pixels.
+        height: Capture viewport height in pixels.
+        duration_ms: Delay per frame in milliseconds (minimum 20 ms).
+        loop: GIF loop count (``0`` loops forever).
+        wait_ms: Settle delay in milliseconds per frame for Chromium rendering.
+        renderer: Optional pre-opened :class:`HeadlessRenderer` pool to reuse.
+        frame_renderer: Optional custom callback
+            ``(widget, index, step_value, frame_path) -> Path | None`` for custom
+            or test frame capture without launching Chromium.
+        use_cdn: Optional CDN mode override for HTML capture.
+        cdn_url: Optional custom CDN base URL for HTML capture.
+        title: Optional HTML document title override for captured frames.
+
+    Returns:
+        Output :class:`pathlib.Path` to the written GIF file.
+    """
+    from .export import (
+        HeadlessRenderer,
+        _render_html_for_capture,
+        _validate_viewport_dimensions,
+    )
+
+    if not controller.steps:
+        raise ValueError("TimelineController must contain at least one step")
+    w, h = _validate_viewport_dimensions(width, height)
+    original_index = controller.current_index
+    captured_paths: list[Path] = []
+
+    with tempfile.TemporaryDirectory(prefix="anymap_timeline_gif_") as tmpdir:
+        tmp_root = Path(tmpdir)
+        try:
+            if frame_renderer is not None:
+                for idx, step in enumerate(controller.steps):
+                    controller.set_step(idx)
+                    frame_path = tmp_root / f"frame_{idx:05d}.png"
+                    returned = frame_renderer(widget, idx, step, frame_path)
+                    final_path = Path(returned) if returned is not None else frame_path
+                    if not final_path.exists():
+                        raise FileNotFoundError(
+                            f"frame_renderer did not create expected frame at {final_path}"
+                        )
+                    captured_paths.append(final_path)
+            else:
+                with contextlib.ExitStack() as stack:
+                    active_renderer = (
+                        renderer
+                        if renderer is not None
+                        else stack.enter_context(HeadlessRenderer())
+                    )
+                    for idx, _step in enumerate(controller.steps):
+                        controller.set_step(idx)
+                        frame_title = title or controller.labels[idx]
+                        raw_html = _render_html_for_capture(
+                            widget,
+                            title=frame_title,
+                            use_cdn=use_cdn,
+                            cdn_url=cdn_url,
+                        )
+                        frame_path = tmp_root / f"frame_{idx:05d}.png"
+                        active_renderer.render_image(
+                            raw_html,
+                            frame_path,
+                            width=w,
+                            height=h,
+                            wait_ms=wait_ms,
+                        )
+                        captured_paths.append(frame_path)
+
+            return _stitch_frames_to_gif(
+                captured_paths,
+                output_path,
+                duration_ms=duration_ms,
+                loop=loop,
+            )
+        finally:
+            controller.set_step(original_index)
+
+
+__all__ = [
+    "TimelineController",
+    "add_time_control",
+    "export_animation",
+    "export_timeline_gif",
+]

@@ -10,6 +10,7 @@ import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .mixins import RasterOverlayMixin
 from .ogc import OGCMixin
 from .utils import fetch_geojson, get_bounds, to_geojson
 
@@ -86,7 +87,7 @@ def _compute_thresholds(values: list[float], n_classes: int = 7) -> list[float]:
     return [mn + step * i for i in range(1, n_classes)]
 
 
-class LeafletMap(OGCMixin, MapWidget):
+class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
     """Interactive map widget using Leaflet.
 
     This class provides a Python interface to Leaflet maps with

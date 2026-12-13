@@ -8,6 +8,7 @@ from .deck_overlay import GLDeckOverlayMixin
 from .gl_controls import GLControlsMixin
 from .gl_layers import GLLayersMixin
 from .lidar import LidarMixin
+from .raster_overlay import RasterOverlayMixin
 
 __all__ = [
     "AnimationMixin",
@@ -16,4 +17,5 @@ __all__ = [
     "GLDeckOverlayMixin",
     "GLLayersMixin",
     "LidarMixin",
+    "RasterOverlayMixin",
 ]

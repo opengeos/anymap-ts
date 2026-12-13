@@ -22,6 +22,7 @@ import html as html_lib
 import inspect
 import ipaddress
 import json
+import math
 import os
 import socket
 import sys
@@ -49,7 +50,13 @@ from .base import (
 )
 from .basemaps import BASEMAP_SHORTCUTS, MAPLIBRE_STYLES, get_basemap_names
 from .explore import explore
+from .export import HeadlessRenderer
+from .ogc import fetch_ogc_features, fetch_osm_overpass
+from .print_composer import PrintLayout
 from .protocols import BACKEND_CAPABILITIES, recommend_backend
+from .solar import compute_viewshed
+from .stac import search_stac_catalog
+from .storymap import StoryChapter, StoryMap
 from .utils import _FETCH_URL_VALIDATOR
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
@@ -61,10 +68,11 @@ SERVER_INSTRUCTIONS = (
     "backends (maplibre, mapbox, leaflet, openlayers, deckgl, cesium, keplergl, "
     "potree, geolibre, googlemaps, rustgis, arcgis, d3geo, globegl, echarts, "
     "azuremaps). Use recommend_backend or list_backends to select an engine, "
-    "create_map or explore_data to start a map, add_layer or apply_map_action "
-    "to author layers and camera moves, export_map_html or export_map_image to "
-    "save outputs inside the workspace, and start_preview_server to inspect "
-    "maps live in a browser."
+    "create_map or explore_data to start a map, add_layer, add_ogc_layer, "
+    "search_stac, run_spatial_analysis, or apply_map_action to author data and "
+    "camera moves, export_map_html, export_map_image, export_print_layout, or "
+    "create_storymap to save outputs inside the workspace, and "
+    "start_preview_server to inspect maps live in a browser."
 )
 
 
@@ -147,6 +155,34 @@ def _validate_remote_url(url: str) -> str:
                     f"Remote URL host {host!r} resolves to non-public IP {addr!r} and is not allowed over MCP"
                 )
     return url
+
+
+def _validate_http_remote_url(raw_url: Any) -> str:
+    """Validate that ``raw_url`` is a public ``http://`` or ``https://`` URL."""
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError("URL parameter must be a non-empty string")
+    cleaned = raw_url.strip()
+    lower = cleaned.lower()
+    if not lower.startswith(("http://", "https://")):
+        raise ValueError(
+            f"Remote URL {cleaned!r} must use 'http://' or 'https://' over MCP"
+        )
+    return _validate_remote_url(cleaned)
+
+
+def _validate_bbox(raw_bbox: Any) -> list[float]:
+    """Validate a ``[west, south, east, north]`` bounding box."""
+    if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+        raise ValueError("bbox must contain 4 numbers: [west, south, east, north]")
+    vals: list[float] = []
+    for item in raw_bbox:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError("bbox values must be finite numbers")
+        fval = float(item)
+        if not math.isfinite(fval):
+            raise ValueError("bbox values must be finite numbers")
+        vals.append(fval)
+    return vals
 
 
 def _safe_map_id(map_id: str) -> str:
@@ -488,74 +524,89 @@ class MapMcpServer:
         return False
 
     @staticmethod
+    @contextlib.contextmanager
+    def _redacted_widgets(widgets: list[Any]):
+        """Temporarily redact sensitive widget traits while exporting HTML/PDF."""
+        keys = (
+            "_js_calls",
+            "_layers",
+            "_sources",
+            "_controls",
+            "project_data",
+            "extra_params",
+            "initial_data",
+            "project_url",
+            "app_url",
+            "style",
+        )
+        saved_all: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        try:
+            for widget in widgets:
+                trait_vals = getattr(widget, "_trait_values", None)
+                if not isinstance(trait_vals, dict):
+                    continue
+                saved: dict[str, Any] = {}
+                for key in keys:
+                    if key in trait_vals and trait_vals[key] is not None:
+                        saved[key] = trait_vals[key]
+                        val = trait_vals[key]
+                        if key == "_js_calls" and isinstance(val, list):
+                            trait_vals[key] = _redact_calls(list(val))
+                        elif isinstance(val, dict):
+                            trait_vals[key] = _redact_sensitive_mapping(dict(val))
+                        elif isinstance(val, list):
+                            trait_vals[key] = _redact_sensitive_value(list(val))
+                        elif isinstance(val, str):
+                            trait_vals[key] = _redact_url_secrets(val)
+                saved_all.append((trait_vals, saved))
+            yield
+        finally:
+            for trait_vals, saved in saved_all:
+                for key, orig in saved.items():
+                    trait_vals[key] = orig
+
+    @staticmethod
+    def _add_geojson_to_widget(
+        widget: Any,
+        fc: dict[str, Any],
+        name: str,
+        fit_bounds: bool = True,
+    ) -> str:
+        """Add a GeoJSON FeatureCollection to ``widget`` if supported."""
+        add_fn = getattr(widget, "add_geojson", None)
+        if not callable(add_fn):
+            raise ValueError(
+                f"Backend {type(widget).__name__} does not support GeoJSON layers."
+            )
+        params = inspect.signature(add_fn).parameters
+        supports_fit = "fit_bounds" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if supports_fit:
+            res = add_fn(fc, name=name, fit_bounds=fit_bounds)
+        else:
+            res = add_fn(fc, name=name)
+        return str(res or name)
+
+    @staticmethod
     def _export_redacted_html(widget: Any, title: str) -> str:
         """Render standalone HTML with credentials redacted without mutating live state."""
-        trait_vals = getattr(widget, "_trait_values", None)
-        if not isinstance(trait_vals, dict):
-            return str(_redact_url_secrets(widget.to_html(title=title) or ""))
-
-        saved: dict[str, Any] = {}
-        try:
-            for key in (
-                "_js_calls",
-                "_layers",
-                "_sources",
-                "_controls",
-                "project_data",
-                "extra_params",
-                "initial_data",
-                "project_url",
-                "app_url",
-                "style",
-            ):
-                if key in trait_vals and trait_vals[key] is not None:
-                    saved[key] = trait_vals[key]
-                    val = trait_vals[key]
-                    if key == "_js_calls" and isinstance(val, list):
-                        trait_vals[key] = _redact_calls(list(val))
-                    elif isinstance(val, dict):
-                        trait_vals[key] = _redact_sensitive_mapping(dict(val))
-                    elif isinstance(val, list):
-                        trait_vals[key] = _redact_sensitive_value(list(val))
-                    elif isinstance(val, str):
-                        trait_vals[key] = _redact_url_secrets(val)
+        with MapMcpServer._redacted_widgets([widget]):
             html_out = widget.to_html(title=title) or ""
-        finally:
-            for key, orig in saved.items():
-                trait_vals[key] = orig
         return str(_redact_url_secrets(html_out))
 
     @staticmethod
     def _render_svg_via_playwright(html_text: str, width: int, height: int) -> str:
         """Render an SVG map widget in headless Playwright and return its outerHTML."""
         try:
-            from playwright.sync_api import sync_playwright
+            with HeadlessRenderer(block_private_network=True) as renderer:
+                return renderer.render_svg(
+                    html_text,
+                    width=width,
+                    height=height,
+                )
         except Exception:
             return ""
-        with tempfile.TemporaryDirectory(prefix="anymap_mcp_svg_") as tmpdir:
-            html_path = Path(tmpdir) / "map.html"
-            html_path.write_text(html_text, encoding="utf-8")
-            try:
-                with sync_playwright() as pw:
-                    browser = pw.chromium.launch(headless=True)
-                    try:
-                        page = browser.new_page(
-                            viewport={"width": width, "height": height}
-                        )
-                        page.goto(
-                            html_path.resolve().as_uri(),
-                            wait_until="load",
-                            timeout=60000,
-                        )
-                        page.wait_for_selector("svg", timeout=15000)
-                        svg_html = page.locator("svg").first.evaluate(
-                            "el => el.outerHTML"
-                        )
-                        return str(svg_html or "")
-                    finally:
-                        browser.close()
-            except Exception:
-                return ""
 
     # -------------------------------------------------------------------------
     # MCP Tools Discovery
@@ -882,6 +933,314 @@ class MapMcpServer:
                             "default": 0,
                             "description": "Port to bind on 127.0.0.1 (0 picks a free port).",
                         }
+                    },
+                },
+            },
+            {
+                "name": "search_stac",
+                "description": (
+                    "Query a public STAC API catalog and optionally add matched "
+                    "item footprints as a GeoJSON layer on an active map."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["catalog_url"],
+                    "properties": {
+                        "catalog_url": {
+                            "type": "string",
+                            "description": "Public HTTP(S) STAC API base URL or /search endpoint.",
+                        },
+                        "bbox": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "description": "[west, south, east, north] bounding box filter.",
+                        },
+                        "collections": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional STAC collection IDs.",
+                        },
+                        "datetime": {
+                            "type": "string",
+                            "description": "Optional RFC 3339 datetime or interval string.",
+                        },
+                        "query": {
+                            "type": "object",
+                            "description": "Optional STAC query property filter.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 10,
+                            "minimum": 1,
+                            "maximum": 100,
+                        },
+                        "map_id": {
+                            "type": "string",
+                            "description": "Optional active map ID to receive footprint polygons.",
+                        },
+                        "add_footprints": {
+                            "type": "boolean",
+                            "description": "Add matched footprints to map_id (defaults to true when map_id is set).",
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Optional layer name when adding footprints.",
+                        },
+                        "fit_bounds": {"type": "boolean", "default": True},
+                    },
+                },
+            },
+            {
+                "name": "add_ogc_layer",
+                "description": (
+                    "Fetch features from a public OGC API - Features collection or "
+                    "OpenStreetMap Overpass endpoint and add them to an active map."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "source_type"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "source_type": {
+                            "type": "string",
+                            "enum": ["ogc_features", "osm_overpass"],
+                        },
+                        "base_url": {
+                            "type": "string",
+                            "description": "Public HTTP(S) OGC API - Features server base URL (for ogc_features).",
+                        },
+                        "collection": {
+                            "type": "string",
+                            "description": "OGC API - Features collection ID (for ogc_features).",
+                        },
+                        "filter_cql": {
+                            "type": "string",
+                            "description": "Optional CQL filter expression (for ogc_features).",
+                        },
+                        "tags": {
+                            "type": "object",
+                            "description": "OSM tag filter mapping (for osm_overpass).",
+                        },
+                        "endpoint": {
+                            "type": "string",
+                            "description": "Optional Overpass API HTTP(S) endpoint URL (for osm_overpass).",
+                        },
+                        "bbox": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "description": "[west, south, east, north] bounding box.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "default": 100,
+                            "minimum": 1,
+                            "maximum": 1000,
+                        },
+                        "timeout": {
+                            "type": "integer",
+                            "default": 25,
+                            "minimum": 1,
+                            "maximum": 60,
+                        },
+                        "name": {"type": "string"},
+                        "fit_bounds": {"type": "boolean", "default": True},
+                    },
+                },
+            },
+            {
+                "name": "run_spatial_analysis",
+                "description": (
+                    "Run geospatial analysis (buffer, clip, spatial_join, or viewshed) "
+                    "on GeoJSON or workspace files, optionally adding the result to an active map."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["operation"],
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": ["buffer", "clip", "spatial_join", "viewshed"],
+                        },
+                        "data": {
+                            "description": "GeoJSON object or workspace file path (primary/left dataset)."
+                        },
+                        "distance_meters": {
+                            "type": "number",
+                            "description": "Buffer radius in meters (for buffer).",
+                        },
+                        "mask": {
+                            "description": "Clip polygon mask GeoJSON or workspace file path (for clip)."
+                        },
+                        "right": {
+                            "description": "Right-hand GeoJSON or workspace file path (for spatial_join)."
+                        },
+                        "predicate": {
+                            "type": "string",
+                            "enum": [
+                                "intersects",
+                                "contains",
+                                "within",
+                                "crosses",
+                                "touches",
+                                "overlaps",
+                            ],
+                            "default": "intersects",
+                        },
+                        "how": {
+                            "type": "string",
+                            "enum": ["inner", "left", "right"],
+                            "default": "inner",
+                        },
+                        "elevations": {
+                            "type": "array",
+                            "description": "2D elevation grid in meters (for viewshed).",
+                        },
+                        "bounds": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 4,
+                            "maxItems": 4,
+                            "description": "DEM [west, south, east, north] bounds (for viewshed).",
+                        },
+                        "observer_lng": {"type": "number"},
+                        "observer_lat": {"type": "number"},
+                        "observer_height": {"type": "number", "default": 2.0},
+                        "target_height": {"type": "number", "default": 0.0},
+                        "max_distance_m": {"type": "number"},
+                        "earth_curvature": {"type": "boolean", "default": True},
+                        "map_id": {
+                            "type": "string",
+                            "description": "Optional active map ID to display the output layer.",
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Optional output layer name when map_id is set.",
+                        },
+                        "fit_bounds": {"type": "boolean", "default": True},
+                        "output_path": {
+                            "type": "string",
+                            "description": "Optional workspace path to write the output GeoJSON.",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "export_print_layout",
+                "description": (
+                    "Build a publication-ready PrintLayout from one or more active maps "
+                    "and export SVG, HTML, or PDF strictly inside the workspace."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["output_path"],
+                    "properties": {
+                        "map_id": {
+                            "type": "string",
+                            "description": "Single active map ID (use map_id or map_ids).",
+                        },
+                        "map_ids": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                            "description": "One or more active map IDs to compose in the layout.",
+                        },
+                        "output_path": {
+                            "type": "string",
+                            "description": "Workspace-relative or workspace-confined output file path.",
+                        },
+                        "format": {
+                            "type": "string",
+                            "enum": ["svg", "html", "pdf"],
+                            "description": "Output format (defaults to suffix or 'svg').",
+                        },
+                        "title": {"type": "string", "default": "Map Layout"},
+                        "subtitle": {"type": "string", "default": ""},
+                        "author": {"type": "string", "default": ""},
+                        "attribution": {
+                            "type": "string",
+                            "default": "Created with anymap-ts",
+                        },
+                        "legend_items": {
+                            "type": "array",
+                            "items": {"type": "object"},
+                        },
+                        "north_arrow": {"type": "boolean", "default": True},
+                        "scale_bar": {"type": "boolean", "default": True},
+                        "scale_units": {
+                            "type": "string",
+                            "enum": ["metric", "imperial"],
+                            "default": "metric",
+                        },
+                        "graticule": {"type": "boolean", "default": True},
+                        "inset_map": {"type": "boolean", "default": True},
+                        "columns": {"type": "integer", "default": 1, "minimum": 1},
+                        "width": {"type": "integer", "default": 1000},
+                        "height": {"type": "integer", "default": 700},
+                        "bounds": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 4,
+                            "maxItems": 4,
+                        },
+                        "vector_only": {"type": "boolean", "default": False},
+                    },
+                },
+            },
+            {
+                "name": "create_storymap",
+                "description": (
+                    "Build a scrollytelling StoryMap HTML page from an active map and "
+                    "chapter list, saving inside the workspace or returning HTML."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["map_id", "chapters"],
+                    "properties": {
+                        "map_id": {"type": "string"},
+                        "title": {"type": "string", "default": "StoryMap"},
+                        "subtitle": {"type": "string", "default": ""},
+                        "theme": {
+                            "type": "string",
+                            "enum": ["dark", "light"],
+                            "default": "dark",
+                        },
+                        "chapters": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "type": "object",
+                                "required": ["title"],
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "title": {"type": "string"},
+                                    "description": {"type": "string"},
+                                    "center": {
+                                        "type": "array",
+                                        "items": {"type": "number"},
+                                        "minItems": 2,
+                                        "maxItems": 2,
+                                    },
+                                    "zoom": {"type": "number"},
+                                    "bearing": {"type": "number"},
+                                    "pitch": {"type": "number"},
+                                    "layers": {"type": "object"},
+                                    "layer_opacity": {"type": "object"},
+                                    "image": {"type": "string"},
+                                    "alignment": {
+                                        "type": "string",
+                                        "enum": ["left", "right"],
+                                    },
+                                },
+                            },
+                        },
+                        "output_path": {
+                            "type": "string",
+                            "description": "Optional workspace-confined file path to write StoryMap HTML.",
+                        },
                     },
                 },
             },
@@ -1317,11 +1676,12 @@ class MapMcpServer:
         self, name: str, arguments: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Dispatch a named MCP tool call and return a JSON-serializable result."""
-        token = _FETCH_URL_VALIDATOR.set(_validate_remote_url)
-        try:
-            return self._call_tool_inner(name, arguments)
-        finally:
-            _FETCH_URL_VALIDATOR.reset(token)
+        with self._lock:
+            token = _FETCH_URL_VALIDATOR.set(_validate_remote_url)
+            try:
+                return self._call_tool_inner(name, arguments)
+            finally:
+                _FETCH_URL_VALIDATOR.reset(token)
 
     def _call_tool_inner(
         self, name: str, arguments: dict[str, Any] | None = None
@@ -1427,12 +1787,282 @@ class MapMcpServer:
             }
             return {"url": base_url, "maps": map_urls}
 
+        if name == "search_stac":
+            catalog_url = _validate_http_remote_url(args.get("catalog_url"))
+            bbox = (
+                _validate_bbox(args["bbox"]) if args.get("bbox") is not None else None
+            )
+            collections_raw = args.get("collections")
+            collections = (
+                [str(c) for c in collections_raw]
+                if collections_raw is not None
+                else None
+            )
+            dt_str = str(args["datetime"]) if args.get("datetime") is not None else None
+            query_raw = args.get("query")
+            stac_query = dict(query_raw) if isinstance(query_raw, dict) else None
+            limit = max(1, min(100, int(args.get("limit", 10))))
+
+            raw_map_id = args.get("map_id")
+            target_map_id: str | None = (
+                _safe_map_id(str(raw_map_id)) if raw_map_id is not None else None
+            )
+            add_footprints = (
+                bool(args["add_footprints"])
+                if "add_footprints" in args and args["add_footprints"] is not None
+                else (target_map_id is not None)
+            )
+            if add_footprints and target_map_id is None:
+                raise ValueError("map_id is required when add_footprints is True")
+            target_widget: Any = None
+            if target_map_id is not None:
+                if target_map_id not in self.maps:
+                    raise ValueError(
+                        f"Map {target_map_id!r} not found. Active maps: {sorted(self.maps)}"
+                    )
+                target_widget = self.maps[target_map_id]
+
+            fc = search_stac_catalog(
+                catalog_url=catalog_url,
+                bbox=bbox,
+                collections=collections,
+                datetime=dt_str,
+                query=stac_query,
+                limit=limit,
+            )
+            added_layer_id: str | None = None
+            if add_footprints and target_widget is not None and fc.get("features"):
+                layer_name = str(args.get("name") or "stac-results")
+                fit_bounds = bool(args.get("fit_bounds", True))
+                added_layer_id = self._add_geojson_to_widget(
+                    target_widget,
+                    fc,
+                    name=layer_name,
+                    fit_bounds=fit_bounds,
+                )
+            res_stac: dict[str, Any] = {
+                "catalog_url": catalog_url,
+                "count": len(fc.get("features") or []),
+                "features": fc,
+            }
+            if target_map_id is not None:
+                res_stac["map_id"] = target_map_id
+            if added_layer_id is not None:
+                res_stac["layer_id"] = added_layer_id
+            return res_stac
+
+        if name == "run_spatial_analysis":
+            from .analysis import buffer_features, clip_features, spatial_join
+
+            op = str(args.get("operation") or "").strip().lower()
+            if op not in {"buffer", "clip", "spatial_join", "viewshed"}:
+                raise ValueError(
+                    f"Unsupported spatial analysis operation {op!r}. "
+                    "Choose from 'buffer', 'clip', 'spatial_join', or 'viewshed'."
+                )
+
+            raw_map_id = args.get("map_id")
+            target_map_id = (
+                _safe_map_id(str(raw_map_id)) if raw_map_id is not None else None
+            )
+            target_widget = None
+            if target_map_id is not None:
+                if target_map_id not in self.maps:
+                    raise ValueError(
+                        f"Map {target_map_id!r} not found. Active maps: {sorted(self.maps)}"
+                    )
+                target_widget = self.maps[target_map_id]
+
+            out_raw = args.get("output_path")
+            out_path: Path | None = (
+                self._resolve_workspace_path(str(out_raw)) if out_raw else None
+            )
+
+            extra_meta: dict[str, Any] = {}
+            if op == "buffer":
+                if "data" not in args:
+                    raise ValueError("buffer operation requires 'data'")
+                dist_raw = args.get("distance_meters")
+                if isinstance(dist_raw, bool) or not isinstance(dist_raw, (int, float)):
+                    raise ValueError(
+                        "buffer operation requires a numeric 'distance_meters'"
+                    )
+                dist_m = float(dist_raw)
+                if not math.isfinite(dist_m):
+                    raise ValueError("distance_meters must be finite")
+                data_san = self._sanitize_data_param(args["data"])
+                fc = buffer_features(data_san, dist_m)
+                extra_meta["distance_meters"] = dist_m
+            elif op == "clip":
+                if "data" not in args or "mask" not in args:
+                    raise ValueError("clip operation requires 'data' and 'mask'")
+                data_san = self._sanitize_data_param(args["data"])
+                mask_san = self._sanitize_data_param(args["mask"])
+                fc = clip_features(data_san, mask_san)
+            elif op == "spatial_join":
+                left_raw = args.get("data", args.get("left"))
+                if left_raw is None or "right" not in args:
+                    raise ValueError(
+                        "spatial_join operation requires 'data' and 'right'"
+                    )
+                predicate = str(args.get("predicate", "intersects"))
+                how = str(args.get("how", "inner"))
+                left_san = self._sanitize_data_param(left_raw)
+                right_san = self._sanitize_data_param(args["right"])
+                fc = spatial_join(left_san, right_san, predicate=predicate, how=how)
+                extra_meta["predicate"] = predicate
+                extra_meta["how"] = how
+            else:  # viewshed
+                if "elevations" not in args or "bounds" not in args:
+                    raise ValueError(
+                        "viewshed operation requires 'elevations' and 'bounds'"
+                    )
+                if "observer_lng" not in args or "observer_lat" not in args:
+                    raise ValueError(
+                        "viewshed operation requires 'observer_lng' and 'observer_lat'"
+                    )
+                vs_bounds = _validate_bbox(args["bounds"])
+                vs_res = compute_viewshed(
+                    elevations=args["elevations"],
+                    bounds=vs_bounds,
+                    observer_lng=float(args["observer_lng"]),
+                    observer_lat=float(args["observer_lat"]),
+                    observer_height=float(args.get("observer_height", 2.0)),
+                    target_height=float(args.get("target_height", 0.0)),
+                    max_distance_m=(
+                        float(args["max_distance_m"])
+                        if args.get("max_distance_m") is not None
+                        else None
+                    ),
+                    earth_curvature=bool(args.get("earth_curvature", True)),
+                )
+                fc = vs_res["geojson"]
+                extra_meta.update(
+                    {
+                        "visible_count": vs_res["visible_count"],
+                        "total_count": vs_res["total_count"],
+                        "visible_fraction": vs_res["visible_fraction"],
+                        "observer": vs_res["observer"],
+                    }
+                )
+
+            added_layer_id = None
+            if target_widget is not None:
+                layer_name = str(args.get("name") or f"{op}-result")
+                fit_bounds = bool(args.get("fit_bounds", True))
+                added_layer_id = self._add_geojson_to_widget(
+                    target_widget, fc, name=layer_name, fit_bounds=fit_bounds
+                )
+
+            if out_path is not None:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(fc, indent=2), encoding="utf-8")
+
+            res_analysis: dict[str, Any] = {
+                "operation": op,
+                "feature_count": len(fc.get("features") or []),
+                "geojson": fc,
+                **extra_meta,
+            }
+            if target_map_id is not None:
+                res_analysis["map_id"] = target_map_id
+            if added_layer_id is not None:
+                res_analysis["layer_id"] = added_layer_id
+            if out_path is not None:
+                res_analysis["output_path"] = str(out_path)
+            return res_analysis
+
+        if name == "export_print_layout":
+            raw_ids = args.get("map_ids")
+            if raw_ids is not None:
+                if not isinstance(raw_ids, list) or not raw_ids:
+                    raise ValueError("map_ids must be a non-empty list of map IDs")
+                map_ids = [_safe_map_id(str(mid)) for mid in raw_ids]
+            elif args.get("map_id") is not None:
+                map_ids = [_safe_map_id(str(args["map_id"]))]
+            else:
+                raise ValueError("export_print_layout requires 'map_id' or 'map_ids'")
+
+            widgets: list[Any] = []
+            for mid in map_ids:
+                if mid not in self.maps:
+                    raise ValueError(
+                        f"Map {mid!r} not found. Active maps: {sorted(self.maps)}"
+                    )
+                widgets.append(self.maps[mid])
+
+            out_path = self._resolve_workspace_path(str(args["output_path"]))
+            raw_fmt = args.get("format")
+            if raw_fmt is not None:
+                fmt = str(raw_fmt).strip().lower()
+            else:
+                suffix = out_path.suffix.lower()
+                if suffix == ".html" or suffix == ".htm":
+                    fmt = "html"
+                elif suffix == ".pdf":
+                    fmt = "pdf"
+                else:
+                    fmt = "svg"
+            if fmt not in {"svg", "html", "pdf"}:
+                raise ValueError(
+                    f"Unsupported layout format {fmt!r}. Choose from 'svg', 'html', or 'pdf'."
+                )
+
+            layout_bounds = (
+                _validate_bbox(args["bounds"])
+                if args.get("bounds") is not None
+                else None
+            )
+            legend_items = (
+                list(args["legend_items"])
+                if isinstance(args.get("legend_items"), list)
+                else None
+            )
+            layout = PrintLayout(
+                widgets,
+                title=str(args.get("title", "Map Layout")),
+                subtitle=str(args.get("subtitle", "")),
+                author=str(args.get("author", "")),
+                attribution=str(args.get("attribution", "Created with anymap-ts")),
+                legend_items=legend_items,
+                north_arrow=bool(args.get("north_arrow", True)),
+                scale_bar=bool(args.get("scale_bar", True)),
+                scale_units=str(args.get("scale_units", "metric")),
+                graticule=bool(args.get("graticule", True)),
+                inset_map=bool(args.get("inset_map", True)),
+                columns=int(args.get("columns", 1)),
+                width=int(args.get("width", 1000)),
+                height=int(args.get("height", 700)),
+                bounds=layout_bounds,
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._redacted_widgets(widgets):
+                if fmt == "svg":
+                    layout.to_svg(out_path)
+                elif fmt == "html":
+                    html_text = str(_redact_url_secrets(layout.to_html()))
+                    out_path.write_text(html_text, encoding="utf-8")
+                else:
+                    layout.to_pdf(
+                        out_path,
+                        vector_only=bool(args.get("vector_only", False)),
+                        block_private_network=True,
+                    )
+            return {
+                "map_ids": map_ids,
+                "format": fmt,
+                "output_path": str(out_path),
+                "bytes": out_path.stat().st_size,
+            }
+
         # Map-scoped tools
         map_scoped_tools = {
             "delete_map",
             "describe_map_state",
             "apply_map_action",
             "add_layer",
+            "add_ogc_layer",
+            "create_storymap",
             "get_map_spec",
             "save_project",
             "export_map_html",
@@ -1503,6 +2133,149 @@ class MapMcpServer:
                 "layer_kind": layer_kind,
                 **detail,
                 "state": describe_state(widget),
+            }
+
+        if name == "add_ogc_layer":
+            source_type = str(args.get("source_type") or "").strip().lower()
+            if source_type not in {"ogc_features", "osm_overpass"}:
+                raise ValueError(
+                    f"Unsupported source_type {source_type!r}. "
+                    "Choose 'ogc_features' or 'osm_overpass'."
+                )
+            fit_bounds = bool(args.get("fit_bounds", True))
+            if source_type == "ogc_features":
+                base_url = _validate_http_remote_url(args.get("base_url"))
+                collection = str(args.get("collection") or "").strip()
+                if not collection:
+                    raise ValueError(
+                        "ogc_features requires a non-empty 'collection' name"
+                    )
+                bbox = (
+                    _validate_bbox(args["bbox"])
+                    if args.get("bbox") is not None
+                    else None
+                )
+                limit = max(1, min(1000, int(args.get("limit", 100))))
+                filter_cql = (
+                    str(args["filter_cql"])
+                    if args.get("filter_cql") is not None
+                    else None
+                )
+                fc = fetch_ogc_features(
+                    base_url,
+                    collection,
+                    bbox=bbox,
+                    limit=limit,
+                    filter_cql=filter_cql,
+                )
+                default_name = f"ogc-{collection}"
+            else:
+                tags_raw = args.get("tags")
+                if not isinstance(tags_raw, dict) or not tags_raw:
+                    raise ValueError(
+                        "osm_overpass requires a non-empty 'tags' dictionary"
+                    )
+                if args.get("bbox") is None:
+                    raise ValueError("osm_overpass requires a 'bbox' parameter")
+                bbox = _validate_bbox(args["bbox"])
+                endpoint = _validate_http_remote_url(
+                    args.get("endpoint") or "https://overpass-api.de/api/interpreter"
+                )
+                timeout = max(1, min(60, int(args.get("timeout", 25))))
+                fc = fetch_osm_overpass(
+                    tags_raw, bbox, endpoint=endpoint, timeout=timeout
+                )
+                default_name = "osm-overpass"
+
+            layer_name = str(args.get("name") or default_name)
+            layer_id = self._add_geojson_to_widget(
+                widget, fc, name=layer_name, fit_bounds=fit_bounds
+            )
+            return {
+                "ok": True,
+                "map_id": map_id,
+                "source_type": source_type,
+                "layer_id": layer_id,
+                "feature_count": len(fc.get("features") or []),
+                "state": describe_state(widget),
+            }
+
+        if name == "create_storymap":
+            raw_chapters = args.get("chapters")
+            if not isinstance(raw_chapters, list) or not raw_chapters:
+                raise ValueError(
+                    "create_storymap requires a non-empty list of 'chapters'"
+                )
+            story_title = str(args.get("title", "StoryMap"))
+            story_subtitle = str(args.get("subtitle", ""))
+            story_theme = str(args.get("theme", "dark"))
+
+            out_raw = args.get("output_path")
+            out_path = self._resolve_workspace_path(str(out_raw)) if out_raw else None
+
+            default_center = list(getattr(widget, "center", [-122.4194, 37.7749]))
+            chapter_objs: list[StoryChapter] = []
+            for idx, item in enumerate(raw_chapters):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Chapter at index {idx} must be a JSON object")
+                img_raw = item.get("image")
+                safe_img: str | None = None
+                if img_raw is not None and str(img_raw).strip():
+                    img_str = str(img_raw).strip()
+                    img_low = img_str.lower()
+                    if img_low.startswith(("http://", "https://")):
+                        safe_img = _validate_http_remote_url(img_str)
+                    elif img_low.startswith("data:image/"):
+                        safe_img = img_str
+                    else:
+                        raise ValueError(
+                            f"Chapter image URL {img_str!r} is not allowed over MCP"
+                        )
+                raw_center = item.get("center", default_center)
+                if not isinstance(raw_center, (list, tuple)) or len(raw_center) < 2:
+                    raise ValueError(f"Chapter {idx} center must be a [lng, lat] pair")
+                chapter_objs.append(
+                    StoryChapter(
+                        id=str(item.get("id") or f"chapter-{idx + 1}"),
+                        title=str(item.get("title") or f"Chapter {idx + 1}"),
+                        description=str(item.get("description", "")),
+                        center=[float(raw_center[0]), float(raw_center[1])],
+                        zoom=float(item.get("zoom", 11.0)),
+                        bearing=float(item.get("bearing", 0.0)),
+                        pitch=float(item.get("pitch", 0.0)),
+                        layers=dict(item.get("layers") or {}),
+                        layer_opacity=dict(item.get("layer_opacity") or {}),
+                        image=safe_img,
+                        alignment=str(item.get("alignment", "left")),
+                    )
+                )
+
+            story = StoryMap(
+                widget,
+                chapters=chapter_objs,
+                title=story_title,
+                subtitle=story_subtitle,
+                theme=story_theme,
+            )
+            with self._redacted_widgets([widget]):
+                html_text = str(_redact_url_secrets(story.to_html()))
+
+            if out_path is not None:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(html_text, encoding="utf-8")
+                return {
+                    "map_id": map_id,
+                    "title": story_title,
+                    "chapter_count": len(chapter_objs),
+                    "output_path": str(out_path),
+                    "html_length": out_path.stat().st_size,
+                }
+            return {
+                "map_id": map_id,
+                "title": story_title,
+                "chapter_count": len(chapter_objs),
+                "html_length": len(html_text),
+                "html": html_text,
             }
 
         if name == "get_map_spec":
@@ -1682,13 +2455,14 @@ class MapMcpServer:
                 tool_name = str(params.get("name", ""))
                 tool_args = params.get("arguments") or {}
                 payload = self.call_tool(tool_name, tool_args)
-                if tool_name == "export_map_html" and "html" in payload:
+                if (
+                    tool_name in {"export_map_html", "create_storymap"}
+                    and "html" in payload
+                ):
+                    structured = {k: v for k, v in payload.items() if k != "html"}
                     result = {
                         "content": [{"type": "text", "text": str(payload["html"])}],
-                        "structuredContent": {
-                            "map_id": payload["map_id"],
-                            "html_length": payload["html_length"],
-                        },
+                        "structuredContent": structured,
                     }
                 elif "_mcp_image" in payload:
                     img_block = payload.pop("_mcp_image")

@@ -620,6 +620,7 @@ class PrintLayout:
         *,
         wait_ms: int = 1500,
         vector_only: bool = False,
+        block_private_network: bool = False,
     ) -> Path:
         """Export the cartographic layout to PDF using Playwright or WeasyPrint.
 
@@ -628,46 +629,31 @@ class PrintLayout:
             wait_ms: Wait time in ms for live map tiles when using Playwright.
             vector_only: Render the vector SVG composition via WeasyPrint without
                 launching a browser.
+            block_private_network: Block loopback/private network requests in
+                headless Chromium when rendering HTML.
 
         Returns:
             Resolved output ``Path``.
         """
-        import tempfile
-
         out = Path(filepath).resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
         playwright_err: Exception | None = None
         if not vector_only:
             try:
-                from playwright.sync_api import sync_playwright
+                from .export import HeadlessRenderer
 
                 html_doc = self.to_html()
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".html", encoding="utf-8", delete=False
-                ) as tmp:
-                    tmp.write(html_doc)
-                    tmp_path = Path(tmp.name)
-                try:
-                    with sync_playwright() as p:
-                        browser = p.chromium.launch()
-                        try:
-                            page = browser.new_page(
-                                viewport={"width": self.width, "height": self.height}
-                            )
-                            page.goto(tmp_path.as_uri(), wait_until="load")
-                            if wait_ms > 0:
-                                page.wait_for_timeout(wait_ms)
-                            page.pdf(
-                                path=str(out),
-                                width=f"{self.width}px",
-                                height=f"{self.height}px",
-                                print_background=True,
-                            )
-                        finally:
-                            browser.close()
-                finally:
-                    tmp_path.unlink(missing_ok=True)
+                with HeadlessRenderer(
+                    block_private_network=block_private_network
+                ) as renderer:
+                    renderer.render_pdf(
+                        html_doc,
+                        out,
+                        width=self.width,
+                        height=self.height,
+                        wait_ms=wait_ms,
+                    )
                 return out
             except Exception as exc:
                 playwright_err = exc

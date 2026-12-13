@@ -300,7 +300,7 @@ def test_explore_thematic_fallback_and_warnings():
     # Raster layer on backend without add_xarray -> warns loudly
     with pytest.warns(UserWarning, match="does not support raster layers"):
         MapSpec(
-            backend="leaflet",
+            backend="d3geo",
             basemap=None,
             layers=[Layer(data="fake.nc", kind="raster", name="sst")],
         ).build()

@@ -9,6 +9,7 @@ import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .mixins import RasterOverlayMixin
 from .ogc import OGCMixin
 from .utils import (
     compute_breaks,
@@ -19,7 +20,7 @@ from .utils import (
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-class OpenLayersMap(OGCMixin, MapWidget):
+class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
     """Interactive map widget using OpenLayers.
 
     OpenLayers excels at WMS/WMTS support, projection handling,

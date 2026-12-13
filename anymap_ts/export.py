@@ -2,16 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import html as html_lib
+import ipaddress
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
+import threading
+import urllib.parse
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from .base import MapWidget
+
+_T = TypeVar("_T")
+
+_MIN_VIEWPORT_DIM = 16
+_MAX_VIEWPORT_DIM = 8192
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_DEFAULT_CHROMIUM_ARGS: tuple[str, ...] = (
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-webgl",
+)
 
 
 _SAFE_CSS_COLOR_RE = re.compile(
@@ -117,6 +135,402 @@ def build_cartographic_html(
     return map_html + "\n".join(overlays)
 
 
+def _validate_viewport_dimensions(
+    width: int,
+    height: int,
+    *,
+    min_size: int = _MIN_VIEWPORT_DIM,
+    max_size: int = _MAX_VIEWPORT_DIM,
+) -> tuple[int, int]:
+    """Validate and clamp headless browser viewport dimensions."""
+    if isinstance(width, bool) or isinstance(height, bool):
+        raise ValueError("width and height must be positive integers")
+    w = int(width)
+    h = int(height)
+    if w <= 0 or h <= 0:
+        raise ValueError(
+            f"width and height must be positive integers, got ({width}, {height})"
+        )
+    clamped_w = max(min_size, min(max_size, w))
+    clamped_h = max(min_size, min(max_size, h))
+    return clamped_w, clamped_h
+
+
+def _is_non_public_ip(addr: str) -> bool:
+    """Return True if an IP address string is loopback, private, or non-public."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return False
+    return bool(
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _is_blocked_private_network_url(url: str) -> bool:
+    """Return True if a browser request URL targets a non-public or loopback host.
+
+    Permits local ``file:``, ``data:``, ``blob:``, and ``about:`` URLs so
+    standalone temp HTML pages and inlined bundles load cleanly while blocking
+    SSRF to loopback, RFC-1918 private networks, link-local, and metadata hosts.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except ValueError:
+        return True
+    scheme = (parsed.scheme or "").lower()
+    if scheme in {"file", "data", "blob", "about"}:
+        return False
+    if scheme not in {"http", "https", "ws", "wss"}:
+        return True
+
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return True
+    if (
+        host in _LOOPBACK_HOSTS
+        or host == "metadata.google.internal"
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        return True
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return _is_non_public_ip(host)
+
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        addr = str(info[4][0])
+        if _is_non_public_ip(addr):
+            return True
+    return False
+
+
+def _has_running_asyncio_loop() -> bool:
+    """Return True if the current thread has a running asyncio event loop."""
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+class HeadlessRenderer:
+    """Thread-safe Playwright Chromium pool reusing one browser across captures.
+
+    Safe to use inside running asyncio event loops (such as Jupyter notebooks)
+    and across multiple threads because all Playwright sync API calls execute
+    serially on a dedicated background worker thread that owns the Chromium
+    instance for the lifetime of the context manager.
+
+    Args:
+        block_private_network: When ``True``, installs a Playwright route filter
+            that blocks remote HTTP(S)/WS requests targeting loopback, private,
+            link-local, or internal metadata addresses while still permitting
+            local ``file://`` temp HTML, ``data:``, and ``blob:`` URLs.
+        launch_args: Optional Chromium CLI arguments (defaults to WebGL SwiftShader
+            flags suitable for headless map rendering).
+        timeout_ms: Navigation timeout in milliseconds (default 60000).
+        network_idle_timeout_ms: Best-effort network idle wait timeout in ms.
+    """
+
+    def __init__(
+        self,
+        *,
+        block_private_network: bool = False,
+        launch_args: Sequence[str] | None = None,
+        timeout_ms: int = 60000,
+        network_idle_timeout_ms: int = 10000,
+    ) -> None:
+        self.block_private_network = bool(block_private_network)
+        self.launch_args = tuple(
+            launch_args if launch_args is not None else _DEFAULT_CHROMIUM_ARGS
+        )
+        self.timeout_ms = max(1000, int(timeout_ms))
+        self.network_idle_timeout_ms = max(0, int(network_idle_timeout_ms))
+
+        self._lock = threading.RLock()
+        self._executor: ThreadPoolExecutor | None = None
+        self._pw_cm: Any = None
+        self._pw: Any = None
+        self._browser: Any = None
+        self._closed = False
+        self._worker_thread_id: int | None = None
+
+    def __enter__(self) -> HeadlessRenderer:
+        with self._lock:
+            self._closed = False
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="anymap-playwright"
+                )
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def _run_on_worker(self, fn: Callable[[], _T]) -> _T:
+        """Execute ``fn`` serially on this renderer's dedicated worker thread."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("HeadlessRenderer has already been closed")
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="anymap-playwright"
+                )
+            executor = self._executor
+            future = executor.submit(fn)
+            return future.result()
+
+    def _ensure_browser_on_worker(self) -> Any:
+        """Start Playwright and launch Chromium once on the dedicated worker thread."""
+        self._worker_thread_id = threading.get_ident()
+        if self._browser is not None:
+            return self._browser
+        from playwright.sync_api import sync_playwright
+
+        pw_cm = sync_playwright()
+        pw = pw_cm.start()
+        try:
+            browser = pw.chromium.launch(
+                headless=True,
+                args=list(self.launch_args),
+            )
+        except Exception:
+            try:
+                pw.stop()
+            except Exception:
+                pass
+            raise
+        self._pw_cm = pw_cm
+        self._pw = pw
+        self._browser = browser
+        return browser
+
+    def _install_route_filter(self, context: Any) -> None:
+        """Install private-network blocking route handler when configured."""
+        if not self.block_private_network:
+            return
+
+        def _handle_route(route: Any) -> None:
+            url = getattr(getattr(route, "request", None), "url", "")
+            if _is_blocked_private_network_url(str(url)):
+                route.abort("blockedbyclient")
+            else:
+                route.continue_()
+
+        context.route("**/*", _handle_route)
+
+    @staticmethod
+    def _prepare_html_path(html_or_path: str | Path, tmpdir: str) -> Path:
+        """Accept either raw HTML text or an existing file path."""
+        if isinstance(html_or_path, Path):
+            return html_or_path
+        text = str(html_or_path)
+        if "<" not in text and "\n" not in text:
+            candidate = Path(text)
+            if candidate.exists() and candidate.is_file():
+                return candidate
+        html_path = Path(tmpdir) / "render.html"
+        html_path.write_text(text, encoding="utf-8")
+        return html_path
+
+    def _open_page_and_load(
+        self,
+        html_path: Path,
+        width: int,
+        height: int,
+        device_scale_factor: float,
+        wait_ms: int,
+    ) -> tuple[Any, Any]:
+        """Create an isolated browser context + page, apply route guard, and load HTML."""
+        browser = self._ensure_browser_on_worker()
+        scale = max(0.5, min(4.0, float(device_scale_factor)))
+        context = browser.new_context(
+            viewport={"width": width, "height": height},
+            device_scale_factor=scale,
+        )
+        try:
+            self._install_route_filter(context)
+            page = context.new_page()
+            page.goto(
+                html_path.resolve().as_uri(),
+                wait_until="load",
+                timeout=self.timeout_ms,
+            )
+            if self.network_idle_timeout_ms > 0:
+                try:
+                    page.wait_for_load_state(
+                        "networkidle", timeout=self.network_idle_timeout_ms
+                    )
+                except Exception:
+                    pass
+            if wait_ms > 0:
+                page.wait_for_timeout(int(wait_ms))
+            return context, page
+        except Exception:
+            try:
+                context.close()
+            except Exception:
+                pass
+            raise
+
+    def render_image(
+        self,
+        html_or_path: str | Path,
+        output_path: str | Path,
+        *,
+        width: int = 1280,
+        height: int = 720,
+        device_scale_factor: float = 1.0,
+        wait_ms: int = 1000,
+        image_type: str | None = None,
+    ) -> Path:
+        """Render standalone HTML (or an HTML file path) to a PNG/JPEG image."""
+        w, h = _validate_viewport_dimensions(width, height)
+        wait = max(0, int(wait_ms))
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        resolved_type = (
+            image_type.lower()
+            if image_type
+            else ("jpeg" if out.suffix.lower() in {".jpg", ".jpeg"} else "png")
+        )
+        if resolved_type == "jpg":
+            resolved_type = "jpeg"
+        if resolved_type not in {"png", "jpeg"}:
+            raise ValueError(
+                f"Unsupported image_type {image_type!r}; expected 'png' or 'jpeg'."
+            )
+
+        def _task() -> Path:
+            with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
+                html_path = self._prepare_html_path(html_or_path, tmpdir)
+                context, page = self._open_page_and_load(
+                    html_path, w, h, device_scale_factor, wait
+                )
+                try:
+                    page.screenshot(path=str(out), type=resolved_type, full_page=False)
+                finally:
+                    context.close()
+            return out
+
+        return self._run_on_worker(_task)
+
+    def render_pdf(
+        self,
+        html_or_path: str | Path,
+        output_path: str | Path,
+        *,
+        width: int = 1280,
+        height: int = 720,
+        device_scale_factor: float = 1.0,
+        wait_ms: int = 1000,
+    ) -> Path:
+        """Render standalone HTML (or an HTML file path) to a PDF document."""
+        w, h = _validate_viewport_dimensions(width, height)
+        wait = max(0, int(wait_ms))
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        def _task() -> Path:
+            with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
+                html_path = self._prepare_html_path(html_or_path, tmpdir)
+                context, page = self._open_page_and_load(
+                    html_path, w, h, device_scale_factor, wait
+                )
+                try:
+                    page.pdf(
+                        path=str(out),
+                        width=f"{w}px",
+                        height=f"{h}px",
+                        print_background=True,
+                    )
+                finally:
+                    context.close()
+            return out
+
+        return self._run_on_worker(_task)
+
+    def render_svg(
+        self,
+        html_or_path: str | Path,
+        *,
+        width: int = 1280,
+        height: int = 720,
+        wait_ms: int = 500,
+        selector: str = "svg",
+    ) -> str:
+        """Render standalone HTML and return the outerHTML of the first matching SVG."""
+        w, h = _validate_viewport_dimensions(width, height)
+        wait = max(0, int(wait_ms))
+
+        def _task() -> str:
+            with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
+                html_path = self._prepare_html_path(html_or_path, tmpdir)
+                context, page = self._open_page_and_load(html_path, w, h, 1.0, wait)
+                try:
+                    page.wait_for_selector(selector, timeout=15000)
+                    svg_html = page.locator(selector).first.evaluate(
+                        "el => el.outerHTML"
+                    )
+                    return str(svg_html or "")
+                finally:
+                    context.close()
+
+        return self._run_on_worker(_task)
+
+    def close(self) -> None:
+        """Close the shared Chromium browser and shut down the worker thread."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            executor = self._executor
+            self._executor = None
+
+        if executor is not None:
+
+            def _shutdown() -> None:
+                browser = self._browser
+                pw = self._pw
+                self._browser = None
+                self._pw = None
+                self._pw_cm = None
+                if browser is not None:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+                if pw is not None:
+                    try:
+                        pw.stop()
+                    except Exception:
+                        pass
+
+            try:
+                executor.submit(_shutdown).result(timeout=30)
+            except Exception:
+                pass
+            finally:
+                executor.shutdown(wait=True)
+
+
 def _render_via_playwright_python(
     html_path: Path,
     out_path: Path,
@@ -125,73 +539,41 @@ def _render_via_playwright_python(
     device_scale_factor: float,
     wait_ms: int,
     as_pdf: bool,
+    *,
+    block_private_network: bool = False,
 ) -> tuple[bool, str]:
     """Attempt headless rendering via Python ``playwright.sync_api``.
 
-    Runs inside a dedicated worker thread when an asyncio event loop is already
-    active (such as inside a Jupyter notebook cell), and returns ``(False, err)``
-    on runtime failures so the caller can fall back to the Playwright CLI while
-    preserving diagnostic details.
+    Uses :class:`HeadlessRenderer` so rendering works safely inside active
+    asyncio event loops (such as Jupyter notebooks) and returns ``(False, err)``
+    on runtime failures so callers can fall back cleanly.
     """
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import sync_playwright  # noqa: F401
     except ImportError:
         return False, "python playwright package not installed"
 
-    def _run_sync() -> bool:
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(
-                headless=True,
-                args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl"],
-            )
-            try:
-                context = browser.new_context(
-                    viewport={"width": width, "height": height},
+    try:
+        with HeadlessRenderer(block_private_network=block_private_network) as renderer:
+            if as_pdf:
+                renderer.render_pdf(
+                    html_path,
+                    out_path,
+                    width=width,
+                    height=height,
                     device_scale_factor=device_scale_factor,
+                    wait_ms=wait_ms,
                 )
-                page = context.new_page()
-                page.goto(
-                    html_path.resolve().as_uri(), wait_until="load", timeout=60000
+            else:
+                renderer.render_image(
+                    html_path,
+                    out_path,
+                    width=width,
+                    height=height,
+                    device_scale_factor=device_scale_factor,
+                    wait_ms=wait_ms,
                 )
-                try:
-                    page.wait_for_load_state("networkidle", timeout=10000)
-                except Exception:
-                    pass
-                if wait_ms > 0:
-                    page.wait_for_timeout(wait_ms)
-                if as_pdf:
-                    page.pdf(
-                        path=str(out_path),
-                        width=f"{width}px",
-                        height=f"{height}px",
-                        print_background=True,
-                    )
-                else:
-                    img_type = (
-                        "jpeg"
-                        if out_path.suffix.lower() in {".jpg", ".jpeg"}
-                        else "png"
-                    )
-                    page.screenshot(path=str(out_path), type=img_type, full_page=False)
-            finally:
-                browser.close()
-        return True
-
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-
-    has_running_loop = False
-    try:
-        asyncio.get_running_loop()
-        has_running_loop = True
-    except RuntimeError:
-        has_running_loop = False
-
-    try:
-        if has_running_loop:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                return pool.submit(_run_sync).result(), ""
-        return _run_sync(), ""
+        return True, ""
     except Exception as exc:
         return False, f"python playwright failed: {exc}"
 
@@ -373,6 +755,7 @@ def export_map_pdf(
 
 
 __all__ = [
+    "HeadlessRenderer",
     "build_cartographic_html",
     "export_map_image",
     "export_map_pdf",

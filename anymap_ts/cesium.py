@@ -11,6 +11,7 @@ import traitlets
 
 from .base import MapWidget
 from .basemaps import get_basemap_url
+from .mixins import RasterOverlayMixin
 from .utils import to_geojson
 
 # Path to bundled static assets
@@ -26,7 +27,7 @@ def get_cesium_token() -> str:
     return os.environ.get("CESIUM_TOKEN", "")
 
 
-class CesiumMap(MapWidget):
+class CesiumMap(RasterOverlayMixin, MapWidget):
     """Interactive 3D globe widget using Cesium.
 
     This class provides a Python interface to Cesium for 3D globe
@@ -175,6 +176,34 @@ class CesiumMap(MapWidget):
             del layers[name]
             self._layers = layers
         self.call_js_method("removeImageryLayer", name)
+
+    def add_image_overlay(
+        self,
+        url: str,
+        bounds: list[float] | tuple[float, float, float, float],
+        name: str | None = None,
+        opacity: float = 1.0,
+    ) -> str:
+        """Overlay a single georeferenced image onto the Cesium globe.
+
+        Args:
+            url: Image URL or ``data:image/...`` URI.
+            bounds: Bounding box as ``[west, south, east, north]`` in degrees.
+            name: Optional layer name.
+            opacity: Layer opacity (0-1).
+
+        Returns:
+            Layer identifier string.
+        """
+        layer_id = name or self._next_id("image")
+        self.add_imagery_layer(
+            url=url,
+            name=layer_id,
+            layer_type="single_tile",
+            alpha=float(opacity),
+            bounds=[float(b) for b in bounds],
+        )
+        return layer_id
 
     # -------------------------------------------------------------------------
     # Terrain Methods

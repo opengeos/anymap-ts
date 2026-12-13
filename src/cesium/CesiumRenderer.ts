@@ -281,6 +281,18 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         });
       } else if (kwargs.type === 'arcgis') {
         imageryProvider = await Cesium.ArcGisMapServerImageryProvider.fromUrl(url);
+      } else if (kwargs.type === 'single_tile') {
+        const bounds = kwargs.bounds as [number, number, number, number] | undefined;
+        const options: Cesium.SingleTileImageryProvider.fromUrlOptions = {};
+        if (Array.isArray(bounds) && bounds.length === 4) {
+          options.rectangle = Cesium.Rectangle.fromDegrees(
+            bounds[0],
+            bounds[1],
+            bounds[2],
+            bounds[3]
+          );
+        }
+        imageryProvider = await Cesium.SingleTileImageryProvider.fromUrl(url, options);
       } else {
         imageryProvider = new Cesium.UrlTemplateImageryProvider({ url });
       }
