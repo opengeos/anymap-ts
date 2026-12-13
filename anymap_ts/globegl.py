@@ -7,7 +7,12 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .base import (
+    MapWidget,
+    _redact_calls,
+    _redact_sensitive_mapping,
+    _redact_url_secrets,
+)
 from .utils import fetch_geojson, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -633,9 +638,9 @@ class GlobeGLMap(MapWidget):
         spec = super().to_dict(include_calls=include_calls)
         spec["globegl_options"] = {
             "globe_texture": str(self.globe_texture),
-            "globe_image_url": str(self.globe_image_url),
-            "bump_image_url": str(self.bump_image_url),
-            "background_image_url": str(self.background_image_url),
+            "globe_image_url": _redact_url_secrets(str(self.globe_image_url)),
+            "bump_image_url": _redact_url_secrets(str(self.bump_image_url)),
+            "background_image_url": _redact_url_secrets(str(self.background_image_url)),
             "background_color": str(self.background_color),
             "show_atmosphere": bool(self.show_atmosphere),
             "atmosphere_color": str(self.atmosphere_color),
@@ -694,9 +699,9 @@ class GlobeGLMap(MapWidget):
             "width": self.width,
             "height": self.height,
             "globe_texture": self.globe_texture,
-            "globe_image_url": self.globe_image_url,
-            "bump_image_url": self.bump_image_url,
-            "background_image_url": self.background_image_url,
+            "globe_image_url": _redact_url_secrets(self.globe_image_url),
+            "bump_image_url": _redact_url_secrets(self.bump_image_url),
+            "background_image_url": _redact_url_secrets(self.background_image_url),
             "background_color": self.background_color,
             "show_atmosphere": self.show_atmosphere,
             "atmosphere_color": self.atmosphere_color,

@@ -78,7 +78,7 @@ claude mcp add anymap-ts -- anymap-ts-mcp --workspace "$(pwd)"
 | `delete_map` | Remove a named map from session memory |
 | `describe_map_state` | Return sanitized camera, layer, control, and selection state |
 | `list_map_actions` | Return JSON schemas for all validated typed actions |
-| `apply_map_action` | Validate and apply a typed action (`fly_to`, `fit_bounds`, `add_basemap`, `add_geojson`, `add_tile_layer`, `add_choropleth`, `add_heatmap`, `add_marker`, `add_legend`, `add_layer_control`, `set_visibility`, `set_opacity`, `set_paint_property`, `remove_layer`) |
+| `apply_map_action` | Validate and apply a typed action (`fly_to`, `fit_bounds`, `add_basemap`, `add_geojson`, `add_tile_layer`, `add_choropleth`, `add_heatmap`, `add_marker`, `add_legend`, `add_layer_control`, `set_visibility`, `set_opacity`, `set_paint_property`, `set_selected_features`, `remove_layer`) |
 | `add_layer` | High-level layer authoring (`basemap`, `tile`, `geojson`, `vector`, `choropleth`, `heatmap`, `marker`, `cog`, `pmtiles`, `arcs`, `flow_lines`, `effect_scatter`, `svg_map`, `layer_control`, `legend`) |
 | `explore_data` | One-line `explore()` wrapper for GeoJSON, coordinate dicts, or workspace vector files |
 | `export_map_html` | Export standalone HTML (inline or saved inside workspace, with secrets redacted) |

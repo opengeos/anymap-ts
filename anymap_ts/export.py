@@ -15,7 +15,7 @@ import urllib.parse
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 if TYPE_CHECKING:
     from .base import MapWidget
@@ -131,7 +131,8 @@ def build_cartographic_html(
 
     injection = "\n" + "\n".join(overlays) + "\n</body>"
     if "</body>" in map_html:
-        return map_html.replace("</body>", injection, 1)
+        before, after = map_html.rsplit("</body>", 1)
+        return f"{before}{injection}{after}"
     return map_html + "\n".join(overlays)
 
 
@@ -406,17 +407,18 @@ class HeadlessRenderer:
         wait = max(0, int(wait_ms))
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        resolved_type = (
+        raw_type = (
             image_type.lower()
             if image_type
             else ("jpeg" if out.suffix.lower() in {".jpg", ".jpeg"} else "png")
         )
-        if resolved_type == "jpg":
-            resolved_type = "jpeg"
-        if resolved_type not in {"png", "jpeg"}:
+        if raw_type == "jpg":
+            raw_type = "jpeg"
+        if raw_type not in {"png", "jpeg"}:
             raise ValueError(
                 f"Unsupported image_type {image_type!r}; expected 'png' or 'jpeg'."
             )
+        resolved_type: Literal["jpeg", "png"] = "jpeg" if raw_type == "jpeg" else "png"
 
         def _task() -> Path:
             with tempfile.TemporaryDirectory(prefix="anymap_render_") as tmpdir:
@@ -669,16 +671,18 @@ def export_map_image(
     )
     scale = max(1.0, float(dpi) / 96.0)
 
+    is_webp = out.suffix.lower() == ".webp"
     with tempfile.TemporaryDirectory(prefix="anymap_export_") as tmpdir:
         html_path = Path(tmpdir) / "export.html"
         html_path.write_text(html_doc, encoding="utf-8")
+        capture_path = (Path(tmpdir) / "capture.png") if is_webp else out
         ok, py_err = _render_via_playwright_python(
-            html_path, out, width, height, scale, wait_ms, as_pdf=False
+            html_path, capture_path, width, height, scale, wait_ms, as_pdf=False
         )
         cli_err = ""
         if not ok:
             ok, cli_err = _render_via_playwright_cli(
-                html_path, out, width, height, wait_ms, as_pdf=False
+                html_path, capture_path, width, height, wait_ms, as_pdf=False
             )
         if not ok:
             details = "; ".join(d for d in (py_err, cli_err) if d)
@@ -686,6 +690,15 @@ def export_map_image(
                 "Static image export requires Playwright (Python `pip install playwright && "
                 f"playwright install chromium` or system `playwright` CLI). Details: {details}"
             )
+        if is_webp:
+            try:
+                from PIL import Image
+            except ImportError as exc:
+                raise ImportError(
+                    "Exporting to .webp requires Pillow (`pip install Pillow`)."
+                ) from exc
+            with Image.open(capture_path) as img:
+                img.save(out, format="WEBP")
     return out
 
 

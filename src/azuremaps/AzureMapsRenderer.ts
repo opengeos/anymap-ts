@@ -3,6 +3,12 @@
  */
 
 import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  createLayerControlPanel,
+  createLegendPanel,
+  normalizeCornerPosition,
+} from '../core/overlayUi';
+import { sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type {
   AtlasControl,
@@ -39,6 +45,7 @@ interface ManagedLayerEntry {
   visible: boolean;
   source?: AtlasDataSource;
   layers: AtlasLayer[];
+  clickHandlers?: Array<{ layer: AtlasLayer; handler: (e: Record<string, unknown>) => void }>;
 }
 
 interface LegendItem {
@@ -51,21 +58,6 @@ interface LegendConfig {
   title: string;
   items: LegendItem[];
   position: string;
-}
-
-function sanitizeCssColor(color: unknown, fallback: string): string {
-  if (typeof color !== 'string') return fallback;
-  const trimmed = color.trim();
-  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
-  if (/^(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/+-]+\)$/.test(trimmed)) return trimmed;
-  if (/^[a-zA-Z]{2,24}$/.test(trimmed)) return trimmed;
-  return fallback;
-}
-
-function normalizePosition(pos: unknown, fallback: string): string {
-  const allowed = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right']);
-  const p = typeof pos === 'string' ? pos : fallback;
-  return allowed.has(p) ? p : fallback;
 }
 
 function createSafePopupElement(title: string, body: string): HTMLDivElement {
@@ -93,7 +85,14 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
 
   private managedLayers = new Map<string, ManagedLayerEntry>();
   private layerOrder: string[] = [];
-  private markers = new Map<string, { marker: AtlasHtmlMarker; popup?: AtlasPopup }>();
+  private markers = new Map<
+    string,
+    {
+      marker: AtlasHtmlMarker;
+      popup?: AtlasPopup;
+      clickHandler?: (e: Record<string, unknown>) => void;
+    }
+  >();
   private nativeControls = new Map<string, AtlasControl>();
   private legends = new Map<string, LegendConfig>();
   private legendEls = new Map<string, HTMLDivElement>();
@@ -137,7 +136,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       this.handleSetOpacity(String(args[0] ?? ''), Number(args[1]))
     );
     this.registerMethod('removeLayer', (args) => this.handleRemoveLayer(String(args[0] ?? '')));
-    this.registerMethod('flyTo', (_args, kwargs) => this.handleFlyTo(kwargs));
+    this.registerMethod('flyTo', (args, kwargs) => this.handleFlyTo(args, kwargs));
     this.registerMethod('fitBounds', (args, kwargs) => this.handleFitBounds(args, kwargs));
     this.registerMethod('setCenter', (args) => {
       const lng = Number(args[0]);
@@ -419,9 +418,10 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     const layers: AtlasLayer[] = [polyLayer, lineLayer, bubbleLayer];
     this.map.layers.add(layers);
 
+    const clickHandlers: Array<{ layer: AtlasLayer; handler: (e: Record<string, unknown>) => void }> = [];
     if (kwargs.popup !== false) {
       const bindClick = (layer: AtlasLayer) => {
-        this.map?.events.add('click', layer, (e: Record<string, unknown>) => {
+        const handler = (e: Record<string, unknown>) => {
           if (!this.map || !this.atlas) return;
           const shapes = e.shapes as Array<{ getProperties?: () => Record<string, unknown> }> | undefined;
           const pos = e.position as [number, number] | undefined;
@@ -441,7 +441,9 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
             position: pos,
           });
           this.sharedPopup.open(this.map);
-        });
+        };
+        this.map?.events.add('click', layer, handler);
+        clickHandlers.push({ layer, handler });
       };
       layers.forEach(bindClick);
     }
@@ -452,6 +454,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       visible,
       source,
       layers,
+      clickHandlers,
     });
   }
 
@@ -524,22 +527,27 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       popup,
     });
     this.map.markers.add(marker);
+    let clickHandler: ((e: Record<string, unknown>) => void) | undefined;
     if (popup) {
-      this.map.events.add('click', marker, () => {
+      clickHandler = () => {
         if (!this.map) return;
         if (typeof marker.togglePopup === 'function') {
           marker.togglePopup();
         } else {
           popup.open(this.map);
         }
-      });
+      };
+      this.map.events.add('click', marker, clickHandler);
     }
-    this.markers.set(id, { marker, popup });
+    this.markers.set(id, { marker, popup, clickHandler });
   }
 
   private handleRemoveMarker(id: string): void {
     const entry = this.markers.get(id);
     if (!entry || !this.map) return;
+    if (entry.clickHandler) {
+      this.map.events.remove('click', entry.marker, entry.clickHandler);
+    }
     entry.popup?.close();
     this.map.markers.remove(entry.marker);
     this.markers.delete(id);
@@ -572,7 +580,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private handleAddControl(kwargs: Record<string, unknown>): void {
     if (!this.map || !this.atlas) return;
     const type = String(kwargs.type || 'zoom').toLowerCase();
-    const position = normalizePosition(kwargs.position, 'top-right');
+    const position = normalizeCornerPosition(kwargs.position, 'top-right');
     const key = `${type}-${position}`;
     this.handleRemoveControl(key);
 
@@ -608,14 +616,14 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   }
 
   private handleAddLayerControl(position: string): void {
-    this.layerControlPosition = normalizePosition(position, 'top-right');
+    this.layerControlPosition = normalizeCornerPosition(position, 'top-right');
     this.renderLayerControl();
   }
 
   private handleAddLegend(kwargs: Record<string, unknown>): void {
     const id = String(kwargs.id || 'legend');
     const title = String(kwargs.title || 'Legend');
-    const position = normalizePosition(kwargs.position, 'bottom-right');
+    const position = normalizeCornerPosition(kwargs.position, 'bottom-right');
     const rawItems = Array.isArray(kwargs.items)
       ? (kwargs.items as Array<Record<string, unknown>>)
       : [];
@@ -651,6 +659,11 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
   private handleRemoveLayer(id: string): void {
     const entry = this.managedLayers.get(id);
     if (!entry || !this.map) return;
+    if (entry.clickHandlers) {
+      for (const { layer, handler } of entry.clickHandlers) {
+        this.map.events.remove('click', layer, handler);
+      }
+    }
     this.map.layers.remove(entry.layers);
     if (entry.source) {
       this.map.sources.remove(entry.source);
@@ -660,14 +673,14 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.renderLayerControl();
   }
 
-  private handleFlyTo(kwargs: Record<string, unknown>): void {
+  private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const opts: Record<string, unknown> = {
       type: 'fly',
       duration: Number.isFinite(Number(kwargs.duration)) ? Number(kwargs.duration) : 1200,
     };
-    const lng = Number(kwargs.lng);
-    const lat = Number(kwargs.lat);
+    const lng = Number(kwargs.lng ?? args[0]);
+    const lat = Number(kwargs.lat ?? args[1]);
     if (Number.isFinite(lng) && Number.isFinite(lat)) {
       opts.center = [lng, lat];
     }
@@ -709,31 +722,24 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       this.layerControlEl.remove();
       this.layerControlEl = null;
     }
-    const panel = document.createElement('div');
-    panel.className = `anymap-azuremaps-panel anymap-azuremaps-pos-${this.layerControlPosition}`;
-    const header = document.createElement('div');
-    header.className = 'anymap-azuremaps-panel-title';
-    header.textContent = 'Layers';
-    panel.appendChild(header);
+    const items = this.layerOrder
+      .map((id) => this.managedLayers.get(id))
+      .filter((entry): entry is ManagedLayerEntry => Boolean(entry))
+      .map((entry) => ({ id: entry.id, visible: entry.visible }));
 
-    for (const id of this.layerOrder) {
-      const entry = this.managedLayers.get(id);
-      if (!entry) continue;
-      const row = document.createElement('label');
-      row.className = 'anymap-azuremaps-layer-row';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = entry.visible;
-      cb.addEventListener('change', () => {
-        entry.visible = cb.checked;
-        entry.layers.forEach((l) => l.setOptions({ visible: cb.checked }));
-      });
-      const span = document.createElement('span');
-      span.textContent = entry.id;
-      row.appendChild(cb);
-      row.appendChild(span);
-      panel.appendChild(row);
-    }
+    const panel = createLayerControlPanel({
+      title: 'Layers',
+      layers: items,
+      className: `anymap-azuremaps-panel anymap-azuremaps-pos-${this.layerControlPosition}`,
+      titleClassName: 'anymap-azuremaps-panel-title',
+      rowClassName: 'anymap-azuremaps-layer-row',
+      onToggle: (id, visible) => {
+        const entry = this.managedLayers.get(id);
+        if (!entry) return;
+        entry.visible = visible;
+        entry.layers.forEach((l) => l.setOptions({ visible }));
+      },
+    });
 
     this.rootEl.appendChild(panel);
     this.layerControlEl = panel;
@@ -747,26 +753,15 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.legendEls.clear();
 
     for (const cfg of this.legends.values()) {
-      const panel = document.createElement('div');
-      panel.className = `anymap-azuremaps-panel anymap-azuremaps-pos-${cfg.position}`;
-      const title = document.createElement('div');
-      title.className = 'anymap-azuremaps-panel-title';
-      title.textContent = cfg.title;
-      panel.appendChild(title);
-
-      for (const item of cfg.items) {
-        const row = document.createElement('div');
-        row.className = 'anymap-azuremaps-legend-row';
-        const swatch = document.createElement('span');
-        swatch.className = 'anymap-azuremaps-legend-swatch';
-        swatch.style.backgroundColor = item.color;
-        const label = document.createElement('span');
-        label.textContent = item.label;
-        row.appendChild(swatch);
-        row.appendChild(label);
-        panel.appendChild(row);
-      }
-
+      const panel = createLegendPanel({
+        title: cfg.title,
+        items: cfg.items,
+        className: `anymap-azuremaps-panel anymap-azuremaps-pos-${cfg.position}`,
+        titleClassName: 'anymap-azuremaps-panel-title',
+        rowClassName: 'anymap-azuremaps-legend-row',
+        swatchClassName: 'anymap-azuremaps-legend-swatch',
+        defaultColor: '#0078d4',
+      });
       this.rootEl.appendChild(panel);
       this.legendEls.set(cfg.id, panel);
     }
@@ -783,6 +778,18 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.sharedPopup?.close();
     this.sharedPopup = null;
     if (this.map) {
+      for (const entry of this.managedLayers.values()) {
+        if (entry.clickHandlers) {
+          for (const { layer, handler } of entry.clickHandlers) {
+            this.map.events.remove('click', layer, handler);
+          }
+        }
+      }
+      for (const entry of this.markers.values()) {
+        if (entry.clickHandler) {
+          this.map.events.remove('click', entry.marker, entry.clickHandler);
+        }
+      }
       this.map.dispose();
       this.map = null;
     }

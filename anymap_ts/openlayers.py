@@ -7,13 +7,14 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget
+from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .mixins import RasterOverlayMixin
 from .ogc import OGCMixin
 from .utils import (
     compute_breaks,
     get_choropleth_colors,
+    load_feature_collection,
     to_geojson,
 )
 
@@ -35,6 +36,17 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
 
     _esm = STATIC_DIR / "openlayers.js"
     _css = STATIC_DIR / "openlayers.css"
+
+    _serialized_traits = ("projection", "rotation")
+    _from_dict_disable_default_controls = True
+
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
+        """Use the code-split OpenLayers CDN entry with flat-bundle fallback."""
+        js_name, css_name, _ = super()._cdn_asset_paths()
+        if js_name != "openlayers.js":
+            return (js_name, css_name, None)
+        return ("cdn/openlayers.js", css_name, "openlayers.js")
 
     # OpenLayers-specific traits
     projection = traitlets.Unicode("EPSG:3857").tag(sync=True)
@@ -367,7 +379,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             fit_bounds: Whether to fit map to data bounds.
             **kwargs: Additional options.
         """
-        geojson = to_geojson(data)
+        geojson = load_feature_collection(data)
         layer_id = name or self._next_id("heatmap")
 
         self.call_js_method(
@@ -417,7 +429,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             fit_bounds: Whether to fit map to data bounds.
             **kwargs: Additional options.
         """
-        geojson = to_geojson(data)
+        geojson = load_feature_collection(data)
         layer_id = name or self._next_id("cluster")
 
         self.call_js_method(
@@ -484,7 +496,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             manual_breaks: Custom break values for 'manual' classification.
             **kwargs: Additional options.
         """
-        geojson = to_geojson(data)
+        geojson = load_feature_collection(data)
         layer_id = name or self._next_id("choropleth")
 
         features = geojson.get("features", [])
@@ -1133,10 +1145,10 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             "rotation": self.rotation,
             "width": self.width,
             "height": self.height,
-            "layers": self._layers,
-            "sources": self._sources,
-            "controls": self._controls,
+            "layers": _redact_sensitive_mapping(dict(self._layers)),
+            "sources": _redact_sensitive_mapping(dict(self._sources)),
+            "controls": _redact_sensitive_mapping(dict(self._controls)),
             "draw_data": self._draw_data,
-            "js_calls": self._js_calls,
+            "js_calls": _redact_calls(self._get_export_js_calls()),
         }
         return self._generate_bundle_html(state)

@@ -10,7 +10,27 @@ from ..utils import gdf_to_geojson
 
 
 class GLDeckOverlayMixin:
-    """Deck.gl overlay layer methods shared by MapLibreMap and MapboxMap."""
+    """Deck.gl overlay layer methods shared by MapLibreMap, MapboxMap, and DeckGLMap."""
+
+    _default_text_color: tuple[int, int, int, int] = (0, 0, 0, 255)
+
+    def _register_deck_layer(
+        self, layer_id: str, layer_type: str, deck_type: str | None = None
+    ) -> None:
+        """Register a Deck.gl layer in widget state.
+
+        Default registers into ``_layers`` and ``_layer_dict`` (used by
+        MapLibreMap and MapboxMap). Standalone :class:`~anymap_ts.deckgl.DeckGLMap`
+        overrides this hook to register into ``_deck_layers``.
+        """
+        self._layers = {
+            **self._layers,
+            layer_id: {
+                "id": layer_id,
+                "type": layer_type,
+            },
+        }
+        self._add_to_layer_dict(layer_id, "Deck.gl")
 
     def add_arc_layer(
         self,
@@ -63,30 +83,23 @@ class GLDeckOverlayMixin:
         layer_id = name or self._next_id("arc")
         processed_data = self._process_deck_data(data)
 
-        self.call_js_method(
-            "addArcLayer",
-            id=layer_id,
-            data=processed_data,
-            getSourcePosition=get_source_position,
-            getTargetPosition=get_target_position,
-            getSourceColor=get_source_color or [51, 136, 255, 255],
-            getTargetColor=get_target_color or [255, 136, 51, 255],
-            getWidth=get_width,
-            getHeight=get_height,
-            greatCircle=great_circle,
-            pickable=pickable,
-            opacity=opacity,
-            **kwargs,
-        )
-
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "arc",
-            },
+        call_kwargs: dict[str, Any] = {
+            "id": layer_id,
+            "data": processed_data,
+            "getSourcePosition": get_source_position,
+            "getTargetPosition": get_target_position,
+            "getSourceColor": get_source_color or [51, 136, 255, 255],
+            "getTargetColor": get_target_color or [255, 136, 51, 255],
+            "getWidth": get_width,
+            "getHeight": get_height,
+            "greatCircle": great_circle,
+            "pickable": pickable,
+            "opacity": opacity,
         }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        call_kwargs.update(kwargs)
+        self.call_js_method("addArcLayer", **call_kwargs)
+
+        self._register_deck_layer(layer_id, "arc", "ArcLayer")
 
     def remove_arc_layer(self, layer_id: str) -> None:
         """Remove an arc layer.
@@ -166,14 +179,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "pointcloud",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "pointcloud", "PointCloudLayer")
 
     def remove_point_cloud_layer(self, layer_id: str) -> None:
         """Remove a point cloud layer.
@@ -257,14 +263,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "scatterplot",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "scatterplot", "ScatterplotLayer")
 
     def add_path_layer(
         self,
@@ -323,14 +322,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "path",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "path", "PathLayer")
 
     def add_polygon_layer(
         self,
@@ -405,14 +397,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "polygon",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "polygon", "PolygonLayer")
 
     def add_hexagon_layer(
         self,
@@ -479,21 +464,14 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "hexagon",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "hexagon", "HexagonLayer")
 
     def add_deck_heatmap_layer(
         self,
         data: Any,
         name: str | None = None,
         get_position: str | Any = "coordinates",
-        get_weight: float | str = 1,
+        get_weight: float | str | Any = 1,
         radius_pixels: float = 30,
         intensity: float = 1,
         threshold: float = 0.05,
@@ -553,14 +531,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "deck-heatmap",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "deck-heatmap", "HeatmapLayer")
 
     def add_grid_layer(
         self,
@@ -627,14 +598,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "grid",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "grid", "GridLayer")
 
     def add_icon_layer(
         self,
@@ -695,14 +659,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "icon",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "icon", "IconLayer")
 
     def add_text_layer(
         self,
@@ -758,7 +715,7 @@ class GLDeckOverlayMixin:
             getPosition=get_position,
             getText=get_text,
             getSize=get_size,
-            getColor=get_color or [0, 0, 0, 255],
+            getColor=get_color or list(self._default_text_color),
             getAngle=get_angle,
             getTextAnchor=text_anchor,
             getAlignmentBaseline=alignment_baseline,
@@ -767,14 +724,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "text",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "text", "TextLayer")
 
     def add_geojson_layer(
         self,
@@ -851,14 +801,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "geojson-deck",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "geojson-deck", "GeoJsonLayer")
 
     def add_contour_layer(
         self,
@@ -922,14 +865,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "contour",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "contour", "ContourLayer")
 
     def add_screen_grid_layer(
         self,
@@ -993,14 +929,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "screengrid",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "screengrid", "ScreenGridLayer")
 
     def add_trips_layer(
         self,
@@ -1064,14 +993,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "trips",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "trips", "TripsLayer")
 
     def add_line_layer(
         self,
@@ -1129,14 +1051,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "line",
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "line", "LineLayer")
 
     def add_deckgl_layer(
         self,
@@ -1182,14 +1097,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": layer_type,
-            },
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, layer_type, layer_type)
 
     def remove_deck_layer(self, layer_id: str) -> None:
         """Remove a deck.gl layer from the map.
@@ -1276,11 +1184,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "column"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "column", "ColumnLayer")
 
     def add_bitmap_layer(
         self,
@@ -1333,11 +1237,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "bitmap"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "bitmap", "BitmapLayer")
 
     def add_solid_polygon_layer(
         self,
@@ -1400,11 +1300,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "solidpolygon"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "solidpolygon", "SolidPolygonLayer")
 
     def add_grid_cell_layer(
         self,
@@ -1464,11 +1360,7 @@ class GLDeckOverlayMixin:
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {"id": layer_id, "type": "gridcell"},
-        }
-        self._add_to_layer_dict(layer_id, "Deck.gl")
+        self._register_deck_layer(layer_id, "gridcell", "GridCellLayer")
 
     def _process_deck_data(self, data: Any) -> Any:
         """Process data for deck.gl layers.
@@ -1491,7 +1383,11 @@ class GLDeckOverlayMixin:
         # Handle file paths
         if isinstance(data, (str, Path)):
             path = Path(data)
-            if path.exists():
+            try:
+                path_exists = path.exists()
+            except OSError:
+                path_exists = False
+            if path_exists:
                 try:
                     import geopandas as gpd
 

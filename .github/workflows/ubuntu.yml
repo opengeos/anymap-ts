@@ -7,21 +7,22 @@ on:
             - main
 
 name: Linux build
-jobs:
-    test-ubuntu:
-        runs-on: ubuntu-latest
 
-        strategy:
-            fail-fast: false
-            matrix:
-                python-version: ["3.11", "3.12", "3.13", "3.14"]
+permissions:
+    contents: read
+
+jobs:
+    js-checks:
+        runs-on: ubuntu-latest
 
         steps:
             - uses: actions/checkout@v7
+
             - name: Set up Node.js
               uses: actions/setup-node@v7
               with:
                   node-version: "24"
+
             - name: Install JS dependencies
               run: npm install --legacy-peer-deps
 
@@ -33,8 +34,41 @@ jobs:
             - name: Run TypeScript tests
               run: npm test
 
-            # - name: Install GDAL system dependencies
-            #   run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
+            - name: Build static JS/CSS bundles
+              run: npm run build:lib
+
+            - name: Check bundle size budgets
+              run: node scripts/check_bundle_size.mjs
+
+            - name: Run GeoArrow zero-copy performance benchmark
+              run: node scripts/benchmark_perf.mjs --points 100000 --assert-budget
+
+            - name: Upload built static bundles
+              uses: actions/upload-artifact@v7
+              with:
+                  name: static-bundles
+                  path: anymap_ts/static/
+                  retention-days: 1
+
+    python-tests:
+        needs: js-checks
+        runs-on: ubuntu-latest
+        env:
+            SKIP_JUPYTER_BUILDER: "1"
+
+        strategy:
+            fail-fast: false
+            matrix:
+                python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Download built static bundles
+              uses: actions/download-artifact@v8
+              with:
+                  name: static-bundles
+                  path: anymap_ts/static
 
             - name: Install uv
               uses: astral-sh/setup-uv@v7
@@ -47,31 +81,31 @@ jobs:
             - name: Install dependencies
               run: |
                   uv venv --python ${{ matrix.python-version }}
-                  uv pip install .[all]
-
-            - name: Check bundle size budgets
-              run: node scripts/check_bundle_size.mjs
-
-            - name: Run GeoArrow zero-copy performance benchmark
-              run: node scripts/benchmark_perf.mjs --points 100000 --assert-budget
+                  uv pip install ".[all]"
 
             - name: Install test dependencies
               run: |
                   uv pip install pytest pytest-cov nbmake ruff mypy
 
-            - name: Run Python lint and typecheck
+            - name: Install Playwright Chromium for export tests
+              if: matrix.python-version == '3.13'
               run: |
-                  uv run ruff check anymap_ts tests/python
-                  uv run mypy anymap_ts
+                  uv run --no-sync playwright install chromium --with-deps
+
+            - name: Run Python lint, typecheck, and release sync checks
+              run: |
+                  uv run --no-sync ruff check anymap_ts tests
+                  uv run --no-sync mypy anymap_ts
+                  uv run --no-sync python scripts/check_release_sync.py
 
             - name: Test import
               run: |
-                  uv run python -c "from anymap_ts import Map; print('anymap import successful')"
+                  uv run --no-sync python -c "from anymap_ts import Map; print('anymap import successful')"
 
             - name: Running pytest
               run: |
-                  uv run pytest . --verbose
+                  uv run --no-sync pytest . --verbose
 
             - name: Run notebook integration tests
               run: |
-                  uv run pytest --nbmake tests/notebooks/ --nbmake-timeout=120 --verbose
+                  uv run --no-sync pytest --nbmake tests/notebooks/ --nbmake-timeout=120 --verbose

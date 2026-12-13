@@ -219,6 +219,8 @@ def test_offline_cli_full_runtime_catalog_sri_and_pmtiles(tmp_path):
 
 def test_benchmark_perf_assert_budget_cli():
     repo_root = Path(__file__).resolve().parents[2]
+    if not (repo_root / "node_modules" / "esbuild").exists():
+        pytest.skip("node_modules/esbuild not installed (verified in JS CI job)")
     proc = subprocess.run(
         [
             "node",

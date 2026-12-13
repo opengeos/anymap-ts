@@ -93,6 +93,7 @@ export class StreamLayerInstance {
   private trails = new Map<string, [number, number][]>();
   private ws: WebSocket | null = null;
   private eventSource: EventSource | null = null;
+  private pendingRafId: number | null = null;
   private disposed = false;
 
   constructor(options: StreamLayerOptions) {
@@ -148,7 +149,13 @@ export class StreamLayerInstance {
     }
   }
 
-  /** Push one or more features (or raw JSON payload) and emit an update. */
+  /**
+   * Push one or more features (or raw JSON payload) and schedule an update.
+   *
+   * When `requestAnimationFrame` is available, `onUpdate` is coalesced onto the
+   * next animation frame to avoid redundant source rebuilds under high-frequency
+   * streams. Call {@link flush} to dispatch any pending update synchronously.
+   */
   public push(payload: unknown): number {
     if (this.disposed) return 0;
     const incoming = normalizeIncomingStreamPayload(payload);
@@ -194,8 +201,34 @@ export class StreamLayerInstance {
       }
     }
 
-    this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+    this.scheduleUpdate();
     return incoming.length;
+  }
+
+  private scheduleUpdate(): void {
+    if (this.disposed) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (this.pendingRafId !== null) return;
+      this.pendingRafId = requestAnimationFrame(() => {
+        this.pendingRafId = null;
+        if (!this.disposed) {
+          this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+        }
+      });
+    } else {
+      this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+    }
+  }
+
+  /** Immediately flush any queued animation-frame update callback. */
+  public flush(): void {
+    if (this.pendingRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
+    if (!this.disposed) {
+      this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+    }
   }
 
   public getFeatureCollection(): FeatureCollection {
@@ -219,17 +252,25 @@ export class StreamLayerInstance {
     return { type: 'FeatureCollection', features };
   }
 
+  /**
+   * Clear buffered features and trails and schedule an update (or call
+   * {@link flush} to notify immediately).
+   */
   public clear(): void {
     this.ring = [];
     this.byId.clear();
     this.trails.clear();
     if (!this.disposed) {
-      this.onUpdate(this.getFeatureCollection(), this.getTrailsCollection());
+      this.scheduleUpdate();
     }
   }
 
   public dispose(): void {
     this.disposed = true;
+    if (this.pendingRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
     try {
       this.ws?.close();
     } catch {

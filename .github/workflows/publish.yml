@@ -17,6 +17,9 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
+      - name: Check release sync
+        run: python3 scripts/check_release_sync.py
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 

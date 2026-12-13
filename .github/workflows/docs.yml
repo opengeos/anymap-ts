@@ -40,7 +40,7 @@ jobs:
             - name: Install dependencies
               run: |
                   uv venv --python ${{ matrix.python-version }}
-                  uv pip install .
+                  uv pip install ".[docs]"
 
             - name: Install optional dependencies
               run: |
@@ -52,7 +52,6 @@ jobs:
 
             - name: Build docs
               run: |
-                  uv pip install -r requirements_docs.txt
                   uv run python scripts/convert_notebooks.py
                   uv run zensical build
 

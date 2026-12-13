@@ -8,9 +8,14 @@ import hashlib
 import json
 import shutil
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Any
+
+from ._http_security import (
+    open_validated_url,
+    read_response_bounded,
+    validate_http_url_scheme,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MiB per remote file
@@ -25,24 +30,24 @@ OFFLINE_ASSET_CATALOG: dict[str, dict[str, Any]] = {
         "source": "remote",
         "files": {
             "duckdb/package.json": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/package.json",
-                "sha256": "e5815bbbf2c99425e06b4ed7085a33ebf28f23ec65ade403eed5cdb835dbcd76",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/package.json",
+                "sha256": "825e3d7ce1166ff2d6fa6bd4fe709f097b499b65a44c19cfa85191b3fcda9718",
             },
             "duckdb/duckdb-mvp.wasm": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-mvp.wasm",
-                "sha256": "79c530032e746177e0406f3f1c4fa9f69fd7437e17a18587b1f8ab38dc5132ea",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-mvp.wasm",
+                "sha256": "45d72a81fba8e57693d890da837c7041310e385e75619a8559839b15388dfe97",
             },
             "duckdb/duckdb-browser-mvp.worker.js": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-mvp.worker.js",
-                "sha256": "f798d151c3db03d3f277f884acb882c7a324d5249ef540bdebb82d3cdafbbc37",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-browser-mvp.worker.js",
+                "sha256": "b0387027f174e2b60c2d5cfa31cecca9b89d8a9762346b6449a784cd1c4dde3c",
             },
             "duckdb/duckdb-eh.wasm": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-eh.wasm",
-                "sha256": "00d45e5e074b7f7e17e45daabacb0fb67248eac8bd638a72cd1b42dad23788e4",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-eh.wasm",
+                "sha256": "4c221bfa59c11f24dbd750e70c90b9252eca6eec5633936e6a2ec766e55fd879",
             },
             "duckdb/duckdb-browser-eh.worker.js": {
-                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.29.0/dist/duckdb-browser-eh.worker.js",
-                "sha256": "260b4773d2d78e5ab1106bc163ffd5b0b6eaeddedacf23190e9cafc9cc010d3d",
+                "url": "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/dist/duckdb-browser-eh.worker.js",
+                "sha256": "f8ab72b6b90b3ad83077d47426d4a99d5d9a4c7e07cba1a2be37d655adc7c1ab",
             },
         },
     },
@@ -136,21 +141,10 @@ def _read_url_bounded(
     timeout: float = 30.0,
     max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) -> bytes:
-    """Read a remote URL into bytes while enforcing a hard size cap."""
-    chunks: list[bytes] = []
-    total = 0
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(
-                    f"Remote asset {url!r} exceeded maximum allowed size of {max_bytes} bytes."
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
+    """Read a remote HTTP(S) URL into bytes while enforcing a hard size cap."""
+    safe_url = validate_http_url_scheme(url)
+    with open_validated_url(safe_url, timeout=timeout) as resp:
+        return read_response_bounded(resp, max_bytes=max_bytes)
 
 
 def _stream_url_to_file(
@@ -160,12 +154,16 @@ def _stream_url_to_file(
     timeout: float = 30.0,
     max_bytes: int | None = None,
 ) -> int:
-    """Stream a remote URL directly to disk in chunks without buffering it in memory."""
+    """Stream a remote HTTP(S) URL directly to disk in chunks without buffering it in memory."""
+    safe_url = validate_http_url_scheme(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     total = 0
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp, tmp.open("wb") as fh:
+        with (
+            open_validated_url(safe_url, timeout=timeout) as resp,
+            tmp.open("wb") as fh,
+        ):
             while True:
                 chunk = resp.read(262144)
                 if not chunk:
@@ -355,6 +353,7 @@ def download_assets(
                     remote_dest.write_bytes(payload)
 
     if pmtiles_url:
+        safe_pmtiles_url = validate_http_url_scheme(pmtiles_url)
         rel_pmtiles = "pmtiles/basemap.pmtiles"
         copied.append(rel_pmtiles)
         if not dry_run:
@@ -364,7 +363,7 @@ def download_assets(
                     f"Unsafe PMTiles destination path {rel_pmtiles!r} (resolves outside {root})."
                 )
             _stream_url_to_file(
-                pmtiles_url,
+                safe_pmtiles_url,
                 pmtiles_dest,
                 timeout=timeout,
                 max_bytes=max_pmtiles_bytes,
@@ -511,6 +510,8 @@ def main(argv: list[str] | None = None) -> int:
             while True:
                 time.sleep(1)
         except KeyboardInterrupt:
+            pass
+        finally:
             stop_static_server()
         return 0
 

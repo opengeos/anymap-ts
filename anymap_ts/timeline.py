@@ -37,7 +37,14 @@ class TimelineController:
             raise ValueError("TimelineController requires at least one time step.")
         self.widget = widget
         self.steps = list(steps)
-        self.labels = labels or [str(s) for s in self.steps]
+        if labels:
+            if len(labels) != len(self.steps):
+                raise ValueError(
+                    f"labels length ({len(labels)}) must match steps length ({len(self.steps)})."
+                )
+            self.labels = list(labels)
+        else:
+            self.labels = [str(s) for s in self.steps]
         self.target_layer = target_layer
         self.time_property = time_property
         self.mode = mode
@@ -208,23 +215,22 @@ def _stitch_frames_to_gif(
     safe_duration = max(20, int(duration_ms))
     safe_loop = max(0, int(loop))
 
-    with contextlib.ExitStack() as stack:
-        converted: list[Any] = []
-        try:
-            for fp in frame_paths:
-                src = stack.enter_context(Image.open(Path(fp)))
+    converted: list[Any] = []
+    try:
+        for fp in frame_paths:
+            with Image.open(Path(fp)) as src:
                 converted.append(src.convert("RGBA"))
-            converted[0].save(
-                out,
-                save_all=True,
-                append_images=converted[1:],
-                duration=safe_duration,
-                loop=safe_loop,
-                optimize=True,
-            )
-        finally:
-            for img in converted:
-                img.close()
+        converted[0].save(
+            out,
+            save_all=True,
+            append_images=converted[1:],
+            duration=safe_duration,
+            loop=safe_loop,
+            optimize=True,
+        )
+    finally:
+        for img in converted:
+            img.close()
     return out
 
 

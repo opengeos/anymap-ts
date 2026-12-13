@@ -177,11 +177,17 @@ class GLControlsMixin:
                 all colorbars.
         """
         if colorbar_id is None:
-            cbar_keys = [k for k in self._controls.keys() if k.startswith("colorbar")]
+            cbar_keys = [
+                k
+                for k, v in self._controls.items()
+                if (isinstance(v, dict) and v.get("type") == "colorbar")
+                or k.startswith("colorbar")
+            ]
             for key in cbar_keys:
                 self.call_js_method("removeColorbar", colorbarId=key)
+            cbar_key_set = set(cbar_keys)
             self._controls = {
-                k: v for k, v in self._controls.items() if not k.startswith("colorbar")
+                k: v for k, v in self._controls.items() if k not in cbar_key_set
             }
         else:
             self.call_js_method("removeColorbar", colorbarId=colorbar_id)
@@ -198,12 +204,18 @@ class GLControlsMixin:
         """
         if legend_id is None:
             # Remove all legends - create a copy of keys before iterating
-            legend_keys = [k for k in self._controls.keys() if k.startswith("legend")]
+            legend_keys = [
+                k
+                for k, v in self._controls.items()
+                if (isinstance(v, dict) and v.get("type") == "legend")
+                or k.startswith("legend")
+            ]
             for key in legend_keys:
                 self.call_js_method("removeLegend", key)
             # Rebuild controls dict without legend keys
+            legend_key_set = set(legend_keys)
             self._controls = {
-                k: v for k, v in self._controls.items() if not k.startswith("legend")
+                k: v for k, v in self._controls.items() if k not in legend_key_set
             }
         else:
             self.call_js_method("removeLegend", legend_id)

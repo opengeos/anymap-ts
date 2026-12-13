@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import html as html_lib
-import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .base import json_for_script
 
 
 @dataclass
@@ -51,11 +53,20 @@ class StoryChapter:
         )
 
 
+_SAFE_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+
+
 def _safe_image_url(url: str | None) -> str | None:
-    if not url:
+    if not url or not isinstance(url, str):
         return None
     stripped = url.strip()
-    if stripped.startswith(("https://", "http://", "data:image/")):
+    low = stripped.lower()
+    if low.startswith(("https://", "http://")):
+        return stripped
+    if _SAFE_DATA_IMAGE_RE.fullmatch(stripped):
         return stripped
     return None
 
@@ -215,7 +226,7 @@ window.addEventListener('message', function(ev) {
             }
             for c in self.chapters
         ]
-        chapters_json = json.dumps(chapters_payload).replace("</", "<\\/")
+        chapters_json = json_for_script(chapters_payload, indent=None)
 
         chapter_cards: list[str] = []
         nav_dots: list[str] = []

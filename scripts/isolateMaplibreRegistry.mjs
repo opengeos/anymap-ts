@@ -11,7 +11,8 @@
  * Usage: node scripts/isolateMaplibreRegistry.mjs <bundle.js|dir>...
  */
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function collectJsFiles(target) {
   const stat = statSync(target);
@@ -23,7 +24,7 @@ function collectJsFiles(target) {
   return [target];
 }
 
-for (const target of process.argv.slice(2)) {
+export function isolateMaplibreRegistry(target) {
   const files = collectJsFiles(target);
   let patched = 0;
   for (const file of files) {
@@ -34,5 +35,15 @@ for (const target of process.argv.slice(2)) {
   }
   if (patched === 0) {
     console.warn(`${target}: no _classRegistryKey found; has MapLibre renamed it?`);
+  }
+  return patched;
+}
+
+const isMain =
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  for (const target of process.argv.slice(2)) {
+    isolateMaplibreRegistry(target);
   }
 }

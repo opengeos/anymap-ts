@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .export import _safe_css_color
+
 
 def compute_scale_bar(
     lat: float,
@@ -347,30 +349,7 @@ class PrintLayout:
         self._explicit_bounds = list(bounds) if bounds is not None else None
 
     def _resolved_bounds(self) -> list[float]:
-        if self._explicit_bounds and len(self._explicit_bounds) == 4:
-            return [float(b) for b in self._explicit_bounds]
-        primary = self.maps[0]
-        cur = getattr(primary, "current_bounds", None)
-        if isinstance(cur, (list, tuple)) and len(cur) == 4:
-            return [float(b) for b in cur]
-        center = getattr(primary, "current_center", None) or getattr(
-            primary, "center", [-122.4, 37.8]
-        )
-        has_live = bool(getattr(primary, "current_center", None))
-        raw_zoom = (
-            getattr(primary, "current_zoom", None)
-            if has_live and getattr(primary, "current_zoom", None) is not None
-            else getattr(primary, "zoom", None)
-        )
-        zoom = 10.0 if raw_zoom is None else float(raw_zoom)
-        span = 360.0 / (2.0 ** max(1.0, zoom))
-        lng, lat = float(center[0]), float(center[1])
-        return [
-            max(-180.0, lng - span),
-            max(-85.0, lat - span * 0.6),
-            min(180.0, lng + span),
-            min(85.0, lat + span * 0.6),
-        ]
+        return _resolved_bounds_for_map(self.maps[0], self._explicit_bounds)
 
     def _scale_info(self) -> dict[str, Any]:
         primary = self.maps[0]
@@ -492,7 +471,7 @@ class PrintLayout:
             )
             for idx, item in enumerate(self.legend_items):
                 iy = ly + 24 + idx * 18
-                color = html_lib.escape(str(item.get("color", "#3388ff")))
+                color = _safe_css_color(item.get("color", "#3388ff"))
                 label = html_lib.escape(str(item.get("label", "")))
                 parts.append(
                     f'  <rect x="{lx + 8}" y="{iy}" width="12" height="10" fill="{color}" stroke="#475569" stroke-width="0.5" />'
@@ -535,7 +514,7 @@ class PrintLayout:
         legend_html = ""
         if self.legend_items:
             rows = "".join(
-                f'<div class="print-leg-row"><span class="print-swatch" style="background:{html_lib.escape(str(i.get("color", "#3388ff")))}"></span>'
+                f'<div class="print-leg-row"><span class="print-swatch" style="background:{_safe_css_color(i.get("color", "#3388ff"))}"></span>'
                 f'<span>{html_lib.escape(str(i.get("label", "")))}</span></div>'
                 for i in self.legend_items
             )

@@ -57,9 +57,12 @@ pip install anymap-ts
 conda install -c conda-forge anymap-ts
 
 # Optional extras
-pip install "anymap-ts[vector]"   # GeoPandas / Shapely / PyArrow
-pip install "anymap-ts[raster]"   # localtileserver / rasterio
-pip install "anymap-ts[all]"      # All optional dependencies
+pip install "anymap-ts[vector]"    # GeoPandas / Shapely
+pip install "anymap-ts[raster]"    # localtileserver / matplotlib / rasterio
+pip install "anymap-ts[analytics]" # PyArrow / DuckDB / xarray / mapclassify
+pip install "anymap-ts[export]"    # Playwright / Pillow
+pip install "anymap-ts[webapps]"   # Solara
+pip install "anymap-ts[all]"       # All optional dependencies (vector, raster, webapps, analytics, export)
 ```
 
 ## Quick Start

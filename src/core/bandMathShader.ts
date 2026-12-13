@@ -39,6 +39,12 @@ export interface BandMathGpuOptions {
   azimuth?: number;
   altitude?: number;
   cellSize?: number;
+  /**
+   * Opt in to WebGL shader readback when a WebGL2/WebGL1 context is available.
+   * Defaults to `false` to run CPU evaluation directly without creating a
+   * throwaway WebGL context + `gl.readPixels` stall for the same pixels.
+   */
+  preferWebGL?: boolean;
 }
 
 const SAFE_EXPR_RE = /^[a-zA-Z0-9_+\-*/().\s]+$/;
@@ -444,8 +450,11 @@ export function evaluateBandMathRgba(
     vmax = vmin + 1;
   }
 
-  // Attempt GPU WebGL shader render for spectral presets when available in browser
+  // Only run the WebGL shader path when explicitly requested; otherwise
+  // colormap the already-evaluated CPU `values[]` directly to avoid a
+  // redundant throwaway WebGL context creation and `gl.readPixels` stall.
   if (
+    options.preferWebGL === true &&
     typeof document !== 'undefined' &&
     preset !== 'hillshade' &&
     preset !== 'slope'
