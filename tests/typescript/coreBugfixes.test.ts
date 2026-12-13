@@ -237,21 +237,17 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
       expect(renderer.getIsMapReady()).toBe(false);
       expect(addedLayers.length).toBe(0);
 
-      // A live call arriving during view.when() must execute AFTER initial id 1
-      model.set('_js_calls', [
-        {
-          id: 1,
-          method: 'addTileLayer',
-          args: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-          kwargs: { name: 'osm' },
-        },
-        {
+      // Deliver only the live visibility command while view.when() is pending;
+      // initial addTileLayer (id 1) must have been queued before listeners attached.
+      model.emitCustom({
+        type: 'js_call',
+        call: {
           id: 2,
           method: 'setVisibility',
           args: ['osm', false],
           kwargs: {},
         },
-      ]);
+      });
 
       resolveWhen();
       await initPromise;
@@ -564,7 +560,16 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
       removeLayer: vi.fn(),
       on: vi.fn((ev: string, fn: (evt: unknown) => void) => {
         if (ev === 'click') clickHandlers.push(fn);
-        return { type: ev, listener: fn, target: { removeEventListener: vi.fn() } };
+        return {
+          type: ev,
+          listener: fn,
+          target: {
+            removeEventListener: vi.fn((_type: string, listener: (evt: unknown) => void) => {
+              const idx = clickHandlers.indexOf(listener);
+              if (idx >= 0) clickHandlers.splice(idx, 1);
+            }),
+          },
+        };
       }),
       forEachFeatureAtPixel: (
         _px: unknown,
@@ -607,10 +612,11 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
         setupFeaturePopup: (n: string, p?: string) => void;
       }
     ).setupFeaturePopup('layer.with:special[0]', '{k0}');
-    clickHandlers[clickHandlers.length - 1]({ pixel: [0, 0], coordinate: [0, 0] });
+    expect(clickHandlers.length).toBe(1);
+    clickHandlers[0]({ pixel: [0, 0], coordinate: [0, 0] });
     expect(popupContent.innerHTML).toBe('{k1}{k1}');
 
-    // removeLayer removes legend from Map without querySelector error & cleans up listener key
+    // removeLayer removes legend from Map without querySelector error & detaches click listener
     (
       renderer as unknown as {
         handleRemoveLayer: (a: unknown[], k: Record<string, unknown>) => void;
@@ -618,6 +624,7 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     ).handleRemoveLayer(['layer.with:special[0]'], {});
     expect(container.querySelectorAll('.ol-legend').length).toBe(0);
     expect((r.layerPopupKeys as Map<string, unknown>).size).toBe(0);
+    expect(clickHandlers.length).toBe(0);
   });
 
   it('MapLibreRenderer cleans up tooltips, legends, order sync timer, and validates corner positions', () => {
@@ -774,6 +781,14 @@ describe('Core Correctness Bugfixes (TypeScript)', () => {
     expect(layers.has('mb-stream')).toBe(false);
     expect(layers.has('mb-stream-trails')).toBe(false);
     expect((r.streamLayers as Map<string, unknown>).has('mb-stream')).toBe(false);
+
+    // Independent stream named 'fleet-trails' is not clobbered by trail-less 'fleet'
+    renderer.invokeMethod('addStreamLayer', [], { id: 'fleet-trails', trailLength: 0 });
+    renderer.invokeMethod('addStreamLayer', [], { id: 'fleet', trailLength: 0 });
+    expect(layers.has('fleet-trails')).toBe(true);
+    renderer.invokeMethod('removeStreamLayer', [], { id: 'fleet' });
+    expect(layers.has('fleet-trails')).toBe(true);
+    renderer.invokeMethod('removeStreamLayer', [], { id: 'fleet-trails' });
 
     // Tooltip honors kwargs.properties and cleans up mouseleave + popup.remove()
     let moveCb: ((e: unknown) => void) | undefined;

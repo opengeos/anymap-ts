@@ -90,8 +90,23 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
             return False
         return True
 
-    def _serve_byte_range(self, send_body: bool) -> bool:
-        """Handle single HTTP byte-range requests (206 / 416). Returns True if handled."""
+    @staticmethod
+    def _parse_http_date_ts(header_val: str) -> int | None:
+        try:
+            dt = parsedate_to_datetime(header_val)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        try:
+            return int(dt.timestamp())
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def _serve_byte_range(self) -> bool:
+        """Handle single HTTP GET byte-range requests (206 / 416). Returns True if handled."""
         range_header = (self.headers.get("Range") or "").strip()
         if not range_header:
             return False
@@ -101,102 +116,108 @@ class _CORSStaticHandler(http.server.SimpleHTTPRequestHandler):
             return False
 
         try:
-            fs = os.stat(path)
+            fh = open(path, "rb")
         except OSError:
             return False
-        file_size = fs.st_size
 
-        # RFC 9110 section 13.1.5: evaluate If-Range before honoring Range.
-        if_range = (self.headers.get("If-Range") or "").strip()
-        if if_range:
-            if if_range.startswith(('"', "W/", "w/")):
-                return False
+        with fh:
             try:
-                if_range_dt = parsedate_to_datetime(if_range)
-            except (TypeError, ValueError):
+                fs = os.fstat(fh.fileno())
+            except OSError:
                 return False
-            if if_range_dt is None:
-                return False
-            if if_range_dt.tzinfo is None:
-                if_range_dt = if_range_dt.replace(tzinfo=timezone.utc)
-            if int(if_range_dt.timestamp()) != int(fs.st_mtime):
-                return False
+            file_size = fs.st_size
+            mtime_sec = int(fs.st_mtime)
 
-        # RFC 9110 section 14.1.2 / 14.2: ignore unsupported, malformed, or
-        # multi-range Range headers and fall through to a full 200 response.
-        match = _BYTE_RANGE_RE.match(range_header)
-        if not match:
-            return False
-
-        start_str, end_str = match.group(1), match.group(2)
-        if (
-            (not start_str and not end_str)
-            or len(start_str) > _MAX_RANGE_DIGITS
-            or len(end_str) > _MAX_RANGE_DIGITS
-        ):
-            return False
-
-        try:
-            if not start_str:
-                suffix = int(end_str)
-                if suffix <= 0 or file_size == 0:
-                    self.send_response(416, "Range Not Satisfiable")
-                    self.send_header("Content-Range", f"bytes */{file_size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return True
-                start = max(0, file_size - suffix)
-                end = file_size - 1
-            else:
-                start = int(start_str)
-                if end_str:
-                    end = int(end_str)
-                    if end < start:
+            # RFC 9110 section 14.2: evaluate conditional GET before Range so
+            # matching If-Modified-Since falls through to 304 Not Modified.
+            if not self.headers.get("If-None-Match"):
+                ims = (self.headers.get("If-Modified-Since") or "").strip()
+                if ims:
+                    ims_ts = self._parse_http_date_ts(ims)
+                    if ims_ts is not None and ims_ts >= mtime_sec:
                         return False
-                else:
-                    end = file_size - 1
-                if start >= file_size:
-                    self.send_response(416, "Range Not Satisfiable")
-                    self.send_header("Content-Range", f"bytes */{file_size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return True
-                end = min(end, file_size - 1)
-        except ValueError:
-            return False
 
-        length = end - start + 1
-        ctype = self.guess_type(path)
-        self.send_response(206, "Partial Content")
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
-        self.send_header("Content-Length", str(length))
-        self.send_header("Last-Modified", self.date_time_string(fs.st_mtime))
-        self.end_headers()
-        if send_body:
-            with open(path, "rb") as fh:
-                fh.seek(start)
-                remaining = length
-                while remaining > 0:
-                    chunk = fh.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-        return True
+            # RFC 9110 section 13.1.5: evaluate If-Range before honoring Range.
+            if_range = (self.headers.get("If-Range") or "").strip()
+            if if_range:
+                if if_range.startswith(('"', "W/", "w/")):
+                    return False
+                if_range_ts = self._parse_http_date_ts(if_range)
+                if if_range_ts is None or if_range_ts != mtime_sec:
+                    return False
+
+            # RFC 9110 section 14.1.2 / 14.2: ignore unsupported, malformed, or
+            # multi-range Range headers and fall through to a full 200 response.
+            match = _BYTE_RANGE_RE.match(range_header)
+            if not match:
+                return False
+
+            start_str, end_str = match.group(1), match.group(2)
+            if (
+                (not start_str and not end_str)
+                or len(start_str) > _MAX_RANGE_DIGITS
+                or len(end_str) > _MAX_RANGE_DIGITS
+            ):
+                return False
+
+            try:
+                if not start_str:
+                    suffix = int(end_str)
+                    if suffix <= 0 or file_size == 0:
+                        self.send_response(416, "Range Not Satisfiable")
+                        self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return True
+                    start = max(0, file_size - suffix)
+                    end = file_size - 1
+                else:
+                    start = int(start_str)
+                    if end_str:
+                        end = int(end_str)
+                        if end < start:
+                            return False
+                    else:
+                        end = file_size - 1
+                    if start >= file_size:
+                        self.send_response(416, "Range Not Satisfiable")
+                        self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return True
+                    end = min(end, file_size - 1)
+            except ValueError:
+                return False
+
+            length = end - start + 1
+            ctype = self.guess_type(path)
+            self.send_response(206, "Partial Content")
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Last-Modified", self.date_time_string(fs.st_mtime))
+            self.end_headers()
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+            return True
 
     def do_GET(self) -> None:  # noqa: N802
         if not self._validate_request():
             return
-        if self._serve_byte_range(send_body=True):
+        if self._serve_byte_range():
             return
         super().do_GET()
 
     def do_HEAD(self) -> None:  # noqa: N802
         if not self._validate_request():
             return
-        if self._serve_byte_range(send_body=False):
-            return
+        # RFC 9110 section 14.2: Range applies only to GET requests.
         super().do_HEAD()
 
     def list_directory(self, path: str | object) -> None:  # type: ignore[override]

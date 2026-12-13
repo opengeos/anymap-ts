@@ -1129,7 +1129,14 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     // Add layer
     if (!this.map.getLayer(layerId)) {
-      const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : undefined;
+      const rawOpacity = kwargs.opacity;
+      const opacity =
+        typeof rawOpacity === 'number' &&
+        Number.isFinite(rawOpacity) &&
+        rawOpacity >= 0 &&
+        rawOpacity <= 1
+          ? rawOpacity
+          : undefined;
       const layerConfig: maplibregl.RasterLayerSpecification = {
         id: layerId,
         type: 'raster' as const,
@@ -3607,15 +3614,40 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
     container.className = 'maplibregl-ctrl maplibregl-ctrl-group anymap-opacity-slider';
     container.style.cssText = 'padding:8px;background:rgba(255,255,255,0.95);min-width:150px;border-radius:4px;';
 
+    let initialPct = 100;
+    const existingLayer = this.map.getLayer(layerId);
+    if (existingLayer) {
+      const ltype = (existingLayer as { type?: string })?.type;
+      const lprop =
+        ltype === 'raster'
+          ? 'raster-opacity'
+          : ltype === 'fill'
+            ? 'fill-opacity'
+            : ltype === 'line'
+              ? 'line-opacity'
+              : ltype === 'circle'
+                ? 'circle-opacity'
+                : ltype === 'fill-extrusion'
+                  ? 'fill-extrusion-opacity'
+                  : null;
+      const currentVal =
+        lprop && typeof this.map.getPaintProperty === 'function'
+          ? this.map.getPaintProperty(layerId, lprop)
+          : undefined;
+      if (typeof currentVal === 'number' && Number.isFinite(currentVal)) {
+        initialPct = Math.round(Math.max(0, Math.min(1, currentVal)) * 100);
+      }
+    }
+
     const labelEl = document.createElement('div');
     labelEl.style.cssText = 'font-size:11px;margin-bottom:4px;';
-    labelEl.textContent = `${label}: 100%`;
+    labelEl.textContent = `${label}: ${initialPct}%`;
 
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.min = '0';
     slider.max = '100';
-    slider.value = '100';
+    slider.value = String(initialPct);
     slider.style.cssText = 'width:100%;cursor:pointer;';
 
     slider.addEventListener('input', () => {

@@ -132,6 +132,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
       await this.map.when();
     } catch (err) {
       if (this.isDestroyed) return;
+      this.removeModelListeners();
       const msg = err instanceof Error ? err.message : String(err);
       this.renderErrorBanner(msg);
       this.sendEvent('error', { message: msg });

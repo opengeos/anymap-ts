@@ -86,6 +86,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       trailLength: number;
       trailColor: string;
       trailWidth: number;
+      visible: boolean;
     }
   > = new globalThis.Map();
 
@@ -709,6 +710,13 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     if (this.applyGLSetVisibility(layerId, visible)) {
       this.stateManager.setLayerVisibility(layerId, visible);
     }
+    const streamCfg = this.streamLayerConfigs.get(layerId);
+    if (streamCfg) {
+      streamCfg.visible = visible;
+      if (streamCfg.trailLength > 1 && this.map.getLayer(streamCfg.trailId)) {
+        this.applyGLSetVisibility(streamCfg.trailId, visible);
+      }
+    }
   }
 
   private handleSetOpacity(args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -947,7 +955,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     }
 
     if (!this.map.getLayer(layerId)) {
-      const opacity = typeof kwargs.opacity === 'number' ? kwargs.opacity : undefined;
+      const rawOpacity = kwargs.opacity;
+      const opacity =
+        typeof rawOpacity === 'number' &&
+        Number.isFinite(rawOpacity) &&
+        rawOpacity >= 0 &&
+        rawOpacity <= 1
+          ? rawOpacity
+          : undefined;
       const tileLayerConfig = {
         id: layerId,
         type: 'raster' as const,
@@ -2518,14 +2533,37 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     container.className = 'mapboxgl-ctrl anymap-opacity-slider';
     container.style.cssText = 'padding:8px;background:rgba(255,255,255,0.95);min-width:150px;';
 
+    let initialPct = 100;
+    const existingLayer = this.map.getLayer(layerId);
+    if (existingLayer) {
+      const ltype = (existingLayer as { type?: string })?.type;
+      const lprop =
+        ltype === 'raster'
+          ? 'raster-opacity'
+          : ltype === 'fill'
+            ? 'fill-opacity'
+            : ltype === 'line'
+              ? 'line-opacity'
+              : ltype === 'circle'
+                ? 'circle-opacity'
+                : null;
+      const currentVal =
+        lprop && typeof this.map.getPaintProperty === 'function'
+          ? this.map.getPaintProperty(layerId, lprop)
+          : undefined;
+      if (typeof currentVal === 'number' && Number.isFinite(currentVal)) {
+        initialPct = Math.round(Math.max(0, Math.min(1, currentVal)) * 100);
+      }
+    }
+
     const label = document.createElement('div');
-    label.textContent = `${kwargs.label || layerId}: 100%`;
+    label.textContent = `${kwargs.label || layerId}: ${initialPct}%`;
 
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.min = '0';
     slider.max = '100';
-    slider.value = '100';
+    slider.value = String(initialPct);
     slider.addEventListener('input', () => {
       const opacity = Number(slider.value) / 100;
       label.textContent = `${kwargs.label || layerId}: ${slider.value}%`;
@@ -3103,7 +3141,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       const vlFields = (vl as Record<string, unknown>).fields as Record<string, string> | undefined;
       const fieldNames = vlFields ? Object.keys(vlFields) : [];
 
-      if (!this.map.getLayer(subLayerId)) {
+      const existingSub = this.map.getLayer(subLayerId);
+      if (!existingSub) {
         const subLayerConfig = {
           id: subLayerId,
           type: mlType,
@@ -3116,6 +3155,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         };
         this.map.addLayer(subLayerConfig as mapboxgl.AnyLayer);
         this.stateManager.addLayer(subLayerId, subLayerConfig as unknown as LayerConfig);
+        subLayerIds.push(subLayerId);
+      } else if ((existingSub as { source?: string }).source === sourceId) {
         subLayerIds.push(subLayerId);
       }
     }
@@ -4609,10 +4650,37 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
 
   protected override onWorkbenchResultLayer(layerId: string, fc: FeatureCollection): void {
     if (!this.map) return;
+    let minLng = Infinity;
+    let minLat = Infinity;
+    let maxLng = -Infinity;
+    let maxLat = -Infinity;
+    const visit = (coords: unknown): void => {
+      if (!Array.isArray(coords) || coords.length === 0) return;
+      if (typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+        if (Number.isFinite(coords[0]) && Number.isFinite(coords[1])) {
+          if (coords[0] < minLng) minLng = coords[0];
+          if (coords[0] > maxLng) maxLng = coords[0];
+          if (coords[1] < minLat) minLat = coords[1];
+          if (coords[1] > maxLat) maxLat = coords[1];
+        }
+      } else {
+        for (const child of coords) visit(child);
+      }
+    };
+    for (const feat of fc.features) {
+      if (feat.geometry && 'coordinates' in feat.geometry) {
+        visit(feat.geometry.coordinates);
+      }
+    }
+    const bounds =
+      Number.isFinite(minLng) && Number.isFinite(minLat)
+        ? ([minLng, minLat, maxLng, maxLat] as [number, number, number, number])
+        : undefined;
     this.handleAddGeoJSON([], {
       name: layerId,
       data: fc,
-      fitBounds: fc.features.length > 0,
+      fitBounds: Boolean(bounds),
+      ...(bounds ? { bounds } : {}),
     });
   }
 
@@ -4626,11 +4694,13 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       trailLength: number;
       trailColor: string;
       trailWidth: number;
+      visible: boolean;
     },
     featuresFc: FeatureCollection,
     trailsFc: FeatureCollection,
   ): void {
     if (!this.map) return;
+    const visibility = cfg.visible ? 'visible' : 'none';
     if (!this.map.getSource(cfg.id)) {
       this.map.addSource(cfg.id, { type: 'geojson', data: featuresFc });
     } else {
@@ -4642,6 +4712,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         id: cfg.id,
         type: 'circle',
         source: cfg.id,
+        layout: { visibility },
         paint: {
           'circle-color': cfg.color,
           'circle-radius': cfg.radius,
@@ -4664,6 +4735,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
             id: cfg.trailId,
             type: 'line',
             source: cfg.trailId,
+            layout: { visibility },
             paint: {
               'line-color': cfg.trailColor,
               'line-width': cfg.trailWidth,
@@ -4679,7 +4751,6 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private handleAddStreamLayer(_args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const id = (kwargs.id as string) || `stream-${++this.fallbackIdCounter}`;
-    this.handleRemoveStreamLayer([], { id });
 
     const trailId = `${id}-trails`;
     const color = (kwargs.color as string) || '#22d3ee';
@@ -4688,10 +4759,40 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     const trailLength = typeof kwargs.trailLength === 'number' ? kwargs.trailLength : 0;
     const trailColor = (kwargs.trailColor as string) || color;
     const trailWidth = typeof kwargs.trailWidth === 'number' ? kwargs.trailWidth : 2.5;
-    const cfg = { id, trailId, color, radius, opacity, trailLength, trailColor, trailWidth };
+
+    if (
+      !Number.isFinite(radius) ||
+      radius < 0 ||
+      !Number.isFinite(opacity) ||
+      opacity < 0 ||
+      opacity > 1 ||
+      !Number.isFinite(trailWidth) ||
+      trailWidth < 0
+    ) {
+      return;
+    }
+
+    if (this.streamLayers.has(id)) {
+      this.handleRemoveStreamLayer([], { id });
+    }
+
+    const cfg = {
+      id,
+      trailId,
+      color,
+      radius,
+      opacity,
+      trailLength,
+      trailColor,
+      trailWidth,
+      visible: true,
+    };
 
     const emptyFc: FeatureCollection = { type: 'FeatureCollection', features: [] };
     this.ensureStreamMapLayers(cfg, emptyFc, emptyFc);
+    if (!this.map.getLayer(id)) {
+      return;
+    }
 
     const instance = new StreamLayerInstance({
       id,
@@ -4733,16 +4834,18 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private handleRemoveStreamLayer(args: unknown[], kwargs: Record<string, unknown>): void {
     const id = (kwargs.id as string) || (args[0] as string);
     if (!id) return;
+    const cfg = this.streamLayerConfigs.get(id);
     const inst = this.streamLayers.get(id);
     if (inst) {
       inst.dispose();
       this.streamLayers.delete(id);
     }
     this.streamLayerConfigs.delete(id);
-    const trailId = `${id}-trails`;
     if (this.map) {
-      if (this.map.getLayer(trailId)) this.map.removeLayer(trailId);
-      if (this.map.getSource(trailId)) this.map.removeSource(trailId);
+      if (cfg && cfg.trailLength > 1) {
+        if (this.map.getLayer(cfg.trailId)) this.map.removeLayer(cfg.trailId);
+        if (this.map.getSource(cfg.trailId)) this.map.removeSource(cfg.trailId);
+      }
       if (this.map.getLayer(id)) this.map.removeLayer(id);
       if (this.map.getSource(id)) this.map.removeSource(id);
     }

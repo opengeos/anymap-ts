@@ -757,9 +757,7 @@ class DataPipelineMixin:
             altitude=float(altitude),
             cellSize=float(cell_size),
         )
-        backend_fn = getattr(self, "_backend_name", None)
-        backend_name = backend_fn() if callable(backend_fn) else ""
-        if backend_name == "maplibre":
+        if getattr(self, "_supports_gpu_band_math", False):
             layers = getattr(self, "_layers", {})
             if isinstance(layers, dict):
                 self._layers = {  # type: ignore[attr-defined]

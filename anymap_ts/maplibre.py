@@ -234,6 +234,7 @@ class MapLibreMap(
     # ESM module for frontend
     _esm = STATIC_DIR / "maplibre.js"
     _css = STATIC_DIR / "maplibre.css"
+    _supports_gpu_band_math: bool = True
 
     @classmethod
     def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:

@@ -465,7 +465,7 @@ class MapWidget(anywidget.AnyWidget):
         """Prune superseded replay calls to keep memory and HTML exports lean."""
         method = call.get("method", "")
         target = self._extract_call_target(call)
-        if not target and method not in self._COALESCE_SINGLE_KEY_METHODS:
+        if not target and method != "setTimeControlStep":
             return
 
         if method in self._REMOVE_METHODS and target:
@@ -589,7 +589,7 @@ class MapWidget(anywidget.AnyWidget):
                         if pkey in seen_prop:
                             continue
                         seen_prop.add(pkey)
-            elif method in self._COALESCE_SINGLE_KEY_METHODS:
+            elif method == "setTimeControlStep":
                 key = (method, "")
                 if key in seen_single:
                     continue
@@ -1038,14 +1038,28 @@ class MapWidget(anywidget.AnyWidget):
         self.call_js_method("fitBounds", bounds, padding=padding, duration=duration)
 
     def set_state(self, sync_data: dict[str, Any]) -> None:
-        super().set_state(sync_data)
         if "current_zoom" in sync_data:
+            prev_ready = getattr(self, "_has_current_zoom", False)
             object.__setattr__(self, "_has_current_zoom", True)
+            try:
+                super().set_state(sync_data)
+            except Exception:
+                object.__setattr__(self, "_has_current_zoom", prev_ready)
+                raise
+            return
+        super().set_state(sync_data)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, value)
         if name == "current_zoom":
+            prev_ready = getattr(self, "_has_current_zoom", False)
             object.__setattr__(self, "_has_current_zoom", True)
+            try:
+                super().__setattr__(name, value)
+            except Exception:
+                object.__setattr__(self, "_has_current_zoom", prev_ready)
+                raise
+            return
+        super().__setattr__(name, value)
 
     def _resolved_zoom(self) -> float:
         """Return observed ``current_zoom`` once synced, else initial ``zoom``."""

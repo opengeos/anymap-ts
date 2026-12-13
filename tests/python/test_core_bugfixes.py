@@ -181,15 +181,33 @@ def test_base_compaction_viewstate_and_remove_stream():
     m.current_center = [12.0, 34.0]
     assert m.viewstate["zoom"] == 8.0
 
-    # viewstate preserves explicit current_zoom == 0.0 once synced
+    # viewstate preserves explicit current_zoom == 0.0 once synced, including inside observers
+    observed_zooms: list[float] = []
+    m.observe(lambda _chg: observed_zooms.append(m.viewstate["zoom"]), names=["current_zoom"])
+    m.current_zoom = 3.0
+    assert observed_zooms == [3.0]
     m.current_zoom = 0.0
     assert m.viewstate["zoom"] == 0.0
 
     m_sync = MapLibreMap(center=[10.0, 20.0], zoom=8.0, controls={})
     m_sync.current_center = [12.0, 34.0]
     assert m_sync.viewstate["zoom"] == 8.0
+    sync_observed: list[float] = []
+    m_sync.observe(
+        lambda _chg: sync_observed.append(m_sync.viewstate["zoom"]),
+        names=["current_zoom"],
+    )
+    m_sync.set_state({"current_zoom": 4.0})
+    assert sync_observed == [4.0]
     m_sync.set_state({"current_zoom": 0.0})
     assert m_sync.viewstate["zoom"] == 0.0
+
+    # Targetless calls for non-setTimeControlStep single-key methods are NOT coalesced together
+    m.call_js_method("setVisibility", layer="l1", visible=True)
+    m.call_js_method("setVisibility", layer="l2", visible=False)
+    vis_calls = [c for c in m._js_calls if c["method"] == "setVisibility"]
+    assert len(vis_calls) == 2
+    assert len([c for c in m._get_compacted_js_calls() if c["method"] == "setVisibility"]) == 2
 
     # removeStreamLayer namespace + setTimeControlStep coalescing
     assert m._REMOVE_METHOD_NAMESPACES["removeStreamLayer"] == "layer"
@@ -315,11 +333,12 @@ def test_cli_duckdb_1_32_catalog_and_serve_finally(monkeypatch: pytest.MonkeyPat
         assert "@duckdb/duckdb-wasm@1.32.0/" in spec["url"]
         assert len(spec["sha256"]) == 64
 
-    # Verify against local node_modules if installed
+    # Verify against local node_modules only when installed version matches catalog (1.32.0)
     nm_root = (
         Path(__file__).resolve().parents[2] / "node_modules" / "@duckdb" / "duckdb-wasm"
     )
-    if (nm_root / "package.json").exists():
+    pkg_json = nm_root / "package.json"
+    if pkg_json.exists() and json.loads(pkg_json.read_text(encoding="utf-8")).get("version") == "1.32.0":
         mapping = {
             "duckdb/package.json": nm_root / "package.json",
             "duckdb/duckdb-mvp.wasm": nm_root / "dist" / "duckdb-mvp.wasm",
@@ -422,6 +441,37 @@ def test_static_server_pmtiles_json_and_http_range(tmp_path: Path):
         with urllib.request.urlopen(req_match) as resp:
             assert resp.status == 206
             assert resp.read() == b"2345"
+
+        # If-Range with huge year falls back cleanly to 200 instead of raising OverflowError
+        req_overflow = urllib.request.Request(
+            f"{base}/sample.pmtiles",
+            headers={
+                "Range": "bytes=2-5",
+                "If-Range": "Wed, 21 Oct 9999999999999999999999 07:28:00 GMT",
+            },
+        )
+        with urllib.request.urlopen(req_overflow) as resp:
+            assert resp.status == 200
+            assert resp.read() == b"0123456789abcdef"
+
+        # If-Modified-Since matching Last-Modified returns 304 even with Range header
+        req_ims = urllib.request.Request(
+            f"{base}/sample.pmtiles",
+            headers={"Range": "bytes=2-5", "If-Modified-Since": last_mod},
+        )
+        with pytest.raises(urllib.error.HTTPError) as ims_exc:
+            urllib.request.urlopen(req_ims)
+        assert ims_exc.value.code == 304
+
+        # HEAD ignores Range per RFC 9110 section 14.2
+        req_head = urllib.request.Request(
+            f"{base}/sample.pmtiles",
+            headers={"Range": "bytes=2-5"},
+            method="HEAD",
+        )
+        with urllib.request.urlopen(req_head) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Content-Length") == "16"
 
         # Hidden dot-segments are rejected with 403
         hidden_dir = tmp_path / ".vscode"
@@ -768,6 +818,18 @@ def test_mixins_and_backends_state_tracking_and_stac_choropleth():
     assert lid == "gpu-ndvi"
     assert "gpu-ndvi" in m._layers
     assert "gpu-ndvi" in m._layer_dict.get("Raster", [])
+
+    class CustomMap(MapLibreMap):
+        pass
+
+    cm = CustomMap(controls={})
+    cm.add_gpu_band_math(
+        {"nir": np.ones((4, 4), dtype=np.float32)},
+        bounds=[-1, -1, 1, 1],
+        name="gpu-sub",
+        fit_bounds=False,
+    )
+    assert "gpu-sub" in cm._layers
 
     mb_gpu = MapboxMap(controls={})
     mb_gpu.add_gpu_band_math(
