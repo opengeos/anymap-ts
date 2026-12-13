@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..adapters import geoparquet_to_geojson
 from ..geoarrow import pack_geoarrow
@@ -29,6 +29,10 @@ class DataPipelineMixin(RasterOverlayMixin):
     that implement ``add_geojson``, ``call_js_method``, ``call_js_method_binary``,
     and ``_next_id``.
     """
+
+    if TYPE_CHECKING:
+
+        def layer(self, layer_id: str) -> LayerHandle: ...
 
     def add_geoarrow(
         self,
@@ -141,7 +145,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 "bounds": meta["bounds"],
             },
         }
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_local_vector_tiles(
         self,
@@ -239,7 +243,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 "bbox_url": info["bbox_url"],
             },
         }
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_geoparquet(
         self,
@@ -299,7 +303,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 **layers,
                 layer_id: {"id": layer_id, "type": "geoparquet", "url": src_str},
             }
-            return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+            return self.layer(layer_id)
 
         geojson = geoparquet_to_geojson(
             src_str,
@@ -321,7 +325,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 add_fn(geojson, **add_kwargs)
             except TypeError:
                 add_fn(geojson, name=layer_id)
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def query_sql(
         self,
@@ -380,7 +384,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                     )
                 except TypeError:
                     add_fn(geojson, name=layer_id)
-            return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+            return self.layer(layer_id)
 
         self.call_js_method(  # type: ignore[attr-defined]
             "querySql",
@@ -396,7 +400,7 @@ class DataPipelineMixin(RasterOverlayMixin):
             **layers,
             layer_id: {"id": layer_id, "type": "sql", "sql": sql},
         }
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_stream_layer(
         self,
@@ -653,7 +657,7 @@ class DataPipelineMixin(RasterOverlayMixin):
                 add_dict_fn(layer_id, "Raster")
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_zarr_scrubber(
         self,

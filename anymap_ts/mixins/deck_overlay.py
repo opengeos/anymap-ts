@@ -21,6 +21,7 @@ class GLDeckOverlayMixin:
         ) -> None: ...
         def _remove_layer_internal(self, layer_id: str, js_method: str) -> None: ...
         def call_js_method(self, method: str, *args: Any, **kwargs: Any) -> None: ...
+        def layer(self, layer_id: str) -> LayerHandle: ...
 
     _default_text_color: tuple[int, int, int, int] = (0, 0, 0, 255)
 
@@ -111,7 +112,7 @@ class GLDeckOverlayMixin:
         self.call_js_method("addArcLayer", **call_kwargs)
 
         self._register_deck_layer(layer_id, "arc", "ArcLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def remove_arc_layer(self, layer_id: str) -> None:
         """Remove an arc layer.
@@ -192,7 +193,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "pointcloud", "PointCloudLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def remove_point_cloud_layer(self, layer_id: str) -> None:
         """Remove a point cloud layer.
@@ -277,7 +278,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "scatterplot", "ScatterplotLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_path_layer(
         self,
@@ -337,7 +338,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "path", "PathLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_polygon_layer(
         self,
@@ -413,7 +414,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "polygon", "PolygonLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_hexagon_layer(
         self,
@@ -481,7 +482,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "hexagon", "HexagonLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_deck_heatmap_layer(
         self,
@@ -549,7 +550,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "deck-heatmap", "HeatmapLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_grid_layer(
         self,
@@ -617,7 +618,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "grid", "GridLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_icon_layer(
         self,
@@ -679,7 +680,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "icon", "IconLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_text_layer(
         self,
@@ -745,7 +746,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "text", "TextLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_geojson_layer(
         self,
@@ -823,7 +824,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "geojson-deck", "GeoJsonLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_contour_layer(
         self,
@@ -888,7 +889,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "contour", "ContourLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_screen_grid_layer(
         self,
@@ -953,7 +954,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "screengrid", "ScreenGridLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_trips_layer(
         self,
@@ -1018,7 +1019,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "trips", "TripsLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_line_layer(
         self,
@@ -1077,7 +1078,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "line", "LineLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_deckgl_layer(
         self,
@@ -1124,7 +1125,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, layer_type, layer_type)
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def remove_deck_layer(self, layer_id: str) -> None:
         """Remove a deck.gl layer from the map.
@@ -1212,7 +1213,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "column", "ColumnLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_bitmap_layer(
         self,
@@ -1266,7 +1267,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "bitmap", "BitmapLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_solid_polygon_layer(
         self,
@@ -1330,7 +1331,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "solidpolygon", "SolidPolygonLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_grid_cell_layer(
         self,
@@ -1391,7 +1392,7 @@ class GLDeckOverlayMixin:
         )
 
         self._register_deck_layer(layer_id, "gridcell", "GridCellLayer")
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def _process_deck_data(self, data: Any) -> Any:
         """Process data for deck.gl layers.

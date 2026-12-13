@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import pickle
 
 import pytest
 
@@ -103,6 +105,13 @@ class TestLayerHandleReturnsAndChaining:
         assert h1.id == "pts"
         assert type(h1.id) is str
         assert json.dumps({"layer": h1, h1: True}) == '{"layer": "pts", "pts": true}'
+
+        # copy / deepcopy preserve LayerHandle; pickle round-trips as layer ID string
+        assert copy.copy(h1) == h1
+        assert isinstance(copy.copy(h1), LayerHandle)
+        assert copy.deepcopy(h1) == h1
+        assert isinstance(copy.deepcopy(h1), LayerHandle)
+        assert pickle.loads(pickle.dumps(h1)) == "pts"
 
     def test_layer_handle_chaining_helpers(self) -> None:
         m = MapLibreMap(controls={})
@@ -299,6 +308,13 @@ class TestLayerStateSyncAndZoom:
         assert layer_entry["visible"] is False
         assert layer_entry["opacity"] == pytest.approx(0.35)
         assert layer_entry["style"]["circle-color"] == "#ff0000"
+
+        # Repeated identical mutator values do not re-trigger _layers traitlet sync
+        sync_events: list[dict] = []
+        m.observe(lambda change: sync_events.append(change), names=["_layers"])
+        h.set_opacity(0.35)
+        h.set_visibility(False)
+        assert sync_events == []
 
         # set_layout("visibility", "visible") updates visible flag
         h.set_layout("visibility", "visible")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode
 from urllib.request import Request
 
@@ -267,6 +267,10 @@ def overture_maps_pmtiles_url(
 class OGCMixin:
     """Mixin adding OGC API, WFS, ArcGIS REST, Overpass, and Overture Maps loaders."""
 
+    if TYPE_CHECKING:
+
+        def layer(self, layer_id: str) -> LayerHandle: ...
+
     def add_ogc_features(
         self,
         base_url: str,
@@ -283,7 +287,7 @@ class OGCMixin:
             base_url, collection, bbox=bbox, limit=limit, filter_cql=filter_cql
         )
         self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_ogc_tiles(
         self,
@@ -298,7 +302,7 @@ class OGCMixin:
         layer_id: str = name or self._next_id(f"ogc-tiles-{collection}")  # type: ignore[attr-defined]
         url = ogc_tiles_url(base_url, collection, tile_matrix_set, tile_format)
         self.add_tile_layer(url, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_wfs_layer(
         self,
@@ -316,7 +320,7 @@ class OGCMixin:
             url, type_name, bbox=bbox, max_features=max_features, version=version
         )
         self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_arcgis_layer(
         self,
@@ -341,7 +345,7 @@ class OGCMixin:
         else:
             fc = fetch_arcgis_features(service_url, where=where, bbox=bbox)
             self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_osm_overpass(
         self,
@@ -354,7 +358,7 @@ class OGCMixin:
         layer_id: str = name or self._next_id("osm")  # type: ignore[attr-defined]
         fc = fetch_osm_overpass(tags, bbox)
         self.add_geojson(fc, name=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_overture_layer(
         self,
@@ -370,7 +374,7 @@ class OGCMixin:
             self.add_pmtiles_layer(url, layer_id=layer_id, **kwargs)  # type: ignore[attr-defined]
         else:
             self.call_js_method("addPMTilesLayer", url=url, id=layer_id, **kwargs)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
 
 __all__ = [

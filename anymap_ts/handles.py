@@ -261,6 +261,15 @@ class LayerHandle(str):
     def __hash__(self) -> int:
         return hash(self._layer_id)
 
+    def __copy__(self) -> LayerHandle:
+        return type(self)(self._widget, self._layer_id)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> LayerHandle:
+        return type(self)(self._widget, self._layer_id)
+
+    def __reduce__(self) -> tuple[type[str], tuple[str]]:
+        return (str, (self._layer_id,))
+
 
 class VideoLayerHandle(LayerHandle):
     """Fluent handle for georeferenced video overlay layers."""
@@ -288,9 +297,6 @@ class VideoLayerHandle(LayerHandle):
         else:
             self._widget.call_js_method("seekVideo", id=self._layer_id, time=time)
         return self
-
-    def __repr__(self) -> str:
-        return f"VideoLayerHandle(layer_id={self._layer_id!r}, widget={type(self._widget).__name__})"
 
 
 class AnimationHandle(LayerHandle):
@@ -330,9 +336,6 @@ class AnimationHandle(LayerHandle):
     def remove(self) -> None:
         """Stop and remove this route animation."""
         self.stop()
-
-    def __repr__(self) -> str:
-        return f"AnimationHandle(layer_id={self._layer_id!r}, widget={type(self._widget).__name__})"
 
 
 __all__ = ["AnimationHandle", "LayerHandle", "VideoLayerHandle"]

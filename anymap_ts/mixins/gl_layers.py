@@ -102,12 +102,30 @@ class GLLayersMixin:
             )
         return position
 
+    _LAYER_TYPE_REMOVERS: dict[str, str] = {
+        "marker": "remove_marker",
+        "markers": "remove_marker",
+        "cog": "remove_cog_layer",
+        "zarr": "remove_zarr_layer",
+        "pmtiles": "remove_pmtiles_layer",
+        "cluster": "remove_cluster_layer",
+        "flatgeobuf": "remove_flatgeobuf",
+        "gaussian-splat": "remove_gaussian_splat",
+        "video": "remove_video_layer",
+        "lidar": "remove_lidar_layer",
+        "stream": "remove_stream_layer",
+        "animation": "stop_animation",
+    }
+
     def _update_layer_meta(self, layer_id: str, **updates: Any) -> None:
-        """Merge updated state fields into ``self._layers[layer_id]`` if tracked."""
+        """Merge updated state fields into ``self._layers[layer_id]`` if changed."""
         lid = str(layer_id)
-        if lid in self._layers and isinstance(self._layers[lid], dict):
-            updated = {**self._layers[lid], **updates}
-            self._layers = {**self._layers, lid: updated}
+        existing = self._layers.get(lid)
+        if not isinstance(existing, dict):
+            return
+        if all(k in existing and existing[k] == v for k, v in updates.items()):
+            return
+        self._layers = {**self._layers, lid: {**existing, **updates}}
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Set layer visibility.
@@ -249,50 +267,20 @@ class GLLayersMixin:
         lid = str(layer_id)
         meta = self._layers.get(lid)
         if isinstance(meta, dict):
-            layer_type = meta.get("type")
-            if layer_type in ("marker", "markers") and hasattr(self, "remove_marker"):
-                self.remove_marker(lid)
-                return
-            if layer_type == "cog" and hasattr(self, "remove_cog_layer"):
-                self.remove_cog_layer(lid)
-                return
-            if meta.get("backend") == "cog-tiler-wasm" and hasattr(
-                self, "remove_cog_wasm_layer"
-            ):
-                self.remove_cog_wasm_layer(lid)
-                return
-            if layer_type == "zarr" and hasattr(self, "remove_zarr_layer"):
-                self.remove_zarr_layer(lid)
-                return
-            if layer_type == "pmtiles" and hasattr(self, "remove_pmtiles_layer"):
-                self.remove_pmtiles_layer(lid)
-                return
-            if layer_type == "cluster" and hasattr(self, "remove_cluster_layer"):
-                self.remove_cluster_layer(lid)
-                return
-            if layer_type == "flatgeobuf" and hasattr(self, "remove_flatgeobuf"):
-                self.remove_flatgeobuf(lid)
-                return
-            if layer_type == "gaussian-splat" and hasattr(
-                self, "remove_gaussian_splat"
-            ):
-                self.remove_gaussian_splat(lid)
-                return
-            if layer_type == "video" and hasattr(self, "remove_video_layer"):
-                self.remove_video_layer(lid)
-                return
-            if layer_type == "lidar" and hasattr(self, "remove_lidar_layer"):
-                self.remove_lidar_layer(lid)
-                return
-            if layer_type == "stream" and hasattr(self, "remove_stream_layer"):
-                self.remove_stream_layer(lid)
-                return
-            if layer_type == "animation" and hasattr(self, "stop_animation"):
-                self.stop_animation(lid)
-                return
-            if meta.get("deck_type") and hasattr(self, "remove_deck_layer"):
-                self.remove_deck_layer(lid)
-                return
+            remover_name: str | None = None
+            if meta.get("backend") == "cog-tiler-wasm":
+                remover_name = "remove_cog_wasm_layer"
+            elif meta.get("deck_type"):
+                remover_name = "remove_deck_layer"
+            else:
+                layer_type = meta.get("type")
+                if isinstance(layer_type, str):
+                    remover_name = self._LAYER_TYPE_REMOVERS.get(layer_type)
+            if remover_name is not None:
+                remover = getattr(self, remover_name, None)
+                if callable(remover):
+                    remover(lid)
+                    return
 
         source_id: str | None = None
         if lid in self._layers:

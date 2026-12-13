@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..adapters import xarray_to_image_overlay
 from ..handles import LayerHandle
@@ -23,6 +23,10 @@ class RasterOverlayMixin:
     - ``add_bitmap_layer(image, bounds=...)`` (DeckGLMap)
     - ``add_image_overlay(url, bounds=...)`` (LeafletMap, GoogleMapsMap, CesiumMap)
     """
+
+    if TYPE_CHECKING:
+
+        def layer(self, layer_id: str) -> LayerHandle: ...
 
     def _dispatch_raster_overlay(
         self,
@@ -130,7 +134,7 @@ class RasterOverlayMixin:
         )
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(bounds)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def add_band_math_layer(
         self,
@@ -171,7 +175,7 @@ class RasterOverlayMixin:
         )
         if fit_bounds and hasattr(self, "fit_bounds"):
             self.fit_bounds(norm_bounds)  # type: ignore[attr-defined]
-        return LayerHandle(self, layer_id)  # type: ignore[arg-type]
+        return self.layer(layer_id)
 
     def search_stac(
         self,
