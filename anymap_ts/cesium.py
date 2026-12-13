@@ -405,6 +405,31 @@ class CesiumMap(MapWidget):
     # Layer Management
     # -------------------------------------------------------------------------
 
+    def remove_layer(self, layer_id: str) -> None:
+        """Remove a tracked layer by dispatching to the matching Cesium remover.
+
+        Dispatches based on ``self._layers[layer_id]["type"]`` to
+        :meth:`remove_imagery_layer`, :meth:`remove_3d_tileset`,
+        :meth:`remove_data_source`, or :meth:`remove_entity`.
+
+        Args:
+            layer_id: Layer, tileset, data source, or entity identifier.
+        """
+        meta = self._layers.get(layer_id)
+        layer_type = meta.get("type") if isinstance(meta, dict) else None
+        if layer_type == "imagery":
+            self.remove_imagery_layer(layer_id)
+        elif layer_type == "3dtiles":
+            self.remove_3d_tileset(layer_id)
+        elif layer_type in ("geojson", "czml", "kml"):
+            self.remove_data_source(layer_id)
+        elif layer_type == "gltf" or (
+            isinstance(layer_type, str) and layer_type.startswith("entity")
+        ):
+            self.remove_entity(layer_id)
+        else:
+            self.remove_data_source(layer_id)
+
     def set_visibility(self, name: str, visible: bool) -> None:
         """Set layer visibility.
 

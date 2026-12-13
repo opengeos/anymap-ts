@@ -9,7 +9,7 @@ from typing import Any
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
-from .utils import fetch_geojson, to_geojson
+from .utils import fetch_geojson, load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -207,11 +207,7 @@ class D3GeoMap(MapWidget):
     # -------------------------------------------------------------------------
 
     def _load_fc(self, data: dict[str, Any] | str | Path) -> dict[str, Any]:
-        if isinstance(data, str) and (
-            data.startswith("http://") or data.startswith("https://")
-        ):
-            return fetch_geojson(data)
-        return to_geojson(data)
+        return load_feature_collection(data)
 
     def add_geojson(
         self,
@@ -265,8 +261,12 @@ class D3GeoMap(MapWidget):
         opacity: float = 0.9,
         fit_bounds: bool = False,
     ) -> str:
-        """Add a TopoJSON topology (dict or local JSON file) decoded client-side via ``topojson-client``."""
-        if isinstance(topology, (str, Path)):
+        """Add a TopoJSON topology (dict, URL, JSON string, or local JSON file) decoded client-side via ``topojson-client``."""
+        if isinstance(topology, str) and topology.startswith(("http://", "https://")):
+            topo_dict = fetch_geojson(topology)
+        elif isinstance(topology, str) and topology.strip().startswith("{"):
+            topo_dict = json.loads(topology)
+        elif isinstance(topology, (str, Path)):
             topo_dict = json.loads(Path(topology).read_text(encoding="utf-8"))
         else:
             topo_dict = dict(topology)
@@ -384,8 +384,9 @@ class D3GeoMap(MapWidget):
         self,
         lng: float,
         lat: float,
-        *,
         popup: str | None = None,
+        *,
+        tooltip: str | None = None,
         title: str = "",
         color: str = "#ef4444",
         radius: float = 5.0,
@@ -398,8 +399,8 @@ class D3GeoMap(MapWidget):
             id=mid,
             lng=float(lng),
             lat=float(lat),
-            popup=popup,
-            title=title,
+            popup=popup if popup is not None else tooltip,
+            title=title or tooltip or "",
             color=color,
             radius=float(radius),
         )

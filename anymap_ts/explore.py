@@ -159,6 +159,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         D3GeoMap,
         DeckGLMap,
         EChartsMap,
+        GeoLibreMap,
         GlobeGLMap,
         GoogleMapsMap,
         LeafletMap,
@@ -178,6 +179,7 @@ def _select_backend_class(backend: str, feature_count: int = 0) -> type[Any]:
         "openlayers": OpenLayersMap,
         "mapbox": MapboxMap,
         "cesium": CesiumMap,
+        "geolibre": GeoLibreMap,
         "googlemaps": GoogleMapsMap,
         "rustgis": RustGISMap,
         "arcgis": ArcGISMap,
@@ -334,6 +336,14 @@ class MapSpec:
 
             if layer.kind == "geoarrow" and hasattr(widget, "add_geoarrow"):
                 self._add_via_geoarrow(widget, data, layer_name, enc, layer.tooltip)
+                try:
+                    bounds = get_bounds(data)
+                    if bounds is None:
+                        bounds = get_bounds(_coerce_to_geojson(data))
+                    if bounds:
+                        all_bounds.append(list(bounds))
+                except Exception:
+                    pass
                 continue
 
             fc = _coerce_to_geojson(data)

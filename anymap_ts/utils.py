@@ -205,6 +205,80 @@ def fetch_geojson(url: str) -> dict:
         raise ValueError(f"Invalid JSON at URL: {e}") from e
 
 
+_GEOJSON_GEOMETRY_TYPES = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+)
+
+
+def _safe_is_file(candidate: str | Path) -> bool:
+    """Return True if ``candidate`` is an existing local file, guarding against OSError."""
+    try:
+        return Path(candidate).is_file()
+    except OSError:
+        return False
+
+
+def load_feature_collection(data: Any) -> dict[str, Any]:
+    """Load and normalize geospatial data into a GeoJSON FeatureCollection dict.
+
+    Supports HTTP(S) GeoJSON URLs, inline JSON strings, local GeoJSON/JSON or
+    vector files, GeoDataFrames, scientific Python data adapters, GeoJSON
+    FeatureCollection/Feature/Geometry dicts, and ``__geo_interface__`` objects.
+
+    Args:
+        data: Geospatial input data.
+
+    Returns:
+        Normalized GeoJSON FeatureCollection dict.
+
+    Raises:
+        ValueError: If the data cannot be loaded or normalized to a FeatureCollection.
+    """
+    raw: Any
+    if isinstance(data, str) and data.startswith(("http://", "https://")):
+        raw = fetch_geojson(data)
+    elif isinstance(data, str) and data.strip().startswith("{"):
+        try:
+            raw = json.loads(data)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid GeoJSON string: {exc}") from exc
+    elif isinstance(data, (str, Path)) and _safe_is_file(data):
+        p = Path(data)
+        if p.suffix.lower() in {".json", ".geojson"}:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        else:
+            raw = to_geojson(data)
+    else:
+        raw = to_geojson(data)
+
+    if isinstance(raw, dict) and raw.get("type") == "url":
+        raw = fetch_geojson(str(raw["url"]))
+
+    if isinstance(raw, dict):
+        geo_type = raw.get("type")
+        if geo_type == "FeatureCollection":
+            return raw
+        if geo_type == "Feature":
+            return {"type": "FeatureCollection", "features": [raw]}
+        if geo_type in _GEOJSON_GEOMETRY_TYPES:
+            return {
+                "type": "FeatureCollection",
+                "features": [{"type": "Feature", "geometry": raw, "properties": {}}],
+            }
+
+    raise ValueError(
+        "Expected a GeoJSON FeatureCollection, Feature, Geometry, or GeoDataFrame"
+    )
+
+
 def get_bounds(data: Any) -> list[float] | None:
     """Calculate bounds from GeoJSON or GeoDataFrame.
 

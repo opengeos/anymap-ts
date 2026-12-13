@@ -404,6 +404,14 @@ class PotreeViewer(MapWidget):
     # ESM module for frontend
     _esm = STATIC_DIR / "potree.js"
 
+    @classmethod
+    def _cdn_asset_paths(cls) -> tuple[str | None, str | None, str | None]:
+        """Use the code-split Potree CDN entry with flat-bundle fallback."""
+        js_name, css_name, _ = super()._cdn_asset_paths()
+        if js_name != "potree.js":
+            return (js_name, css_name, None)
+        return ("cdn/potree.js", css_name, "potree.js")
+
     # Potree-specific traits
     point_budget = traitlets.Int(1000000).tag(sync=True)
     point_size = traitlets.Float(1.0).tag(sync=True)
@@ -872,17 +880,37 @@ class PotreeViewer(MapWidget):
             kwargs["name"] = name
         self.call_js_method("setElevationRange", **kwargs)
 
-    def set_opacity(self, opacity: float, name: str | None = None) -> None:
+    def set_opacity(
+        self,
+        opacity: float | str,
+        name: str | float | None = None,
+    ) -> None:
         """Set point cloud opacity.
 
+        Accepts both the cross-backend ``set_opacity(layer_id, opacity)``
+        calling convention (used by :class:`LayerHandle`) and the legacy
+        ``set_opacity(opacity, name=None)`` form.
+
         Args:
-            opacity: Opacity value in ``[0.0, 1.0]``.
-            name: Optional point cloud name (None applies to all).
+            opacity: Opacity value in ``[0.0, 1.0]`` (or point cloud name when
+                passing ``(layer_id, opacity)``).
+            name: Optional point cloud name (or numeric opacity when the first
+                argument is a layer ID string).
         """
-        self._update_stored_material({"opacity": opacity}, name=name)
-        kwargs: dict[str, Any] = {"opacity": opacity}
-        if name is not None:
-            kwargs["name"] = name
+        if isinstance(opacity, str):
+            if name is None:
+                raise TypeError(
+                    "set_opacity(layer_id, opacity) requires a numeric opacity value"
+                )
+            target_name: str | None = opacity
+            opacity_val = float(name)
+        else:
+            opacity_val = float(opacity)
+            target_name = str(name) if name is not None else None
+        self._update_stored_material({"opacity": opacity_val}, name=target_name)
+        kwargs: dict[str, Any] = {"opacity": opacity_val}
+        if target_name is not None:
+            kwargs["name"] = target_name
         self.call_js_method("setOpacity", **kwargs)
 
     def set_fov(self, fov: float) -> None:

@@ -1,123 +1,93 @@
 """Tests for the anymap_ts package initialization and exports."""
 
+from __future__ import annotations
+
+import pytest
+
 import anymap_ts
 from anymap_ts import (
+    BACKEND_CAPABILITIES,
+    ArcGISMap,
+    AzureMapsMap,
     CesiumMap,
+    D3GeoMap,
     DeckGLMap,
+    EChartsMap,
     GeoLibreMap,
+    GlobeGLMap,
+    GoogleMapsMap,
     KeplerGLMap,
     LeafletMap,
     Map,
     MapboxMap,
     MapLibreMap,
+    MapProtocol,
+    MapWidget,
     OpenLayersMap,
     PotreeViewer,
+    RustGISMap,
 )
+
+ALL_WIDGET_SPECS = [
+    ("maplibre", MapLibreMap, {"controls": {}}),
+    ("mapbox", MapboxMap, {"access_token": "test", "controls": {}}),
+    ("leaflet", LeafletMap, {"controls": {}}),
+    ("openlayers", OpenLayersMap, {"controls": {}}),
+    ("deckgl", DeckGLMap, {"controls": {}}),
+    ("cesium", CesiumMap, {}),
+    ("keplergl", KeplerGLMap, {}),
+    ("potree", PotreeViewer, {}),
+    ("geolibre", GeoLibreMap, {}),
+    ("googlemaps", GoogleMapsMap, {}),
+    ("rustgis", RustGISMap, {}),
+    ("arcgis", ArcGISMap, {}),
+    ("d3geo", D3GeoMap, {}),
+    ("globegl", GlobeGLMap, {}),
+    ("azuremaps", AzureMapsMap, {}),
+    ("echarts", EChartsMap, {}),
+]
 
 
 class TestPackageExports:
     """Tests for package-level exports."""
 
-    def test_version_exists(self):
+    def test_version_exists(self) -> None:
         assert hasattr(anymap_ts, "__version__")
         assert isinstance(anymap_ts.__version__, str)
         assert len(anymap_ts.__version__) > 0
 
-    def test_map_is_maplibre(self):
+    def test_map_is_maplibre(self) -> None:
         assert Map is MapLibreMap
 
-    def test_all_exports(self):
+    def test_all_16_backends_exported(self) -> None:
+        assert len(ALL_WIDGET_SPECS) == len(BACKEND_CAPABILITIES)
         assert "Map" in anymap_ts.__all__
-        assert "MapLibreMap" in anymap_ts.__all__
-        assert "MapboxMap" in anymap_ts.__all__
-        assert "LeafletMap" in anymap_ts.__all__
-        assert "DeckGLMap" in anymap_ts.__all__
-        assert "OpenLayersMap" in anymap_ts.__all__
-        assert "CesiumMap" in anymap_ts.__all__
-        assert "KeplerGLMap" in anymap_ts.__all__
-        assert "PotreeViewer" in anymap_ts.__all__
-        assert "GeoLibreMap" in anymap_ts.__all__
+        for backend_key, widget_cls, _ in ALL_WIDGET_SPECS:
+            assert backend_key in BACKEND_CAPABILITIES
+            assert widget_cls.__name__ in anymap_ts.__all__
 
 
-class TestWidgetImports:
-    """Tests that all widget classes are importable and instantiatable."""
+class TestWidgetImportsAndProtocol:
+    """Parametrized tests across all 16 mapping widget classes."""
 
-    def test_maplibre_map(self):
-        m = MapLibreMap(controls={})
-        assert isinstance(m, MapLibreMap)
+    @pytest.mark.parametrize("backend_key,widget_cls,kwargs", ALL_WIDGET_SPECS)
+    def test_widget_instantiation_and_inheritance(
+        self, backend_key: str, widget_cls: type[MapWidget], kwargs: dict
+    ) -> None:
+        del backend_key
+        widget = widget_cls(**kwargs)
+        assert isinstance(widget, widget_cls)
+        assert isinstance(widget, MapWidget)
+        assert isinstance(widget, MapProtocol)
+        assert callable(widget.call_js_method)
+        assert callable(widget.set_center)
+        assert callable(widget.set_zoom)
+        assert callable(widget.fly_to)
+        assert callable(widget.fit_bounds)
+        assert callable(widget.to_html)
 
-    def test_leaflet_map(self):
-        m = LeafletMap(controls={})
-        assert isinstance(m, LeafletMap)
-
-    def test_openlayers_map(self):
-        m = OpenLayersMap(controls={})
-        assert isinstance(m, OpenLayersMap)
-
-    def test_deckgl_map(self):
-        m = DeckGLMap(controls={})
-        assert isinstance(m, DeckGLMap)
-
-    def test_cesium_map(self):
-        m = CesiumMap()
-        assert isinstance(m, CesiumMap)
-
-    def test_keplergl_map(self):
-        m = KeplerGLMap()
-        assert isinstance(m, KeplerGLMap)
-
-    def test_potree_viewer(self):
-        v = PotreeViewer()
-        assert isinstance(v, PotreeViewer)
-
-    def test_mapbox_map(self):
-        m = MapboxMap(access_token="test", controls={})
-        assert isinstance(m, MapboxMap)
-
-    def test_geolibre_map(self):
-        m = GeoLibreMap()
-        assert isinstance(m, GeoLibreMap)
-
-
-class TestWidgetInheritance:
-    """Tests that widget classes have proper inheritance."""
-
-    def test_maplibre_is_mapwidget(self):
-        from anymap_ts.base import MapWidget
-
-        m = MapLibreMap(controls={})
-        assert isinstance(m, MapWidget)
-
-    def test_deckgl_is_standalone_mapwidget(self):
-        from anymap_ts.base import MapWidget
-
+    def test_deckgl_is_standalone_mapwidget(self) -> None:
         m = DeckGLMap(controls={})
         assert isinstance(m, MapWidget)
         assert isinstance(m, DeckGLMap)
         assert not isinstance(m, MapLibreMap)
-
-    def test_all_widgets_have_call_js_method(self):
-        widgets = [
-            MapLibreMap(controls={}),
-            LeafletMap(controls={}),
-            OpenLayersMap(controls={}),
-            DeckGLMap(controls={}),
-            CesiumMap(),
-            KeplerGLMap(),
-            PotreeViewer(),
-            GeoLibreMap(),
-        ]
-        for w in widgets:
-            assert hasattr(w, "call_js_method")
-            assert callable(w.call_js_method)
-
-    def test_all_widgets_have_set_center(self):
-        widgets = [
-            MapLibreMap(controls={}),
-            LeafletMap(controls={}),
-            OpenLayersMap(controls={}),
-            CesiumMap(),
-            KeplerGLMap(),
-        ]
-        for w in widgets:
-            assert hasattr(w, "set_center")

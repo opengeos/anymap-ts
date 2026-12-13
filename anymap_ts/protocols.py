@@ -192,7 +192,7 @@ BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
         "time_animation": False,
         "split_swipe": False,
         "layer_control": True,
-        "legend_colorbar": True,
+        "legend_colorbar": False,
         "linked_maps": True,
         "html_export": True,
         "static_image_export": True,
@@ -332,7 +332,7 @@ BACKEND_CAPABILITIES: dict[str, dict[str, bool]] = {
     "arcgis": {
         "basemaps": True,
         "vector_geojson": True,
-        "vector_tiles_pmtiles": False,
+        "vector_tiles_pmtiles": True,
         "geoarrow_binary": False,
         "geoparquet_duckdb": False,
         "cog_raster": False,

@@ -43,6 +43,7 @@ vector = [
 raster = [
     "localtileserver>=0.10.6",
     "matplotlib>=3.8.0",
+    "rasterio>=1.3.0",
 ]
 webapps = [
     "solara>=1.57.2",
@@ -59,7 +60,7 @@ export = [
     "pillow>=10.0.0",
 ]
 all = [
-    "anymap-ts[vector,raster,webapps]",
+    "anymap-ts[vector,raster,webapps,analytics,export]",
 ]
 dev = [
     "pytest>=7.4.0",
@@ -110,7 +111,6 @@ artifacts = [
     "anymap_ts/static/*.js",
     "anymap_ts/static/*.css",
     "anymap_ts/static/*.js.map",
-    "anymap_ts/static/cdn/*.js",
 ]
 
 [tool.hatch.build.hooks.jupyter-builder]
@@ -119,6 +119,21 @@ build-function = "hatch_jupyter_builder.npm_builder"
 ensured-targets = [
     "anymap_ts/static/maplibre.js",
     "anymap_ts/static/maplibre.css",
+    "anymap_ts/static/mapbox.js",
+    "anymap_ts/static/leaflet.js",
+    "anymap_ts/static/deckgl.js",
+    "anymap_ts/static/openlayers.js",
+    "anymap_ts/static/cesium.js",
+    "anymap_ts/static/keplergl.js",
+    "anymap_ts/static/potree.js",
+    "anymap_ts/static/geolibre.js",
+    "anymap_ts/static/googlemaps.js",
+    "anymap_ts/static/rustgis.js",
+    "anymap_ts/static/arcgis.js",
+    "anymap_ts/static/d3geo.js",
+    "anymap_ts/static/globegl.js",
+    "anymap_ts/static/azuremaps.js",
+    "anymap_ts/static/echarts.js",
 ]
 
 [tool.hatch.build.hooks.jupyter-builder.build-kwargs]
@@ -127,7 +142,7 @@ build_cmd = "build:prod"
 
 [tool.hatch.build.hooks.jupyter-builder.editable-build-kwargs]
 npm = ["npm"]
-build_cmd = "build:all"
+build_cmd = "build:prod"
 source_dir = "src"
 build_dir = "anymap_ts/static"
 

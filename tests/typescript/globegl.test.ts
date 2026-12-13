@@ -250,9 +250,15 @@ describe('GlobeGLRenderer', () => {
 
     // Mixed GeoJSON companion points are removed alongside polygons
     expect(mocks.calls.pointsData.at(-1)?.[0]).toHaveLength(1);
-    model.set('_js_calls', [{ id: 4, method: 'removeLayer', args: ['mixed'], kwargs: {} }]);
+    model.set('_js_calls', [
+      { id: 4, method: 'removeLayer', args: ['mixed'], kwargs: {} },
+      { id: 5, method: 'fitBounds', args: [[-10, 20, 30, 60]], kwargs: { duration: 800 } },
+    ]);
     expect(mocks.calls.pointsData.at(-1)?.[0]).toHaveLength(0);
     expect(mocks.calls.polygonsData.at(-1)?.[0]).toHaveLength(0);
+    const fitPov = mocks.calls.pointOfView.at(-1);
+    expect(fitPov?.[0]).toMatchObject({ lng: 10, lat: 40 });
+    expect(fitPov?.[1]).toBe(800);
 
     renderer.destroy();
   });

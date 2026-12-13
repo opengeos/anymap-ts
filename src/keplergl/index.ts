@@ -229,6 +229,34 @@ function render({ model, el }: { model: AnyModel; el: HTMLElement }) {
           cameraPending = true;
           continue;
         }
+        case 'fitBounds': {
+          const raw = kwargs.bounds ?? args[0];
+          let west: number;
+          let south: number;
+          let east: number;
+          let north: number;
+          if (Array.isArray(raw) && raw.length >= 4) {
+            [west, south, east, north] = raw.slice(0, 4).map(Number);
+          } else if (
+            Array.isArray(raw) &&
+            raw.length === 2 &&
+            Array.isArray(raw[0]) &&
+            Array.isArray(raw[1])
+          ) {
+            [west, south] = (raw[0] as unknown[]).map(Number);
+            [east, north] = (raw[1] as unknown[]).map(Number);
+          } else {
+            continue;
+          }
+          if (![west, south, east, north].every((v) => Number.isFinite(v))) continue;
+          const lng = (west + east) / 2;
+          const lat = (south + north) / 2;
+          const span = Math.max(Math.abs(east - west), Math.abs(north - south), 0.001);
+          center = [lng, lat];
+          zoom = Math.max(0, Math.min(20, Math.log2(360 / span)));
+          cameraPending = true;
+          continue;
+        }
         default:
           continue;
       }

@@ -137,7 +137,7 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
       this.handleSetOpacity(String(args[0] ?? ''), Number(args[1]))
     );
     this.registerMethod('removeLayer', (args) => this.handleRemoveLayer(String(args[0] ?? '')));
-    this.registerMethod('flyTo', (_args, kwargs) => this.handleFlyTo(kwargs));
+    this.registerMethod('flyTo', (args, kwargs) => this.handleFlyTo(args, kwargs));
     this.registerMethod('fitBounds', (args, kwargs) => this.handleFitBounds(args, kwargs));
     this.registerMethod('setCenter', (args) => {
       const lng = Number(args[0]);
@@ -660,14 +660,14 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
     this.renderLayerControl();
   }
 
-  private handleFlyTo(kwargs: Record<string, unknown>): void {
+  private handleFlyTo(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const opts: Record<string, unknown> = {
       type: 'fly',
       duration: Number.isFinite(Number(kwargs.duration)) ? Number(kwargs.duration) : 1200,
     };
-    const lng = Number(kwargs.lng);
-    const lat = Number(kwargs.lat);
+    const lng = Number(kwargs.lng ?? args[0]);
+    const lat = Number(kwargs.lat ?? args[1]);
     if (Number.isFinite(lng) && Number.isFinite(lat)) {
       opts.center = [lng, lat];
     }

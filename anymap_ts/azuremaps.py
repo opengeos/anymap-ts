@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -11,7 +10,7 @@ import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
-from .utils import to_geojson
+from .utils import load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -122,24 +121,7 @@ class AzureMapsMap(MapWidget):
 
     @staticmethod
     def _load_fc(data: Any) -> dict[str, Any]:
-        if isinstance(data, Path) or (
-            isinstance(data, str)
-            and not data.strip().startswith("{")
-            and Path(data).is_file()
-        ):
-            raw = json.loads(Path(data).read_text(encoding="utf-8"))
-        elif isinstance(data, str) and data.strip().startswith("{"):
-            raw = json.loads(data)
-        else:
-            raw = to_geojson(data)
-        if isinstance(raw, dict):
-            if raw.get("type") == "FeatureCollection":
-                return raw
-            if raw.get("type") == "Feature":
-                return {"type": "FeatureCollection", "features": [raw]}
-        raise ValueError(
-            "Expected a GeoJSON FeatureCollection, Feature, or GeoDataFrame"
-        )
+        return load_feature_collection(data)
 
     # -------------------------------------------------------------------------
     # Basemaps, Tiles & Overlays
@@ -189,7 +171,11 @@ class AzureMapsMap(MapWidget):
         opacity: float = 1.0,
         **kwargs: Any,
     ) -> str:
-        """Add an xyzservices/built-in XYZ basemap tile layer."""
+        """Apply a built-in Azure Maps style or add an xyzservices XYZ basemap layer."""
+        normalized = str(basemap).strip().lower()
+        if normalized in AZURE_MAPS_STYLES:
+            self.set_style(normalized)
+            return normalized
         url, _attr = get_basemap_url(basemap)
         return self.add_tile_layer(
             url,

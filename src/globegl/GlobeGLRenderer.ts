@@ -552,6 +552,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     this.registerMethod('setCenter', this.handleSetCenter.bind(this));
     this.registerMethod('setZoom', this.handleSetZoom.bind(this));
     this.registerMethod('flyTo', this.handleFlyTo.bind(this));
+    this.registerMethod('fitBounds', this.handleFitBounds.bind(this));
     this.registerMethod('setPointOfView', this.handleSetPointOfView.bind(this));
     this.registerMethod('setAutoRotate', this.handleSetAutoRotate.bind(this));
     this.registerMethod('setGlobeTexture', this.handleSetGlobeTexture.bind(this));
@@ -602,6 +603,38 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     }
     const duration = Number.isFinite(toFiniteNumber(kwargs.duration)) ? toFiniteNumber(kwargs.duration) : 1200;
     this.map.pointOfView(pov, duration);
+  }
+
+  private handleFitBounds(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const raw = (kwargs.bounds ?? args[0]) as unknown;
+    let west: number;
+    let south: number;
+    let east: number;
+    let north: number;
+    if (Array.isArray(raw) && raw.length >= 4) {
+      [west, south, east, north] = raw.slice(0, 4).map(Number);
+    } else if (
+      Array.isArray(raw) &&
+      raw.length === 2 &&
+      Array.isArray(raw[0]) &&
+      Array.isArray(raw[1])
+    ) {
+      [west, south] = (raw[0] as unknown[]).map(Number);
+      [east, north] = (raw[1] as unknown[]).map(Number);
+    } else {
+      return;
+    }
+    if (![west, south, east, north].every((v) => Number.isFinite(v))) return;
+    const lng = (west + east) / 2;
+    const lat = (south + north) / 2;
+    const maxSpan = Math.max(Math.abs(east - west), Math.abs(north - south), 0.01);
+    const zoom = Math.max(0, Math.min(12, Math.log2(360 / maxSpan)));
+    const altitude = zoomToAltitude(zoom);
+    const duration = Number.isFinite(toFiniteNumber(kwargs.duration))
+      ? toFiniteNumber(kwargs.duration)
+      : 1000;
+    this.map.pointOfView({ lng, lat, altitude }, duration);
   }
 
   private handleSetPointOfView(_args: unknown[], kwargs: Record<string, unknown>): void {

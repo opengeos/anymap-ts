@@ -1,6 +1,6 @@
 # Which Backend Should I Choose?
 
-`anymap-ts` ships eleven distinct mapping backends behind a consistent Python widget API. Use this guide and capability matrix to choose the best engine for your project.
+`anymap-ts` ships sixteen distinct mapping backends behind a consistent Python widget API. Use this guide and capability matrix to choose the best engine for your project.
 
 ## Quick Decision Guide
 
@@ -28,7 +28,7 @@ from anymap_ts import get_backend_capabilities, recommend_backend
 
 # Find backends supporting both COG rasters and 3D globe views
 print(recommend_backend(["cog_raster", "globe_3d"]))
-# ['maplibre', 'mapbox', 'geolibre', 'deckgl']
+# ['maplibre', 'mapbox', 'geolibre', 'deckgl', 'rustgis']
 
 # Inspect a specific backend
 print(get_backend_capabilities("cesium"))
@@ -42,7 +42,7 @@ print(get_backend_capabilities("cesium"))
 | GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | Yes (+TopoJSON) | Yes (3D Extrude) | Yes | Yes (+Custom SVG) |
 | GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No |
 | GeoParquet & DuckDB-Wasm SQL | Yes | Yes | Yes | No | No | No | No | No | Yes | No | No | No | No | No | No | No |
-| COG / Zarr / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | Vector Tiles | No | No | No | No |
+| COG / Zarr / Vector Tiles / PMTiles | Yes | Yes | COG/MVT | No | No | MVT | No | No | Yes | No | Yes | Vector Tiles (ArcGIS) | No | No | No | No |
 | 3D Terrain / Globe | Yes | Yes | Yes | Yes | No | No | No | Point Cloud | Yes | Tilt/3D Vector | Yes | Yes (SceneView) | Orthographic Globe | Yes (Three.js) | Tilt/Pitch | No |
 | 3D Gaussian Splatting | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No |
 | Drawing & Measurement | Yes | Yes | No | No | Yes | Yes | No | No | Yes | No | App UI | No | No | No | No | No |

@@ -6,8 +6,8 @@ This document describes the architecture of anymap-ts, a TypeScript/Python hybri
 
 anymap-ts consists of two halves:
 
-1. **TypeScript frontend** (`src/`) -- renders interactive maps in the browser using various mapping libraries (MapLibre, Mapbox, Leaflet, OpenLayers, Deck.gl, Cesium, Kepler.gl, Potree).
-2. **Python backend** (`anymap_ts/`) -- provides the Jupyter widget API and communicates with the frontend via traitlets.
+1. **TypeScript frontend** (`src/`): renders interactive maps in the browser across 16 mapping libraries (MapLibre, Mapbox, Leaflet, OpenLayers, Deck.gl, Cesium, Kepler.gl, Potree, GeoLibre, Google Maps, RustGIS, ArcGIS, D3-Geo, Globe.gl, Azure Maps, and Apache ECharts).
+2. **Python backend** (`anymap_ts/`): provides the Jupyter widget API and communicates with the frontend via traitlets.
 
 The two halves communicate through anywidget's bidirectional model synchronization.
 
@@ -30,6 +30,14 @@ src/
   cesium/           # Cesium 3D globe renderer
   keplergl/         # Kepler.gl renderer
   potree/           # Potree point cloud viewer
+  geolibre/         # GeoLibre iframe bridge renderer
+  googlemaps/       # Google Maps JS API renderer
+  rustgis/          # RustGIS WebAssembly iframe bridge renderer
+  arcgis/           # ArcGIS Maps SDK for JavaScript renderer
+  d3geo/            # Offline pure-SVG D3-Geo renderer
+  globegl/          # Three.js Globe.gl 3D storytelling globe renderer
+  azuremaps/        # Microsoft Azure Maps Web SDK v3 renderer
+  echarts/          # Offline Apache ECharts thematic/SVG map renderer
 ```
 
 ## Python-JS Communication
@@ -84,16 +92,24 @@ Subclasses implement `createMap()`, `onCenterChange()`, `onZoomChange()`, `onSty
 ```
 BaseMapRenderer<TMap>
   |
-  +-- MapLibreRenderer        (primary, ~80+ handlers)
+  +-- BaseGLRenderer          (shared GL controls, legends, Deck/COG helpers)
+  |     +-- MapLibreRenderer  (primary, ~80+ handlers)
+  |     +-- MapboxRenderer    (commercial Mapbox GL JS via CDN loader)
   +-- DeckGLRenderer          (standalone @deck.gl/core with TileLayer basemaps & 30+ GPU layers)
-  |
-  +-- MapboxRenderer           (standalone, similar API to MapLibre)
-  +-- LeafletRenderer         (standalone)
-  +-- OpenLayersRenderer      (standalone)
-  +-- CesiumRenderer          (standalone, 3D globe)
+  +-- LeafletRenderer         (lightweight 2D maps)
+  +-- OpenLayersRenderer      (WMS/WMTS, projections, vector tiles)
+  +-- CesiumRenderer          (3D WGS84 globe, terrain, 3D Tiles)
+  +-- GeoLibreRenderer        (embedded web GIS iframe postMessage bridge)
+  +-- GoogleMapsRenderer      (Google Maps JS API via CDN loader)
+  +-- RustGISRenderer         (embedded RustGIS WASM iframe postMessage bridge)
+  +-- ArcGISRenderer          (Esri 2D MapView & 3D SceneView via CDN loader)
+  +-- D3GeoRenderer           (offline pure-SVG multi-projection cartography)
+  +-- GlobeGLRenderer         (Three.js 3D storytelling globe)
+  +-- AzureMapsRenderer       (Microsoft Azure Maps Web SDK v3 via CDN loader)
+  +-- EChartsRenderer         (offline Apache ECharts thematic & SVG maps)
 ```
 
-KeplerGL and Potree are standalone implementations that don't extend BaseMapRenderer.
+KeplerGL and Potree use standalone widget entry points (`src/keplergl/index.ts` and `src/potree/PotreeRenderer.ts`).
 
 ## Handler Registration
 
@@ -136,9 +152,10 @@ Plugin instances are stored in `pluginInstances` and can be called from Python v
 
 ## Build System
 
-Each renderer is bundled independently using esbuild:
+Each renderer is bundled independently using esbuild via the unified `scripts/build.mjs` runner (which also builds the code-split `anymap_ts/static/cdn/` entries and runs `scripts/isolateMaplibreRegistry.mjs` automatically on MapLibre-carrying bundles):
 
 ```
+npm run build:lib       -->  all 16 backend bundles + anymap_ts/static/cdn/
 npm run build:maplibre  -->  anymap_ts/static/maplibre.js
 npm run build:mapbox    -->  anymap_ts/static/mapbox.js
 npm run build:leaflet   -->  anymap_ts/static/leaflet.js
@@ -147,7 +164,7 @@ npm run build:leaflet   -->  anymap_ts/static/leaflet.js
 
 This keeps bundle sizes manageable since users only load the renderer they need. The Python build system (hatchling + hatch-jupyter-builder) automatically runs `npm run build:prod` when building wheels.
 
-Mapbox GL JS v2+ is proprietary, so it must never enter a bundle. `src/mapbox/mapboxGlLoader.ts` loads it from Mapbox's CDN when a Mapbox widget renders, and the npm package is a pinned dev dependency used only for types. To upgrade it, update the version in `package.json` and the version and both SRI hashes in the loader; `tests/typescript/mapboxGlLoader.test.ts` fails until they match. The `--alias:mapbox-gl=...` flag on each build script points at a path that does not exist, so a runtime import of `mapbox-gl`, direct or transitive, fails the build. Bundles that carry MapLibre run `scripts/isolateMaplibreRegistry.mjs` afterwards, because MapLibre and Mapbox GL JS collide on a `_classRegistryKey` property when they share a page. `npm run watch` never reaches that step, so run `npm run build:maplibre` before testing a MapLibre widget beside a Mapbox one. CI has no Mapbox token, so after upgrading either library, load a Mapbox style with a real token and check that tiles render.
+Mapbox GL JS v2+ is proprietary, so it must never enter a bundle. `src/mapbox/mapboxGlLoader.ts` loads it from Mapbox's CDN when a Mapbox widget renders, and the npm package is a pinned dev dependency used only for types. To upgrade it, update the version in `package.json` and the version and both SRI hashes in the loader; `tests/typescript/mapboxGlLoader.test.ts` fails until they match. The `--alias:mapbox-gl=...` flag in `scripts/build.mjs` points at a path that does not exist, so a runtime import of `mapbox-gl`, direct or transitive, fails the build. Bundles that carry MapLibre run `scripts/isolateMaplibreRegistry.mjs` automatically via an esbuild plugin in `scripts/build.mjs` (including during `npm run watch`), because MapLibre and Mapbox GL JS collide on a `_classRegistryKey` property when they share a page. CI has no Mapbox token, so after upgrading either library, load a Mapbox style with a real token and check that tiles render.
 
 ## Adding a New Mapping Library
 
