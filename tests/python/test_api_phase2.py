@@ -629,6 +629,132 @@ class TestAsyncRpcParity:
         assert data["type"] == "FeatureCollection"
         assert any(issubclass(w.category, DeprecationWarning) for w in caught)
 
+    def test_save_draw_data_does_not_emit_deprecation_warning(self, tmp_path) -> None:
+        pytest.importorskip("geopandas")
+        m = MapLibreMap()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            m.save_draw_data(tmp_path / "empty.geojson")
+        assert not any(issubclass(w.category, DeprecationWarning) for w in caught)
+
+
+class TestReviewRegressions:
+    """Regression tests for Phase 2 code review findings."""
+
+    def test_add_raster_deckgl_forwards_styling_and_rejects_bytes(self) -> None:
+        m = MapLibreMap()
+        with pytest.raises(ValueError, match="raw bytes"):
+            m.add_raster(b"II*\x00fake", backend="deckgl")
+
+        # Local file path with backend="deckgl" falls through to WASM inside add_cog_layer
+        # and preserves forwarded colormap/vmin/vmax.
+        captured: dict[str, Any] = {}
+        orig_add_cog = m.add_cog_layer
+
+        def spy_add_cog(*args: Any, **kwargs: Any) -> LayerHandle:
+            captured.update(kwargs)
+            return orig_add_cog(*args, **kwargs)
+
+        m.add_cog_layer = spy_add_cog  # type: ignore[method-assign]
+        m.add_raster(
+            "https://example.com/dem.tif",
+            name="dem-styled",
+            backend="deckgl",
+            colormap="viridis",
+            vmin=0.0,
+            vmax=100.0,
+            indexes=[1],
+        )
+        assert captured["colormap"] == "viridis"
+        assert captured["vmin"] == 0.0
+        assert captured["vmax"] == 100.0
+        assert captured["bidx"] == [1]
+
+    def test_resolve_vector_style_layer_types(self) -> None:
+        paint_ext, legend_ext = resolve_vector_style(
+            SAMPLE_POLYGONS,
+            layer_type="fill-extrusion",
+            color="value",
+            k=3,
+            opacity=0.8,
+        )
+        assert "fill-extrusion-color" in paint_ext
+        assert "fill-color" not in paint_ext
+        assert paint_ext["fill-extrusion-opacity"] == 0.8
+        assert len(legend_ext) >= 1
+
+        paint_sym, _ = resolve_vector_style(
+            SAMPLE_POINTS,
+            layer_type="symbol",
+            color="#222222",
+            opacity=0.9,
+        )
+        assert paint_sym["text-color"] == "#222222"
+        assert paint_sym["text-opacity"] == 0.9
+        assert "fill-color" not in paint_sym
+
+        with pytest.raises(ValueError, match="not supported"):
+            resolve_vector_style(SAMPLE_POINTS, layer_type="heatmap", color="#ff0000")
+
+    def test_leaflet_marker_auto_id_tracks_layer_and_removes(self) -> None:
+        m = LeafletMap()
+        handle = m.add_marker(-122.4, 37.8, popup="Auto")
+        assert isinstance(handle, LayerHandle)
+        assert str(handle).startswith("marker")
+        assert str(handle) in m._layers
+        add_call = _find_calls(m, "addMarker")[-1]
+        assert add_call["kwargs"]["id"] == str(handle)
+
+        handle.remove()
+        assert str(handle) not in m._layers
+        rm_call = _find_calls(m, "removeMarker")[-1]
+        assert rm_call["args"] == [str(handle)]
+
+    def test_explicit_args_override_options_even_at_default_values(self) -> None:
+        m = MapLibreMap()
+        m.add_control_grid(
+            collapsed=True,
+            gap=2,
+            options=ControlGridOptions(collapsed=False, gap=8),
+        )
+        grid_kw = _find_calls(m, "addControlGrid")[-1]["kwargs"]
+        assert grid_kw["collapsed"] is True
+        assert grid_kw["gap"] == 2
+
+        m.add_cog_layer(
+            "https://example.com/dem.tif",
+            name="cog-explicit",
+            opacity=1.0,
+            fit_bounds=True,
+            options=RasterRenderOptions(opacity=0.4, fit_bounds=False),
+        )
+        cog_kw = _find_calls(m, "addCOGLayer")[-1]["kwargs"]
+        assert cog_kw["opacity"] == 1.0
+        assert cog_kw["fitBounds"] is True
+
+    def test_query_filter_conflict_raises(self) -> None:
+        m = MapLibreMap()
+        with pytest.raises(ValueError, match="Conflicting"):
+            m.query_rendered_features(
+                filter_expression=["==", 1, 1], filter=["==", 2, 2]
+            )
+        with pytest.raises(ValueError, match="Conflicting"):
+            m.query_source_features(
+                "s1", filter_expression=["==", 1, 1], filter=["==", 2, 2]
+            )
+        with pytest.raises(ValueError, match="Conflicting"):
+            asyncio.run(
+                m.query_rendered_features_async(
+                    filter_expr=["==", 1, 1], filter=["==", 2, 2]
+                )
+            )
+        with pytest.raises(ValueError, match="Conflicting"):
+            asyncio.run(
+                m.query_source_features_async(
+                    "s1", filter_expr=["==", 1, 1], filter=["==", 2, 2]
+                )
+            )
+
 
 class TestCrossBackendProtocols:
     """Protocol conformance across all 16 map backend classes."""

@@ -403,16 +403,24 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
     # -------------------------------------------------------------------------
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer from the map.
+        """Remove a layer or marker from the map.
 
         Args:
-            layer_id: Layer identifier to remove.
+            layer_id: Layer or marker identifier to remove.
         """
-        if layer_id in self._layers:
+        lid = str(layer_id)
+        layer_type: str | None = None
+        if lid in self._layers:
+            meta = self._layers[lid]
+            if isinstance(meta, dict):
+                layer_type = meta.get("type")
             layers = dict(self._layers)
-            del layers[layer_id]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("removeLayer", layer_id)
+        if layer_type == "marker":
+            self.call_js_method("removeMarker", lid)
+        else:
+            self.call_js_method("removeLayer", lid)
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Set layer visibility.
@@ -535,7 +543,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         """
         if name is not None and marker_id is not None and name != marker_id:
             raise ValueError("Provide either 'name' or 'marker_id', not both")
-        resolved_id = name or marker_id
+        resolved_id = name or marker_id or self._next_id("marker")
         kw: dict[str, Any] = {"popup": popup, "id": resolved_id}
         if tooltip:
             kw["tooltip"] = tooltip
@@ -553,7 +561,11 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
                 kw["iconAnchor"] = list(icon_anchor)
 
         self.call_js_method("addMarker", lng, lat, **kw)
-        return self.layer(resolved_id or "marker")
+        self._layers = {
+            **self._layers,
+            resolved_id: {"id": resolved_id, "type": "marker"},
+        }
+        return self.layer(resolved_id)
 
     def add_markers(
         self,
@@ -583,7 +595,12 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         Args:
             marker_id: Marker ID to remove.
         """
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            layers = dict(self._layers)
+            del layers[mid]
+            self._layers = layers
+        self.call_js_method("removeMarker", mid)
 
     # -------------------------------------------------------------------------
     # Shapes (Circle, CircleMarker, Polyline, Polygon, Rectangle)
@@ -1251,6 +1268,14 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
 
         Accepts either ``items`` (list of ``{"color": ..., "label": ...}`` dicts)
         or parallel ``labels`` and ``colors`` lists matching ``MapLibreMap.add_legend``.
+
+        Args:
+            items: List of ``{"color": ..., "label": ...}`` legend entries.
+            title: Optional legend title.
+            name: Legend identifier.
+            position: Corner position (e.g., ``'bottomright'``).
+            labels: Parallel list of legend labels (used when ``items`` is None).
+            colors: Parallel list of legend colors (used when ``items`` is None).
         """
         if items is None:
             if labels is None or colors is None:

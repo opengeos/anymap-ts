@@ -436,6 +436,25 @@ def _is_numeric_property(geojson: dict[str, Any], name: str) -> bool:
     return found
 
 
+_COLOR_PROP_BY_LAYER_TYPE: dict[str, str] = {
+    "circle": "circle-color",
+    "line": "line-color",
+    "fill": "fill-color",
+    "fill-extrusion": "fill-extrusion-color",
+    "symbol": "text-color",
+}
+
+_OPACITY_PROP_BY_LAYER_TYPE: dict[str, str] = {
+    "circle": "circle-opacity",
+    "line": "line-opacity",
+    "fill": "fill-opacity",
+    "fill-extrusion": "fill-extrusion-opacity",
+    "symbol": "text-opacity",
+    "raster": "raster-opacity",
+    "heatmap": "heatmap-opacity",
+}
+
+
 def resolve_vector_style(
     geojson: dict[str, Any],
     layer_type: str,
@@ -458,15 +477,21 @@ def resolve_vector_style(
 
     resolved_paint: dict[str, Any] = get_default_paint(layer_type)
     legend_items: list[dict[str, str]] = []
-    geom_kind = (
-        "circle"
-        if layer_type == "circle"
-        else ("line" if layer_type == "line" else "fill")
-    )
 
     if color is not None:
+        if layer_type not in _COLOR_PROP_BY_LAYER_TYPE:
+            raise ValueError(
+                f"Declarative 'color' is not supported for layer_type={layer_type!r}. "
+                f"Supported types: {sorted(_COLOR_PROP_BY_LAYER_TYPE)}."
+            )
+        color_prop = _COLOR_PROP_BY_LAYER_TYPE[layer_type]
         if _has_feature_property(geojson, color):
             eff_opacity = opacity if opacity is not None else 0.85
+            geom_kind = (
+                "circle"
+                if layer_type == "circle"
+                else ("line" if layer_type == "line" else "fill")
+            )
             if _is_numeric_property(geojson, color):
                 gen_paint, legend_items = graduated_style(
                     geojson,
@@ -485,38 +510,28 @@ def resolve_vector_style(
                     geometry_type=geom_kind,
                     opacity=eff_opacity,
                 )
+            if layer_type in ("fill-extrusion", "symbol"):
+                remapped: dict[str, Any] = {}
+                target_opacity = _OPACITY_PROP_BY_LAYER_TYPE[layer_type]
+                for key, val in gen_paint.items():
+                    if key == "fill-color":
+                        remapped[color_prop] = val
+                    elif key == "fill-opacity":
+                        remapped[target_opacity] = val
+                    elif key != "fill-outline-color":
+                        remapped[key] = val
+                gen_paint = remapped
             resolved_paint = gen_paint
         else:
-            color_prop = (
-                "circle-color"
-                if layer_type == "circle"
-                else (
-                    "line-color"
-                    if layer_type == "line"
-                    else (
-                        "fill-extrusion-color"
-                        if layer_type == "fill-extrusion"
-                        else "fill-color"
-                    )
-                )
-            )
             resolved_paint[color_prop] = color
 
     if opacity is not None:
-        opacity_prop = (
-            "circle-opacity"
-            if layer_type == "circle"
-            else (
-                "line-opacity"
-                if layer_type == "line"
-                else (
-                    "fill-extrusion-opacity"
-                    if layer_type == "fill-extrusion"
-                    else "fill-opacity"
-                )
+        if layer_type not in _OPACITY_PROP_BY_LAYER_TYPE:
+            raise ValueError(
+                f"Declarative 'opacity' is not supported for layer_type={layer_type!r}. "
+                f"Supported types: {sorted(_OPACITY_PROP_BY_LAYER_TYPE)}."
             )
-        )
-        resolved_paint[opacity_prop] = float(opacity)
+        resolved_paint[_OPACITY_PROP_BY_LAYER_TYPE[layer_type]] = float(opacity)
 
     if paint is not None:
         resolved_paint = {**resolved_paint, **paint}

@@ -1018,6 +1018,10 @@ class MapWidget(anywidget.AnyWidget):
             as_feature_collection: When ``True``, wrap results in a GeoJSON
                 ``FeatureCollection`` dict instead of returning a raw list.
         """
+        if filter_expr is not None and filter is not None and filter_expr != filter:
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expr' or 'filter'."
+            )
         effective_filter = filter if filter is not None else filter_expr
         result = await self._call_js_rpc_async(
             "rpcQueryRenderedFeatures",
@@ -1042,6 +1046,10 @@ class MapWidget(anywidget.AnyWidget):
         as_feature_collection: bool = False,
     ) -> list[dict[str, Any]] | dict[str, Any]:
         """Asynchronously query source features from the frontend."""
+        if filter_expr is not None and filter is not None and filter_expr != filter:
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expr' or 'filter'."
+            )
         effective_filter = filter if filter is not None else filter_expr
         result = await self._call_js_rpc_async(
             "rpcQuerySourceFeatures",

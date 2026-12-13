@@ -477,6 +477,14 @@ class GLLayersMixin:
             >>> m.query_rendered_features(layers=["states-layer"])
             >>> features = m.queried_features
         """
+        if (
+            filter_expression is not None
+            and filter is not None
+            and filter_expression != filter
+        ):
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expression' or 'filter'."
+            )
         effective_filter = filter if filter is not None else filter_expression
         kwargs: dict[str, Any] = {}
         if geometry is not None:
@@ -515,6 +523,14 @@ class GLLayersMixin:
             >>> m.query_source_features("states-source")
             >>> features = m.queried_features
         """
+        if (
+            filter_expression is not None
+            and filter is not None
+            and filter_expression != filter
+        ):
+            raise ValueError(
+                "Conflicting filter arguments: pass either 'filter_expression' or 'filter'."
+            )
         effective_filter = filter if filter is not None else filter_expression
         kwargs: dict[str, Any] = {"sourceId": str(source_id)}
         if source_layer is not None:

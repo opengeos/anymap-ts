@@ -1029,18 +1029,18 @@ class MapLibreMap(
         self,
         source: Any,
         name: str | None = None,
-        attribution: str = "",
+        attribution: str | None = None,
         indexes: list[int] | None = None,
         colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
-        fit_bounds: bool = True,
+        fit_bounds: bool | None = None,
         backend: str = "auto",
-        opacity: float = 1.0,
+        opacity: float | None = None,
         stretch: str | None = None,
         gamma: float | None = None,
-        reversed: bool = False,
+        reversed: bool | None = None,
         rescale: list[float] | list[list[float]] | None = None,
         before_id: str | None = None,
         cog_tiler_url: str | None = None,
@@ -1096,18 +1096,31 @@ class MapLibreMap(
                 stretch = options.stretch
             if gamma is None:
                 gamma = options.gamma
-            if not reversed:
-                reversed = options.reversed
-            if opacity == 1.0:
-                opacity = options.opacity
             if before_id is None:
                 before_id = options.before_id
-            if not attribution:
-                attribution = options.attribution
             if cog_tiler_url is None:
                 cog_tiler_url = options.cog_tiler_url
-            if fit_bounds is True and options.fit_bounds is False:
-                fit_bounds = False
+
+        resolved_attribution = (
+            attribution
+            if attribution is not None
+            else (options.attribution if options is not None else "")
+        )
+        resolved_fit_bounds = (
+            fit_bounds
+            if fit_bounds is not None
+            else (options.fit_bounds if options is not None else True)
+        )
+        resolved_opacity = (
+            opacity
+            if opacity is not None
+            else (options.opacity if options is not None else 1.0)
+        )
+        resolved_reversed = (
+            reversed
+            if reversed is not None
+            else (options.reversed if options is not None else False)
+        )
 
         if is_xarray_dataarray(source):
             return self.add_xarray(
@@ -1118,8 +1131,8 @@ class MapLibreMap(
                 vmax=vmax,
                 nodata=nodata,
                 indexes=indexes,
-                opacity=opacity,
-                fit_bounds=fit_bounds,
+                opacity=resolved_opacity,
+                fit_bounds=resolved_fit_bounds,
                 **kwargs,
             )
 
@@ -1127,17 +1140,32 @@ class MapLibreMap(
         is_bytes = isinstance(source, (bytes, bytearray, memoryview))
 
         if normalized_backend == "deckgl":
+            if is_bytes:
+                raise ValueError(
+                    "backend='deckgl' requires a URL or file path, not raw bytes; "
+                    "use backend='wasm' or backend='auto'."
+                )
             return self.add_cog_layer(
                 url=source,
                 name=name,
-                opacity=opacity,
+                opacity=resolved_opacity,
                 visible=options.visible if options is not None else True,
                 debug=options.debug if options is not None else False,
                 debug_opacity=options.debug_opacity if options is not None else 0.25,
                 max_error=options.max_error if options is not None else 0.125,
-                fit_bounds=fit_bounds,
+                fit_bounds=resolved_fit_bounds,
                 before_id=before_id,
                 backend="deckgl",
+                bidx=indexes,
+                colormap=colormap,
+                vmin=vmin,
+                vmax=vmax,
+                rescale=rescale,
+                nodata=nodata,
+                stretch=stretch,
+                gamma=gamma,
+                reversed=resolved_reversed,
+                cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
 
@@ -1153,11 +1181,11 @@ class MapLibreMap(
                 nodata=nodata,
                 stretch=stretch,
                 gamma=gamma,
-                reversed=reversed,
-                opacity=opacity,
-                fit_bounds=fit_bounds,
+                reversed=resolved_reversed,
+                opacity=resolved_opacity,
+                fit_bounds=resolved_fit_bounds,
                 before_id=before_id,
-                attribution=attribution,
+                attribution=resolved_attribution,
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
@@ -1187,11 +1215,11 @@ class MapLibreMap(
                 nodata=nodata,
                 stretch=stretch,
                 gamma=gamma,
-                reversed=reversed,
-                opacity=opacity,
-                fit_bounds=fit_bounds,
+                reversed=resolved_reversed,
+                opacity=resolved_opacity,
+                fit_bounds=resolved_fit_bounds,
                 before_id=before_id,
-                attribution=attribution,
+                attribution=resolved_attribution,
                 cog_tiler_url=cog_tiler_url,
                 **kwargs,
             )
@@ -1214,20 +1242,20 @@ class MapLibreMap(
 
         layer_name = name or Path(str(source)).stem
 
-        if opacity != 1.0 and "opacity" not in kwargs:
-            kwargs["opacity"] = opacity
+        if resolved_opacity != 1.0 and "opacity" not in kwargs:
+            kwargs["opacity"] = resolved_opacity
         if before_id is not None and "before_id" not in kwargs:
             kwargs["before_id"] = before_id
 
         handle = self.add_tile_layer(
             tile_url,
             name=layer_name,
-            attribution=attribution,
+            attribution=resolved_attribution,
             **kwargs,
         )
 
         # Fit bounds if requested
-        if fit_bounds:
+        if resolved_fit_bounds:
             bounds = client.bounds()
             if bounds:
                 norm_bounds = [bounds[0], bounds[1], bounds[2], bounds[3]]
@@ -1443,12 +1471,12 @@ class MapLibreMap(
         self,
         url: str | Path | bytes | bytearray | memoryview,
         name: str | None = None,
-        opacity: float = 1.0,
-        visible: bool = True,
-        debug: bool = False,
-        debug_opacity: float = 0.25,
-        max_error: float = 0.125,
-        fit_bounds: bool = True,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        debug: bool | None = None,
+        debug_opacity: float | None = None,
+        max_error: float | None = None,
+        fit_bounds: bool | None = None,
         before_id: str | None = None,
         backend: str = "deckgl",
         bidx: list[int] | None = None,
@@ -1459,7 +1487,7 @@ class MapLibreMap(
         nodata: float | None = None,
         stretch: str | None = None,
         gamma: float | None = None,
-        reversed: bool = False,
+        reversed: bool | None = None,
         cog_tiler_url: str | None = None,
         *,
         options: RasterRenderOptions | None = None,
@@ -1500,18 +1528,6 @@ class MapLibreMap(
             **kwargs: Additional backend-specific props.
         """
         if options is not None:
-            if opacity == 1.0:
-                opacity = options.opacity
-            if visible is True and options.visible is False:
-                visible = False
-            if not debug:
-                debug = options.debug
-            if debug_opacity == 0.25:
-                debug_opacity = options.debug_opacity
-            if max_error == 0.125:
-                max_error = options.max_error
-            if fit_bounds is True and options.fit_bounds is False:
-                fit_bounds = False
             if before_id is None:
                 before_id = options.before_id
             if bidx is None:
@@ -1530,10 +1546,44 @@ class MapLibreMap(
                 stretch = options.stretch
             if gamma is None:
                 gamma = options.gamma
-            if not reversed:
-                reversed = options.reversed
             if cog_tiler_url is None:
                 cog_tiler_url = options.cog_tiler_url
+
+        opacity = (
+            opacity
+            if opacity is not None
+            else (options.opacity if options is not None else 1.0)
+        )
+        visible = (
+            visible
+            if visible is not None
+            else (options.visible if options is not None else True)
+        )
+        debug = (
+            debug
+            if debug is not None
+            else (options.debug if options is not None else False)
+        )
+        debug_opacity = (
+            debug_opacity
+            if debug_opacity is not None
+            else (options.debug_opacity if options is not None else 0.25)
+        )
+        max_error = (
+            max_error
+            if max_error is not None
+            else (options.max_error if options is not None else 0.125)
+        )
+        fit_bounds = (
+            fit_bounds
+            if fit_bounds is not None
+            else (options.fit_bounds if options is not None else True)
+        )
+        reversed = (
+            reversed
+            if reversed is not None
+            else (options.reversed if options is not None else False)
+        )
 
         if is_xarray_dataarray(url):
             return self.add_xarray(
@@ -1621,13 +1671,13 @@ class MapLibreMap(
         nodata: float | None = None,
         stretch: str | None = None,
         gamma: float | None = None,
-        reversed: bool = False,
-        opacity: float = 1.0,
-        visible: bool = True,
-        fit_bounds: bool = True,
+        reversed: bool | None = None,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        fit_bounds: bool | None = None,
         before_id: str | None = None,
         tile_size: int = 256,
-        attribution: str = "",
+        attribution: str | None = None,
         cog_tiler_url: str | None = None,
         *,
         options: RasterRenderOptions | None = None,
@@ -1683,20 +1733,36 @@ class MapLibreMap(
                 stretch = options.stretch
             if gamma is None:
                 gamma = options.gamma
-            if not reversed:
-                reversed = options.reversed
-            if opacity == 1.0:
-                opacity = options.opacity
-            if visible is True and options.visible is False:
-                visible = False
-            if fit_bounds is True and options.fit_bounds is False:
-                fit_bounds = False
             if before_id is None:
                 before_id = options.before_id
-            if not attribution:
-                attribution = options.attribution
             if cog_tiler_url is None:
                 cog_tiler_url = options.cog_tiler_url
+
+        reversed = (
+            reversed
+            if reversed is not None
+            else (options.reversed if options is not None else False)
+        )
+        opacity = (
+            opacity
+            if opacity is not None
+            else (options.opacity if options is not None else 1.0)
+        )
+        visible = (
+            visible
+            if visible is not None
+            else (options.visible if options is not None else True)
+        )
+        fit_bounds = (
+            fit_bounds
+            if fit_bounds is not None
+            else (options.fit_bounds if options is not None else True)
+        )
+        attribution = (
+            attribution
+            if attribution is not None
+            else (options.attribution if options is not None else "")
+        )
 
         is_base64 = False
         source_payload: str
@@ -2228,11 +2294,11 @@ class MapLibreMap(
         exclude: list[str] | None = None,
         rows: int | None = None,
         columns: int | None = None,
-        collapsed: bool = True,
-        collapsible: bool = True,
-        title: str = "",
-        show_row_column_controls: bool = True,
-        gap: int = 2,
+        collapsed: bool | None = None,
+        collapsible: bool | None = None,
+        title: str | None = None,
+        show_row_column_controls: bool | None = None,
+        gap: int | None = None,
         basemap_style_url: str | None = None,
         exclude_layers: list[str] | None = None,
         bookmark_options: dict[str, Any] | None = None,
@@ -2297,25 +2363,34 @@ class MapLibreMap(
                 rows = options.rows
             if columns is None:
                 columns = options.columns
-            if collapsed is True and options.collapsed is False:
-                collapsed = False
-            if collapsible is True and options.collapsible is False:
-                collapsible = False
-            if not title:
-                title = options.title
-            if (
-                show_row_column_controls is True
-                and options.show_row_column_controls is False
-            ):
-                show_row_column_controls = False
-            if gap == 2:
-                gap = options.gap
             if basemap_style_url is None:
                 basemap_style_url = options.basemap_style_url
             if exclude_layers is None:
                 exclude_layers = options.exclude_layers
             if bookmark_options is None:
                 bookmark_options = options.bookmark_options
+
+        collapsed = (
+            collapsed
+            if collapsed is not None
+            else (options.collapsed if options is not None else True)
+        )
+        collapsible = (
+            collapsible
+            if collapsible is not None
+            else (options.collapsible if options is not None else True)
+        )
+        title = (
+            title
+            if title is not None
+            else (options.title if options is not None else "")
+        )
+        show_row_column_controls = (
+            show_row_column_controls
+            if show_row_column_controls is not None
+            else (options.show_row_column_controls if options is not None else True)
+        )
+        gap = gap if gap is not None else (options.gap if options is not None else 2)
 
         js_kwargs: dict[str, Any] = {
             "position": position,
@@ -3193,6 +3268,15 @@ class MapLibreMap(
             },
         }
 
+    def _fetch_draw_data_blocking(self) -> dict:
+        """Internal blocking helper to request draw data from the frontend."""
+        self._call_js_method_ephemeral("getDrawData")
+        # Small delay to allow JS to update the trait
+        import time
+
+        time.sleep(0.1)
+        return self._draw_data or {"type": "FeatureCollection", "features": []}
+
     def get_draw_data(self) -> dict:
         """Get the current drawn features as GeoJSON.
 
@@ -3210,12 +3294,7 @@ class MapLibreMap(
             DeprecationWarning,
             stacklevel=2,
         )
-        self._call_js_method_ephemeral("getDrawData")
-        # Small delay to allow JS to update the trait
-        import time
-
-        time.sleep(0.1)
-        return self._draw_data or {"type": "FeatureCollection", "features": []}
+        return self._fetch_draw_data_blocking()
 
     @property
     def draw_data(self) -> dict:
@@ -3258,7 +3337,7 @@ class MapLibreMap(
                 "Install with: pip install anymap-ts[vector]"
             )
 
-        data = self.get_draw_data()
+        data = self._fetch_draw_data_blocking()
         if not data.get("features"):
             print("No features to save")
             return
