@@ -235,7 +235,9 @@ m
 | `add_viewshed(...)` | Compute and render 3D line-of-sight viewsheds over DEM grids |
 | `add_selection_control()` | Enable interactive Box/Lasso spatial selection syncing `selected_features` |
 | `add_tile_layer(url, name)` | Add an XYZ tile layer |
-| `layer(layer_id)` | Return a fluent `LayerHandle` for chaining visibility, opacity, filter, and paint |
+| `layer(layer_id)` / `layers` | Access fluent `LayerHandle` objects for chaining visibility, opacity, filter, zoom, and removal |
+| `remove_layer(layer_id)` | Unified removal dispatching across vectors, rasters, markers, DeckGL layers, entities, and point clouds |
+| `controls` / `deck` / `draw` / `lidar` / `animation` | Bound accessor namespaces grouping backend controls and layer operations |
 | `fly_to(lng, lat, zoom)` | Smoothly fly camera to a location |
 | `fit_bounds(bounds)` | Fit map viewport to `[west, south, east, north]` |
 | `set_visibility(layer, visible)` | Toggle layer visibility |
@@ -244,26 +246,56 @@ m
 | `to_html(filepath)` | Export to standalone HTML |
 | `to_image(filepath)` / `to_pdf(filepath)` | Render static PNG/JPEG/WEBP or PDF with cartographic overlays |
 
-## Fluent LayerHandle API
+## Fluent LayerHandle API & Bound Namespaces
 
-Every widget exposes `m.layer(name)` returning a `LayerHandle` (which compares equal to its string ID for backward compatibility):
+Every `add_*` method across all sixteen backends returns a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle` / `StreamLayerHandle`) that subclasses `str` for backwards compatibility while supporting fluent chaining, metadata inspection, lazy `zoom_to()`, and unified removal:
 
 ```python
-m = Map(center=[-122.4, 37.8], zoom=10)
-m.add_vector(gdf, name="parcels")
+from anymap_ts import ControlGridOptions, Map, RasterRenderOptions
 
-handle = m.layer("parcels")
-handle.set_opacity(0.6).set_paint("fill-color", "#2563eb").show()
+m = Map(center=[-122.4, 37.8], zoom=10)
+m.add_basemap("CartoDB.Positron")
+
+handle = (
+    m.add_vector(
+        gdf,
+        name="parcels",
+        color="value",
+        colormap="viridis",
+        tooltip=["name", "value"],
+        hover=True,
+    )
+    .set_opacity(0.7)
+    .show()
+)
 print(handle.exists, handle.config)
+handle.zoom_to()
+
+# Bound namespaces organize controls, overlays, drawing, LiDAR, and animation
+m.controls.add_layer_control(collapsed=False)
+m.controls.add_control_grid(
+    options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1)
+)
+m.draw.add_control()
+m.add_cog_layer(
+    "https://example.com/dem.tif",
+    name="dem",
+    options=RasterRenderOptions(colormap="terrain", opacity=0.8),
+)
+
+# Inspect or remove via m.layers or the handle directly
+print(list(m.layers))
 handle.remove()
 ```
+
+See [Unified API & Namespaces](api_ergonomics.md) for the full namespace availability matrix, declarative `Layer`/`Encoding` support, and standardized parameter conventions across all sixteen backends.
 
 !!! note "Popup and tooltip HTML escaping"
     Marker popups and tooltips on MapLibre, Leaflet, and OpenLayers escape HTML by default so untrusted text cannot execute script. If you intentionally pass rich HTML markup (such as `<b>San Francisco</b>`), pass `allow_html=True` to `add_marker(...)` to render sanitized HTML.
 
 ## Reactive Brushing & Async RPC Queries
 
-Subscribe to hover and selection traits or query rendered features asynchronously from Python:
+Subscribe to hover and selection traits or query rendered/source features asynchronously from Python (supported on both `MapLibreMap` and `MapboxMap`):
 
 ```python
 m.on_hover(lambda feat: print("Hovered:", feat.get("properties")))
@@ -271,6 +303,8 @@ m.on_select(lambda feats: print("Selected count:", len(feats)))
 
 # Inside an async notebook cell (Jupyter supports top-level await):
 rendered = await m.query_rendered_features_async(layers=["parcels"])
+layer_fc = await m.to_geojson_async("parcels")
+drawn_fc = await m.get_draw_data_async()
 snapshot_data_url = await m.get_canvas_data_url_async()
 ```
 
@@ -289,4 +323,4 @@ m.save("project.json")
 restored = Map.load("project.json")
 ```
 
-For deeper guides, see [Data Pipelines](data_pipelines.md), [Geospatial Analytics & OGC](geospatial_analytics.md), [Export, Projects & Linked Maps](export_and_projects.md), and [Web App Frameworks](webapps.md).
+For deeper guides, see [Unified API & Namespaces](api_ergonomics.md), [Data Pipelines](data_pipelines.md), [Geospatial Analytics & OGC](geospatial_analytics.md), [Export, Projects & Linked Maps](export_and_projects.md), and [Web App Frameworks](webapps.md).

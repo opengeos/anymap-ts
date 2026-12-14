@@ -19,6 +19,7 @@
 
 ## Features
 
+- **Fluent `LayerHandle` API & bound namespaces across all 16 backends**: Every `add_*` method returns a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`), paired with `m.layers`, unified `remove_layer()`, bound namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`), and typed `RasterRenderOptions` / `ControlGridOptions`
 - **Sixteen unified mapping engines** behind a consistent Python `anywidget` API (`MapLibreMap`, `MapboxMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `CesiumMap`, `KeplerGLMap`, `PotreeViewer`, `GeoLibreMap`, `GoogleMapsMap`, `RustGISMap`, `ArcGISMap`, `D3GeoMap`, `GlobeGLMap`, `AzureMapsMap`, `EChartsMap`)
 - **One-line `explore()` and declarative `MapSpec` grammar** accepting GeoDataFrames, pandas/Polars DataFrames, PyArrow Tables, DuckDB relations, xarray DataArrays, GeoJSON, and lists of coordinate dicts
 - **Full-geometry zero-copy GeoArrow binary transport** (`add_geoarrow` for Points, LineStrings, and extruded Polygons/MultiPolygons) plus local spatial vector tiling (`add_local_vector_tiles` or opt-in `add_vector(..., auto_vector_tile=True)` for datasets exceeding 50 MB)
@@ -61,6 +62,7 @@ pip install anymap-ts
 
 ```python
 import anymap_ts
+from anymap_ts import Map
 
 # One-line explorer
 m = anymap_ts.explore(
@@ -68,11 +70,19 @@ m = anymap_ts.explore(
     column="pop",
     tooltip=["name", "pop"],
 )
-m
+
+# Fluent LayerHandle & bound namespaces (works across all 16 backends)
+m2 = Map(center=[-122.4, 37.8], zoom=10)
+m2.add_basemap("CartoDB.Positron")
+layer = m2.add_vector(gdf, name="parcels", color="value", colormap="viridis", hover=True)
+layer.set_opacity(0.8).zoom_to()
+m2.controls.add_layer_control(collapsed=False)
+m2
 ```
 
 ## Explore Further
 
+- [Unified API & Namespaces](api_ergonomics.md) for fluent `LayerHandle`, bound namespaces (`controls`, `deck`, `draw`, `lidar`, `animation`), declarative styling, typed options, and async GL RPCs
 - [Quick Explore & Offline CLI](explore_and_offline.md) for `explore()`, `MapSpec`, and air-gapped `anymap-ts` CLI
 - [Usage Guide](usage.md) for core workflows across all sixteen backends
 - [Data Pipelines](data_pipelines.md) for full-geometry GeoArrow, automatic vector tiling, GeoParquet, and DuckDB SQL

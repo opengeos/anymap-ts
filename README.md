@@ -18,7 +18,8 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 
 ## Key Capabilities
 
-- **One-line `explore()` and declarative `MapSpec`**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in a single call, or compose JSON-serializable `MapSpec` / `Layer` / `Encoding` definitions.
+- **Fluent `LayerHandle` API & bound namespaces across all 16 backends**: Every `add_*` method returns a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`), paired with `m.layers`, unified `remove_layer()`, and organized namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`).
+- **One-line `explore()` and declarative styling**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in one call, or style layers declaratively with `MapSpec` / `Layer` / `Encoding`, `color=` / `colormap=` / `tooltip=` / `popup=` / `hover=True`, and typed `RasterRenderOptions` / `ControlGridOptions`.
 - **Sixteen unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, RustGIS, ArcGIS, D3-Geo, Globe.gl, Azure Maps, and Apache ECharts behind a shared `MapWidget` protocol (`recommend_backend()`).
 - **Zero-copy GeoArrow binary transport & local vector tiling**: Stream Points, LineStrings, and extruded Polygons/MultiPolygons directly over binary anywidget comm buffers (`add_geoarrow()`) with zero JSON round-tripping, and tile oversized local datasets (> 50 MB) via `add_local_vector_tiles()` or opt-in `add_vector(..., auto_vector_tile=True)`.
 - **Real-time streaming & interactive data workbench**: Render WebSocket, SSE, `AsyncIterator`, and Python-pushed feeds with bounded GPU ring buffers and trails (`add_stream_layer()`), inspect data with dockable Attribute Tables (`add_attribute_table()`), run DuckDB-Wasm spatial SQL (`add_sql_console()`, `add_geoparquet()`), search STAC catalogs (`add_stac_search()`), scrub 4D Zarr dimensions (`add_zarr_scrubber()`), and compute safe Python or WebGL GPU raster band math (`add_band_math_layer()`, `add_gpu_band_math()`).
@@ -83,25 +84,48 @@ m = anymap_ts.explore(cities, column="pop", cmap="viridis", tooltip=["name", "po
 m
 ```
 
-### MapLibre GL JS (Default)
+### Fluent Handles, Namespaces & Declarative Styling (All 16 Backends)
 
 ```python
-from anymap_ts import Map
+from anymap_ts import ControlGridOptions, Map, RasterRenderOptions
 
 m = Map(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("CartoDB.Positron")
-m.add_draw_control()
-m.add_layer_control()
+
+# Declarative styling + interactivity returns a chainable LayerHandle
+cities_layer = (
+    m.add_vector(
+        cities,
+        name="cities",
+        color="pop",
+        colormap="viridis",
+        tooltip=["name", "pop"],
+        hover=True,
+        legend=True,
+    )
+    .set_opacity(0.85)
+)
+
+# Organized namespaces for controls, deck.gl overlays, drawing, LiDAR, and animation
+m.controls.add_layer_control(collapsed=False)
+m.controls.add_control_grid(options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1))
+m.draw.add_control()
+m.add_cog_layer("https://example.com/dem.tif", name="dem", options=RasterRenderOptions(colormap="terrain", opacity=0.7))
+
+# Inspect live state, zoom lazily, or remove directly from the handle
+print(cities_layer.exists, cities_layer.config)
+cities_layer.zoom_to()
 m
 ```
 
-### Zero-Copy GeoArrow Binary Layers
+### Zero-Copy GeoArrow Binary Layers & DeckGL Namespace
 
 ```python
 from anymap_ts import DeckGLMap
 
 m = DeckGLMap(center=[-98.5, 39.8], zoom=4)
-m.add_geoarrow(
+m.add_basemap("CartoDB.DarkMatter")
+h = m.add_geoarrow(
     cities,
     name="us-cities",
     color_column="pop",
@@ -109,6 +133,9 @@ m.add_geoarrow(
     radius=8.0,
     tooltip_properties=["name", "pop"],
 )
+hm = m.deck.add_heatmap(cities, name="density", colormap="viridis")
+m.deck.update(hm, opacity=0.6)
+m.controls.add_layer_control()
 m
 ```
 
@@ -234,6 +261,16 @@ anymap-ts serve ./offline-assets --port 8765
 | `ANYMAP_MCP_WORKSPACE` | `anymap-ts-mcp` | Workspace directory confining MCP file reads/writes (defaults to current working directory) |
 | `ANYMAP_USE_CDN` | All `MapWidget` subclasses | Load code-split ESM bundles (`1`/`true`/`yes`/`on`) |
 | `ANYMAP_CDN_URL` | All `MapWidget` subclasses | Custom base URL for bundles (defaults to jsDelivr; point to `anymap-ts serve` for offline use) |
+
+## Documentation
+
+Browse full guides, notebooks, and API docs at <https://ts.anymap.dev>:
+
+- [Unified API & Namespaces](https://ts.anymap.dev/api_ergonomics/): fluent `LayerHandle`, bound namespaces (`controls`, `deck`, `draw`, `lidar`, `animation`), declarative styling, typed options, and async GL RPCs
+- [Choosing a Backend](https://ts.anymap.dev/backend_comparison/): capability matrix across all 16 engines and `recommend_backend()`
+- [Quick Explore & Offline CLI](https://ts.anymap.dev/explore_and_offline/): `explore()`, `MapSpec`, and air-gapped `anymap-ts` asset packs
+- [Data Pipelines](https://ts.anymap.dev/data_pipelines/) & [Streaming & Workbench](https://ts.anymap.dev/streaming_and_workbench/): GeoArrow, local vector tiles, DuckDB-Wasm SQL, live streams, and GPU band math
+- [MCP Server](https://ts.anymap.dev/mcp/): connecting Claude Desktop, Claude Code, Cursor, Antigravity, and VS Code via `anymap-ts-mcp`
 
 ## Development
 
