@@ -38,6 +38,9 @@ print(get_backend_capabilities("cesium"))
 
 | Feature | MapLibre | Mapbox | DeckGL | Cesium | Leaflet | OpenLayers | KeplerGL | Potree | GeoLibre | Google Maps | RustGIS | ArcGIS | D3-Geo | Globe.gl | Azure Maps | ECharts |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Fluent `LayerHandle` & Unified `remove_layer` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| Bound Namespaces | `controls`, `deck`, `draw`, `lidar`, `animation` | `controls`, `deck`, `draw`, `lidar`, `animation` | `controls`, `deck` | `controls` | `controls`, `draw` | `controls`, `draw` | App UI | App UI | App UI | `controls` | App UI | `controls` | `controls` | `controls` | `controls` | `controls` |
+| Async GL Feature RPCs (`*_async`) | Yes | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No |
 | Basemaps (`xyzservices`) | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | No (SVG) | Globe Textures | Yes | No (GeoJSON/SVG) |
 | GeoJSON / GeoDataFrame | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | Yes (+TopoJSON) | Yes (3D Extrude) | Yes | Yes (+Custom SVG) |
 | GeoArrow Binary Buffers | Yes | Yes | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No |

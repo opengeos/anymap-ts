@@ -17,6 +17,7 @@ nav = [
     { "Web App Frameworks" = "webapps.md" },
   ] },
   { "Guides" = [
+    { "Unified API & Namespaces" = "api_ergonomics.md" },
     { "Data Pipelines" = "data_pipelines.md" },
     { "Streaming & Data Workbench" = "streaming_and_workbench.md" },
     { "Geospatial Analytics & OGC" = "geospatial_analytics.md" },
@@ -205,8 +206,11 @@ nav = [
       { "cdn" = "cdn.md" },
       { "explore" = "explore.md" },
       { "handles" = "handles.md" },
+      { "namespaces" = "namespaces.md" },
+      { "options" = "options.md" },
       { "protocols" = "protocols.md" },
       { "styling" = "styling.md" },
+      { "typing" = "typing.md" },
       { "utils" = "utils.md" },
     ] },
     { "Backends" = [
