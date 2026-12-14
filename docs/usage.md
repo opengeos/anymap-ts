@@ -248,7 +248,7 @@ m
 
 ## Fluent LayerHandle API & Bound Namespaces
 
-Layer-creating `add_*` methods across all sixteen backends return a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle`, all `str` subclasses) or `StreamLayerHandle` (plain class, not a `str`), except style-switching basemaps (such as `GoogleMapsMap.add_basemap("satellite")`, which return `None`, or built-in style switches returning a plain `str`). `LayerHandle` supports fluent chaining, metadata inspection, lazy `zoom_to()`, and unified removal:
+Most layer-creating `add_*` methods across all sixteen backends return a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle`, all `str` subclasses) or `StreamLayerHandle` (returned by `add_stream_layer()`, a plain class rather than a `str`); exceptions include analytical helpers like `add_viewshed()` (returning a result dict) and style-switching basemaps (such as `GoogleMapsMap.add_basemap("satellite")`, which return `None`, or built-in style switches returning a plain `str`). `LayerHandle` supports fluent chaining, metadata inspection, lazy `zoom_to()`, and unified removal:
 
 ```python
 from anymap_ts import ControlGridOptions, Map, RasterRenderOptions
@@ -274,7 +274,7 @@ handle.zoom_to()
 # Bound namespaces organize controls, overlays, drawing, LiDAR, and animation
 m.controls.add_layer_control(collapsed=False)
 m.controls.add_grid(
-    options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1)
+    options=ControlGridOptions(default_controls=["north", "fullscreen"], rows=1)
 )
 m.draw.enable()
 m.add_cog_layer(

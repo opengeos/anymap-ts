@@ -18,7 +18,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 
 ## Key Capabilities
 
-- **Fluent `LayerHandle` API & bound namespaces**: Layer-creating `add_*` methods return a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`, except style-switching basemaps that switch the base style rather than adding a layer), paired with `m.layers`, unified `remove_layer()`, and organized namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`) on backends that expose them.
+- **Fluent `LayerHandle` API & bound namespaces**: Most layer-creating `add_*` methods return a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`; exceptions include `add_stream_layer()` returning `StreamLayerHandle`, analytical helpers like `add_viewshed()` returning a result dict, and style-switching basemaps), paired with `m.layers`, unified `remove_layer()`, and organized namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`) on backends that expose them.
 - **One-line `explore()` and declarative styling**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in one call, or style layers declaratively with `MapSpec` / `Layer` / `Encoding`, `color=` / `colormap=` / `tooltip=` / `popup=` / `hover=True`, and typed `RasterRenderOptions` / `ControlGridOptions`.
 - **Sixteen unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, RustGIS, ArcGIS, D3-Geo, Globe.gl, Azure Maps, and Apache ECharts behind a shared `MapWidget` protocol (`recommend_backend()`).
 - **Zero-copy GeoArrow binary transport & local vector tiling**: Stream Points, LineStrings, and extruded Polygons/MultiPolygons directly over binary anywidget comm buffers (`add_geoarrow()`) with zero JSON round-tripping, and tile oversized local datasets (> 50 MB) via `add_local_vector_tiles()` or opt-in `add_vector(..., auto_vector_tile=True)`.
@@ -120,7 +120,7 @@ cities_layer = (
 
 # Organized namespaces for controls, deck.gl overlays, drawing, LiDAR, and animation
 m.controls.add_layer_control(collapsed=False)
-m.controls.add_grid(options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1))
+m.controls.add_grid(options=ControlGridOptions(default_controls=["north", "fullscreen"], rows=1))
 m.draw.enable()
 m.add_cog_layer("https://example.com/dem.tif", name="dem", options=RasterRenderOptions(colormap="terrain", opacity=0.7))
 
@@ -148,7 +148,7 @@ h = m.add_geoarrow(
 heatmap_points = [
     {"coordinates": [c["lng"], c["lat"]], "weight": c["pop"]} for c in cities
 ]
-hm = m.deck.add_heatmap(heatmap_points, name="density", colormap="viridis")
+hm = m.deck.add_heatmap(heatmap_points, name="density", get_weight="weight", colormap="viridis")
 m.deck.update(hm, opacity=0.6)
 m.controls.add_layer_control()
 m

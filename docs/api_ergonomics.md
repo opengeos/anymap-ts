@@ -4,7 +4,7 @@ Every mapping backend in `anymap-ts` follows a consistent Python ergonomics laye
 
 ## Fluent Layer Handles (`LayerHandle`)
 
-Layer-creating `add_*` methods return a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle`, all `str` subclasses) or `StreamLayerHandle` (a plain object, not a `str`). Methods that switch a map's built-in base style instead of adding a tracked layer are exceptions: for example, `GoogleMapsMap.add_basemap("satellite")`, `MapboxMap.add_basemap("mapbox://...")`, and `GeoLibreMap.add_basemap("...style.json")` return `None`, while built-in style switches on `ArcGISMap`, `AzureMapsMap`, and `RustGISMap` (and registration-only `EChartsMap.add_svg_map()` calls without `values`) return a plain `str`. Control-adding methods such as `add_control_grid()` return `None`.
+Most layer-creating `add_*` methods return a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle`, all `str` subclasses) or `StreamLayerHandle` (returned by `add_stream_layer()`, a plain object rather than a `str`). Exceptions include analytical helpers like `add_viewshed()` (which returns a result dictionary), style-switching basemaps (for example `GoogleMapsMap.add_basemap("satellite")`, `MapboxMap.add_basemap("mapbox://...")`, and `GeoLibreMap.add_basemap("...style.json")` return `None`, while built-in style switches on `ArcGISMap`, `AzureMapsMap`, and `RustGISMap` and registration-only `EChartsMap.add_svg_map()` calls without `values` return a plain `str`), and control-adding methods such as `add_control_grid()` (which return `None`).
 
 Because `LayerHandle`, `VideoLayerHandle`, and `AnimationHandle` subclass `str`, they compare equal to their string layer ID, serialize cleanly to JSON, and work anywhere a plain `layer_id` string is accepted, while enabling fluent chaining and live metadata inspection:
 
@@ -65,7 +65,7 @@ m.controls.add("navigation")
 m.controls.add_layer_control(collapsed=False)
 m.deck.add_scatterplot(data=points, name="pts", get_radius=80)
 m.draw.enable()
-anim = m.animation.along_route(route_geojson, name="trip", duration=20000)
+anim = m.animation.along_route(route_geojson, animation_id="trip", duration=20000)
 m.animation.set_speed(anim, 2.0)
 
 # Standalone DeckGL: controls + extended deck namespace
@@ -150,7 +150,7 @@ cog_opts = RasterRenderOptions(
 m.add_cog_layer("https://example.com/dem.tif", name="dem", options=cog_opts)
 
 grid_opts = ControlGridOptions(
-    default_controls=["navigation", "fullscreen", "globe"],
+    default_controls=["north", "fullscreen", "globe"],
     collapsed=False,
     rows=1,
     gap=4,
@@ -162,7 +162,7 @@ Explicit keyword arguments always override fields on `options` when both are pro
 
 ## Standardized Parameters & Opacity Policy
 
-Across the sixteen backends, canonical parameter names are standardized while legacy aliases remain accepted on the APIs that support them (passing conflicting canonical + legacy aliases raises `ValueError`):
+Across the sixteen backends, canonical parameter names are standardized while legacy aliases remain accepted on the APIs that support them. Most methods raise `ValueError` when conflicting canonical and legacy aliases are both passed, while a few APIs give the canonical parameter precedence (for example, `CesiumMap.add_geojson` prefers `fit_bounds` over `fly_to`, and `MapLibreMap.add_choropleth` prefers `opacity` over `fill_opacity`):
 
 | Canonical Parameter | Legacy Aliases (Scoped by API) |
 |---|---|
@@ -174,8 +174,8 @@ Across the sixteen backends, canonical parameter names are standardized while le
 
 **Opacity behavior:**
 
-- `add_*` methods validate `opacity` in `[0.0, 1.0]` at creation time and raise `ValueError` for out-of-range values (with the backwards-compatible exception of `RustGISMap.add_tile_layer()`, which clamps opacity to `[0.0, 1.0]`).
-- `set_opacity()` on GL backends (`MapLibreMap`, `MapboxMap`) validates `[0.0, 1.0]`, while non-GL backends (`CesiumMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `GoogleMapsMap`, `ArcGISMap`, `AzureMapsMap`, `D3GeoMap`, `EChartsMap`, `GeoLibreMap`, `RustGISMap`, `PotreeViewer`) clamp dynamic updates to `[0.0, 1.0]` for backwards compatibility.
+- Most `add_*` methods with explicit opacity validation check `[0.0, 1.0]` at creation time and raise `ValueError` for out-of-range values (a few backwards-compatible or passthrough methods, such as `RustGISMap.add_tile_layer()` and `DeckGLMap.add_tile_layer()`, clamp or forward values directly).
+- `set_opacity()` on GL backends (`MapLibreMap`, `MapboxMap`) validates `[0.0, 1.0]`, while non-GL map backends (`CesiumMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `GoogleMapsMap`, `ArcGISMap`, `AzureMapsMap`, `D3GeoMap`, `EChartsMap`, `GeoLibreMap`, `RustGISMap`) clamp dynamic updates to `[0.0, 1.0]` for backwards compatibility (`PotreeViewer.set_opacity()` forwards the value unchanged).
 
 ## Async RPC Queries (MapLibre & Mapbox)
 
