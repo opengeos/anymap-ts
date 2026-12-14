@@ -457,13 +457,17 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             :class:`~anymap_ts.handles.LayerHandle` for the GeoJSON layer.
         """
         geojson = to_geojson(data)
-        bounds = get_bounds(geojson) if isinstance(geojson, dict) else None
+        resolved_fly_to = bool(fit_bounds) if fit_bounds is not None else bool(fly_to)
+        bounds = (
+            get_bounds(geojson)
+            if resolved_fly_to and isinstance(geojson, dict)
+            else None
+        )
         if isinstance(geojson, dict) and geojson.get("type") == "url":
             # Cesium's GeoJsonDataSource.load fetches a URL string itself.
             geojson = geojson["url"]
             bounds = None
         layer_id = name or self._next_id("geojson")
-        resolved_fly_to = bool(fit_bounds) if fit_bounds is not None else bool(fly_to)
 
         self.call_js_method(
             "addGeoJSON",

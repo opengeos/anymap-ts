@@ -18,7 +18,7 @@ from .basemaps import get_basemap_url
 from .handles import LayerHandle
 from .namespaces import AzureControlsNamespace
 from .typing import ControlPosition
-from .utils import get_bounds, load_feature_collection
+from .utils import load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -197,12 +197,12 @@ class AzureMapsMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         **kwargs: Any,
-    ) -> LayerHandle:
+    ) -> LayerHandle | str:
         """Apply a built-in Azure Maps style or add an xyzservices XYZ basemap layer."""
         normalized = str(basemap).strip().lower()
         if normalized in AZURE_MAPS_STYLES:
             self.set_style(normalized)
-            return LayerHandle(self, normalized)
+            return normalized
         url, _attr = get_basemap_url(basemap)
         return self.add_tile_layer(
             url,
@@ -231,7 +231,6 @@ class AzureMapsMap(MapWidget):
         """Add a GeoJSON layer (polygons, lines, and points) via ``atlas.source.DataSource``."""
         self._validate_opacity(fill_opacity, "fill_opacity")
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
         layer_id = name or self._next_id("geojson")
         self.call_js_method(
             "addGeoJSON",
@@ -248,16 +247,9 @@ class AzureMapsMap(MapWidget):
             popup=bool(popup),
             visible=bool(visible),
         )
-        meta: dict[str, Any] = {
-            "id": layer_id,
-            "type": "geojson",
-            "visible": bool(visible),
-        }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: meta,
+            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
         }
         return LayerHandle(self, layer_id)
 
@@ -308,7 +300,6 @@ class AzureMapsMap(MapWidget):
         else:
             fc = self._load_fc(data)
 
-        bounds = get_bounds(fc)
         layer_id = name or self._next_id("heatmap")
         self.call_js_method(
             "addHeatmap",
@@ -320,17 +311,14 @@ class AzureMapsMap(MapWidget):
             weightProperty=weight_property,
             visible=bool(visible),
         )
-        meta: dict[str, Any] = {
-            "id": layer_id,
-            "type": "heatmap",
-            "opacity": float(opacity),
-            "visible": bool(visible),
-        }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: meta,
+            layer_id: {
+                "id": layer_id,
+                "type": "heatmap",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
         return LayerHandle(self, layer_id)
 

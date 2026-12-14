@@ -592,12 +592,14 @@ class RustGISMap(MapWidget):
     # Basemaps & Tile Layers (XYZ, Vector, COG, PMTiles, WMS, Zarr)
     # -------------------------------------------------------------------------
 
-    def add_basemap(self, basemap: str = "OpenStreetMap", **kwargs: Any) -> LayerHandle:
+    def add_basemap(
+        self, basemap: str = "OpenStreetMap", **kwargs: Any
+    ) -> LayerHandle | str:
         """Add a built-in RustGIS backdrop or an ``xyzservices`` tile basemap."""
         key = basemap.strip().lower()
         if key in RUSTGIS_BASEMAPS:
             self.set_basemap(basemap)
-            return LayerHandle(self, RUSTGIS_BASEMAPS[key])
+            return RUSTGIS_BASEMAPS[key]
         url, attribution = get_basemap_url(basemap)
         layer_name = str(kwargs.pop("name", basemap))
         return self.add_tile_layer(
@@ -630,7 +632,7 @@ class RustGISMap(MapWidget):
         ``to_dict()``, and ``save_rgis()`` redact secret query parameters by
         default.
         """
-        self._validate_opacity(opacity)
+        clamped_opacity = max(0.0, min(1.0, float(opacity)))
         layer_id = name or self._next_id("tile")
         tiles = self._active_map().setdefault("tiles", [])
         tiles[:] = [t for t in tiles if t.get("name") != layer_id]
@@ -643,7 +645,7 @@ class RustGISMap(MapWidget):
             "tileSize": int(tile_size),
             "attribution": str(attribution),
             "visible": bool(visible),
-            "opacity": float(opacity),
+            "opacity": clamped_opacity,
         }
         if tms:
             tile_entry["tms"] = True
@@ -656,7 +658,7 @@ class RustGISMap(MapWidget):
                 "id": layer_id,
                 "type": f"tile:{kind}",
                 "url": url,
-                "opacity": float(opacity),
+                "opacity": clamped_opacity,
                 "visible": bool(visible),
             },
         }
@@ -801,7 +803,7 @@ class RustGISMap(MapWidget):
         }
         layers.append(layer_entry)
 
-        data_bounds = get_bounds(fc)
+        data_bounds = get_bounds(fc) if fit_bounds else None
         synced = False
         if fit_bounds and data_bounds:
             west, south, east, north = data_bounds
@@ -913,10 +915,9 @@ class RustGISMap(MapWidget):
         self._sync_project_trait()
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity in ``[0.0, 1.0]``."""
+        """Set layer opacity in ``[0.0, 1.0]`` (clamped for backwards compatibility)."""
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        val = float(opacity)
+        val = max(0.0, min(1.0, float(opacity)))
         amap = self._active_map()
         for lyr in amap.get("layers", []):
             if lyr.get("name") == lid:

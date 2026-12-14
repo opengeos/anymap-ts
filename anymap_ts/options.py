@@ -3,9 +3,42 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from .typing import ColormapName
+
+_T = TypeVar("_T")
+
+
+class _UnsetType:
+    """Sentinel type distinguishing an omitted argument from explicit ``None``."""
+
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+_UNSET = _UnsetType()
+
+
+def resolve_alias(
+    primary: _T | None,
+    legacy: _T | None,
+    primary_name: str,
+    legacy_name: str,
+    default: _T | None = None,
+) -> _T | None:
+    """Resolve a canonical parameter and its legacy alias with consistent conflict checks.
+
+    Raises:
+        ValueError: If both ``primary`` and ``legacy`` are supplied.
+    """
+    if primary is not None and legacy is not None:
+        raise ValueError(f"Pass either '{primary_name}' or '{legacy_name}', not both")
+    if primary is not None:
+        return primary
+    if legacy is not None:
+        return legacy
+    return default
 
 
 @dataclass

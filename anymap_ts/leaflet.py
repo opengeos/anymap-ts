@@ -199,7 +199,14 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         attribution: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add a basemap layer."""
+        """Add a basemap layer.
+
+        Args:
+            basemap: Name of basemap provider (e.g., "OpenStreetMap",
+                "CartoDB.Positron") or a tile URL.
+            attribution: Custom attribution text.
+            **kwargs: Additional options.
+        """
         try:
             url, default_attribution = get_basemap_url(basemap)
         except (ValueError, KeyError):
@@ -242,7 +249,20 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         tooltip: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add vector data to the map."""
+        """Add vector data to the map.
+
+        Supports GeoJSON dicts, GeoDataFrames, file paths, or GeoJSON URLs.
+
+        Args:
+            data: GeoJSON dict, GeoDataFrame, path to vector file, or URL.
+            style: Leaflet style properties.
+            name: Layer name.
+            fit_bounds: Whether to fit map to data bounds.
+            popup_properties: List of property names to show in popups,
+                or True to show all properties.
+            tooltip_property: Property name to use as tooltip text.
+            **kwargs: Additional layer options.
+        """
         from .explore import Layer as ExploreLayer
 
         if isinstance(data, ExploreLayer):
@@ -349,7 +369,18 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         tooltip: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add GeoJSON data to the map."""
+        """Add GeoJSON data to the map.
+
+        Args:
+            data: GeoJSON dict or URL to GeoJSON file.
+            style: Leaflet style properties.
+            name: Layer name.
+            fit_bounds: Whether to fit map to data bounds.
+            popup_properties: List of property names to show in popups,
+                or True to show all properties.
+            tooltip_property: Property name to use as tooltip text.
+            **kwargs: Additional layer options.
+        """
         return self.add_vector(
             data,
             style=style,
@@ -381,7 +412,17 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add an XYZ tile layer."""
+        """Add an XYZ tile layer.
+
+        Args:
+            url: Tile URL template with {x}, {y}, {z} placeholders.
+            name: Layer name.
+            attribution: Attribution text.
+            min_zoom: Minimum zoom level.
+            max_zoom: Maximum zoom level.
+            opacity: Layer opacity (0 to 1).
+            **kwargs: Additional options.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("tiles")
 
@@ -425,7 +466,21 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a WMS (Web Map Service) tile layer."""
+        """Add a WMS (Web Map Service) tile layer.
+
+        Args:
+            url: WMS service base URL.
+            layers: Comma-separated WMS layer names.
+            name: Layer name for the control.
+            format: Image format (e.g., "image/png", "image/jpeg").
+            transparent: Request transparent background.
+            attribution: Attribution text.
+            opacity: Layer opacity (0 to 1).
+            crs: Coordinate reference system (e.g., "EPSG:4326").
+            styles: WMS styles parameter.
+            version: WMS version string.
+            **kwargs: Additional WMS parameters.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("wms")
 
@@ -490,13 +545,23 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             self.call_js_method("removeLayer", lid)
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
-        """Set layer visibility."""
+        """Set layer visibility.
+
+        Args:
+            layer_id: Layer identifier.
+            visible: Whether layer should be visible.
+        """
         lid = str(layer_id)
         self._update_layer_meta(lid, visible=bool(visible))
         self.call_js_method("setVisibility", lid, visible)
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity."""
+        """Set layer opacity.
+
+        Args:
+            layer_id: Layer identifier.
+            opacity: Opacity value between 0 and 1.
+        """
         lid = str(layer_id)
         self._validate_opacity(opacity)
         self._update_layer_meta(lid, opacity=float(opacity))
@@ -634,7 +699,16 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         data: list[dict[str, Any]],
         name: str | None = None,
     ) -> LayerHandle:
-        """Add multiple markers as a layer group."""
+        """Add multiple markers as a layer group.
+
+        Each item in *data* should be a dict with at least ``lng`` and
+        ``lat`` keys.  Optional keys: ``popup``, ``tooltip``, ``iconUrl``,
+        ``iconSize``.
+
+        Args:
+            data: List of marker dicts.
+            name: Layer group name.
+        """
         layer_id = name or self._next_id("markers")
         self.call_js_method("addMarkers", data=data, name=layer_id)
         self._layers = {
@@ -674,7 +748,21 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         popup: str | None = None,
         tooltip: str | None = None,
     ) -> LayerHandle:
-        """Add a circle marker (fixed pixel radius) to the map."""
+        """Add a circle marker (fixed pixel radius) to the map.
+
+        Args:
+            lng: Longitude.
+            lat: Latitude.
+            radius: Radius in pixels.
+            name: Layer name.
+            color: Stroke color.
+            fill_color: Fill color (defaults to stroke color).
+            fill_opacity: Fill opacity.
+            weight: Stroke weight in pixels.
+            opacity: Stroke opacity.
+            popup: Popup HTML content.
+            tooltip: Tooltip text.
+        """
         layer_id = name or self._next_id("circle-marker")
         self.call_js_method(
             "addCircleMarker",
@@ -715,7 +803,21 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         popup: str | None = None,
         tooltip: str | None = None,
     ) -> LayerHandle:
-        """Add a geographic circle (radius in meters) to the map."""
+        """Add a geographic circle (radius in meters) to the map.
+
+        Args:
+            lng: Center longitude.
+            lat: Center latitude.
+            radius: Radius in meters.
+            name: Layer name.
+            color: Stroke color.
+            fill_color: Fill color (defaults to stroke color).
+            fill_opacity: Fill opacity.
+            weight: Stroke weight in pixels.
+            opacity: Stroke opacity.
+            popup: Popup HTML content.
+            tooltip: Tooltip text.
+        """
         layer_id = name or self._next_id("circle")
         self.call_js_method(
             "addCircle",
@@ -754,7 +856,19 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         tooltip: str | None = None,
         fit_bounds: bool = False,
     ) -> LayerHandle:
-        """Add a polyline to the map."""
+        """Add a polyline to the map.
+
+        Args:
+            coordinates: List of [lng, lat] pairs.
+            name: Layer name.
+            color: Line color.
+            weight: Line weight in pixels.
+            opacity: Line opacity.
+            dash_array: Dash pattern (e.g., "5 10").
+            popup: Popup HTML content.
+            tooltip: Tooltip text.
+            fit_bounds: Whether to fit map to polyline bounds.
+        """
         layer_id = name or self._next_id("polyline")
         coord_list = [list(c) for c in coordinates]
         kw: dict[str, Any] = {
@@ -802,7 +916,20 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         tooltip: str | None = None,
         fit_bounds: bool = False,
     ) -> LayerHandle:
-        """Add a polygon to the map."""
+        """Add a polygon to the map.
+
+        Args:
+            coordinates: List of [lng, lat] vertex pairs.
+            name: Layer name.
+            color: Stroke color.
+            fill_color: Fill color (defaults to stroke color).
+            fill_opacity: Fill opacity.
+            weight: Stroke weight in pixels.
+            opacity: Stroke opacity.
+            popup: Popup HTML content.
+            tooltip: Tooltip text.
+            fit_bounds: Whether to fit map to polygon bounds.
+        """
         layer_id = name or self._next_id("polygon")
         coord_list = [list(c) for c in coordinates]
         self.call_js_method(
@@ -846,7 +973,19 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         popup: str | None = None,
         tooltip: str | None = None,
     ) -> LayerHandle:
-        """Add a rectangle to the map."""
+        """Add a rectangle to the map.
+
+        Args:
+            bounds: Bounding box as (west, south, east, north).
+            name: Layer name.
+            color: Stroke color.
+            fill_color: Fill color (defaults to stroke color).
+            fill_opacity: Fill opacity.
+            weight: Stroke weight in pixels.
+            opacity: Stroke opacity.
+            popup: Popup HTML content.
+            tooltip: Tooltip text.
+        """
         layer_id = name or self._next_id("rectangle")
         norm_bounds = [float(b) for b in bounds]
         self.call_js_method(
@@ -887,7 +1026,15 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         *,
         visible: bool = True,
     ) -> LayerHandle:
-        """Add an image overlay to the map."""
+        """Add an image overlay to the map.
+
+        Args:
+            url: URL of the image to overlay.
+            bounds: Bounding box as (west, south, east, north).
+            name: Layer name.
+            opacity: Image opacity (0 to 1).
+            interactive: Whether the overlay responds to mouse events.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("image")
         norm_bounds = _normalize_bounds(bounds)
@@ -971,7 +1118,17 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         *,
         visible: bool = True,
     ) -> VideoLayerHandle:
-        """Add a video overlay to the map."""
+        """Add a video overlay to the map.
+
+        Args:
+            url: Video URL or list of URLs (for multiple formats).
+            bounds: Bounding box as (west, south, east, north).
+            name: Layer name.
+            opacity: Video opacity (0 to 1).
+            autoplay: Whether to autoplay the video.
+            loop: Whether to loop the video.
+            muted: Whether to mute the video.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("video")
         norm_bounds = _normalize_bounds(bounds)
@@ -1021,7 +1178,27 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         cmap: ColormapName | str | list[str] | None = None,
         visible: bool = True,
     ) -> LayerHandle:
-        """Add a heatmap layer."""
+        """Add a heatmap layer.
+
+        Accepts a list of ``[lng, lat]`` or ``[lng, lat, intensity]``
+        arrays, a GeoJSON FeatureCollection of Points, or a pandas/
+        geopandas DataFrame.
+
+        Args:
+            data: Heat data – list of [lng, lat, intensity?] arrays,
+                GeoJSON FeatureCollection, or DataFrame.
+            name: Layer name.
+            radius: Heatmap point radius in pixels.
+            blur: Blur radius in pixels.
+            max_zoom: Zoom level at which points reach full intensity.
+            max_val: Maximum point intensity.
+            min_opacity: Minimum opacity of heat points.
+            gradient: Custom color gradient as {stop: color} dict,
+                e.g. ``{0.4: "blue", 0.65: "lime", 1: "red"}``.
+            value_column: Column name for intensity (DataFrame input).
+            lat_column: Column name for latitude (DataFrame input).
+            lng_column: Column name for longitude (DataFrame input).
+        """
         if colormap is not None and cmap is not None and colormap != cmap:
             raise ValueError(
                 f"Conflicting colormap aliases: colormap={colormap!r}, cmap={cmap!r}"
@@ -1154,7 +1331,30 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         opacity: float | None = None,
         visible: bool = True,
     ) -> LayerHandle:
-        """Add an interactive choropleth layer."""
+        """Add an interactive choropleth layer.
+
+        Inspired by the `Leaflet Interactive Choropleth
+        <https://leafletjs.com/examples/choropleth/>`_ tutorial.
+
+        Args:
+            data: GeoJSON dict, GeoDataFrame, or path to vector file.
+            value_column: Property/column name containing numeric values.
+            name: Layer name.
+            colors: List of colors for the scale. Defaults to a
+                yellow-green-blue ramp.
+            thresholds: Breakpoints between colour classes.  If *None*,
+                equal-interval breaks are computed automatically.
+            n_classes: Number of classes when auto-computing thresholds.
+            fill_opacity: Polygon fill opacity.
+            line_color: Polygon border color.
+            line_weight: Border weight in pixels.
+            line_opacity: Border opacity.
+            popup_properties: Properties to show in popups (list or True).
+            tooltip_property: Property for hover tooltip text.
+            fit_bounds: Whether to fit map to data bounds.
+            legend_title: Title for the legend (shows legend if provided).
+            legend_position: Legend position on the map.
+        """
         if name is not None and layer_id is not None and name != layer_id:
             raise ValueError("Provide either 'name' or 'layer_id', not both")
         if value_column is not None and column is not None and value_column != column:
@@ -1202,7 +1402,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             n = len(colors) if colors else effective_n
             thresholds = _compute_thresholds(values, n)
 
-        bounds = get_bounds(geojson)
+        bounds = get_bounds(geojson) if fit_bounds else None
         kw: dict[str, Any] = {
             "data": geojson,
             "name": resolved_id,
@@ -1299,7 +1499,19 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         colors: list[str] | None = None,
         legend_dict: dict[str, str] | None = None,
     ) -> None:
-        """Add a custom legend to the map."""
+        """Add a custom legend to the map.
+
+        Accepts either ``items`` (list of ``{"color": ..., "label": ...}`` dicts)
+        or parallel ``labels`` and ``colors`` lists matching ``MapLibreMap.add_legend``.
+
+        Args:
+            items: List of ``{"color": ..., "label": ...}`` legend entries.
+            title: Optional legend title.
+            name: Legend identifier.
+            position: Corner position (e.g., ``'bottomright'``).
+            labels: Parallel list of legend labels (used when ``items`` is None).
+            colors: Parallel list of legend colors (used when ``items`` is None).
+        """
         if items is None:
             if legend_dict is not None:
                 items = [
@@ -1334,7 +1546,11 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         }
 
     def remove_legend(self, name: str = "legend") -> None:
-        """Remove a legend."""
+        """Remove a legend.
+
+        Args:
+            name: Legend identifier.
+        """
         self.call_js_method("removeLegend", name)
         key = f"legend-{name}"
         if key in self._controls:
@@ -1359,7 +1575,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         """Add a clustered point layer to the Leaflet map."""
         layer_id = name or self._next_id("cluster")
         geojson = load_feature_collection(data)
-        bounds = get_bounds(geojson)
+        bounds = get_bounds(geojson) if fit_bounds else None
         self.call_js_method(
             "addClusterLayer",
             name=layer_id,

@@ -235,6 +235,11 @@ class TestMapboxParity:
             )
         with pytest.raises(ValueError, match="name.*colorbar_id"):
             m.add_colorbar(name="a", colorbar_id="b")
+        with pytest.raises(ValueError, match="colormap.*cmap"):
+            m.add_choropleth(
+                SAMPLE_POLYGONS, "value", colormap="plasma", cmap="viridis"
+            )
+        assert m.add_basemap("mapbox://styles/mapbox/dark-v11") is None
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             m.get_draw_data()
@@ -354,6 +359,11 @@ class TestDeckGLParity:
             m.add_marker(-122.4, 37.8, name="a", marker_id="b")
         with pytest.raises(ValueError):
             m.add_colorbar(colormap="viridis", cmap="plasma")
+        with pytest.raises(ValueError, match="red"):
+            m.add_heatmap_layer(
+                data=[{"coordinates": [-122.4, 37.8]}],
+                colormap=["red", "blue"],
+            )
 
         m.controls.add_legend(items=[{"label": "A", "color": "#fff"}], name="leg1")
         assert "leg1" in m.controls.names
@@ -528,9 +538,11 @@ class TestCesiumParity:
         assert isinstance(h_ov, LayerHandle)
         assert h_ov.exists
 
-        h_geo = m.add_geojson(SAMPLE_POINTS, name="pts", fit_bounds=False)
+        h_geo = m.add_geojson(SAMPLE_POINTS, name="pts", fit_bounds=True)
         assert isinstance(h_geo, LayerHandle)
         assert h_geo.config is not None and "bounds" in h_geo.config
+        h_geo_nofit = m.add_geojson(SAMPLE_POINTS, name="pts2", fit_bounds=False)
+        assert h_geo_nofit.config is not None and "bounds" not in h_geo_nofit.config
         h_geo.remove()
         assert m._js_calls[-1]["method"] == "removeDataSource"
 
@@ -568,9 +580,8 @@ class TestGoogleMapsParity:
         assert isinstance(m.controls, SimpleControlsNamespace)
         assert m.controls is m.controls
 
-        h_base = m.add_basemap("satellite")
-        assert isinstance(h_base, LayerHandle)
-        assert h_base == "satellite"
+        assert m.add_basemap("satellite") is None
+        assert m.map_type == "satellite"
 
         h_geo = m.add_geojson(SAMPLE_POINTS, name="pts", visible=False)
         assert isinstance(h_geo, LayerHandle)
@@ -622,6 +633,9 @@ class TestArcGISParity:
         h_geo.set_opacity(0.4).hide()
         assert h_geo.config["opacity"] == 0.4
         assert h_geo.config["visible"] is False
+        # Clamping backwards compatibility
+        m.set_opacity("pts", 1.5)
+        assert h_geo.config["opacity"] == 1.0
 
         h_pin = m.add_marker(-122.4, 37.8, name="apin")
         assert isinstance(h_pin, LayerHandle)
@@ -647,7 +661,7 @@ class TestAzureMapsParity:
 
         h_geo = m.add_geojson(SAMPLE_POINTS, name="pts")
         assert isinstance(h_geo, LayerHandle)
-        assert h_geo.config is not None and "bounds" in h_geo.config
+        assert h_geo.config is not None
         h_geo.set_opacity(0.5).hide()
         assert h_geo.config["opacity"] == 0.5
         assert h_geo.config["visible"] is False
@@ -690,6 +704,7 @@ class TestD3GeoParity:
             column="value",
             layer_id="ch1",
             colormap="plasma",
+            fit_bounds=True,
             visible=False,
         )
         assert isinstance(h_ch, LayerHandle)
@@ -699,6 +714,8 @@ class TestD3GeoParity:
         assert "bounds" in h_ch.config
         h_ch.show().set_opacity(0.75)
         assert h_ch.config["opacity"] == 0.75
+        m.set_opacity("ch1", -0.5)
+        assert h_ch.config["opacity"] == 0.0
 
         h_pin = m.add_marker(-122.4, 37.8, name="d3pin")
         assert isinstance(h_pin, LayerHandle)
@@ -741,7 +758,7 @@ class TestGlobeGLParity:
         )
         assert isinstance(h_ch, LayerHandle)
         assert h_ch == "gch"
-        assert h_ch.config is not None and "bounds" in h_ch.config
+        assert h_ch.config is not None
 
         h_pin = m.add_marker(-122.4, 37.8, name="glpin")
         assert isinstance(h_pin, LayerHandle)
@@ -776,7 +793,7 @@ class TestEChartsParity:
         )
         assert isinstance(h_ch, LayerHandle)
         assert h_ch == "ech"
-        assert h_ch.config is not None and "bounds" in h_ch.config
+        assert h_ch.config is not None
         h_ch.hide()
         assert h_ch.config["visible"] is False
 
@@ -835,8 +852,13 @@ class TestGeoLibreParity:
 
         m.set_filter("pts", filter=["==", "name", "San Francisco"])
         assert h_geo.config["filter"] == ["==", "name", "San Francisco"]
+        m.set_filter("pts", None)
+        assert h_geo.config["filter"] is None
+        with pytest.raises(TypeError, match="missing required argument"):
+            m.set_filter("pts")
         with pytest.raises(ValueError):
             m.set_filter("pts", ["==", "a", 1], filter=["==", "b", 2])
+        assert m.add_basemap("https://example.com/style.json") is None
 
         h_cog = m.add_cog_layer(
             "https://example.com/dem.tif",
@@ -855,21 +877,25 @@ class TestGeoLibreParity:
 class TestRustGISParity:
     def test_handles_aliases_bounds_and_sync(self):
         m = RustGISMap()
-        h_base = m.add_basemap("Midnight")
-        assert isinstance(h_base, LayerHandle)
-        assert h_base == "Midnight"
+        base_res = m.add_basemap("Midnight")
+        assert base_res == "Midnight"
+        assert not isinstance(base_res, LayerHandle)
+        assert m.basemap == "Midnight"
 
         h_pm = m.add_pmtiles_layer("https://example.com/data.pmtiles", layer_id="pm1")
         assert isinstance(h_pm, LayerHandle)
         assert h_pm == "pm1"
         assert h_pm.exists
 
-        h_geo = m.add_geojson(SAMPLE_POINTS, name="pts", fit_bounds=False)
+        h_geo = m.add_geojson(SAMPLE_POINTS, name="pts", fit_bounds=True)
         assert isinstance(h_geo, LayerHandle)
         assert h_geo.config is not None and "bounds" in h_geo.config
         h_geo.set_opacity(0.4).hide()
         assert h_geo.config["opacity"] == 0.4
         assert h_geo.config["visible"] is False
+        # Clamping backwards compatibility
+        m.set_opacity("pts", 1.5)
+        assert h_geo.config["opacity"] == 1.0
 
         h_hm = m.add_heatmap([[-122.4, 37.8, 1.0]], name="rhm", colormap="Viridis")
         assert isinstance(h_hm, LayerHandle)
@@ -945,11 +971,18 @@ class TestPotreeParity:
         assert not h_ann.exists
 
         h_box = m.add_clip_box([0, 0, 0], [10, 10, 10], name="box1")
+        h_box2 = m.add_clip_box([5, 5, 5], [10, 10, 10], name="box2")
+        m.set_clip_mode("clip_inside")
         assert isinstance(h_box, LayerHandle)
         assert h_box.exists
         assert h_box.config is not None
         h_box.remove()
         assert not h_box.exists
+        assert h_box2.exists
+        assert m._js_calls[-1]["method"] == "setClipMode"
+        assert m._js_calls[-1]["kwargs"]["mode"] == "clip_inside"
+        h_box2.remove()
+        assert not h_box2.exists
 
         h_pc.remove()
         assert not h_pc.exists

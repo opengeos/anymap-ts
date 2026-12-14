@@ -737,6 +737,7 @@ class PotreeViewer(MapWidget):
                 self.call_js_method("clearClipBoxes")
                 for box in remaining_boxes:
                     self.call_js_method("addClipBox", **box)
+                self.call_js_method("setClipMode", mode=self.clip_mode)
 
     def _update_stored_material(
         self, patch: dict[str, Any], name: str | None = None

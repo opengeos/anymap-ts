@@ -36,7 +36,7 @@ from .namespaces import (
     MapboxControlsNamespace,
 )
 from .ogc import OGCMixin
-from .options import ControlGridOptions, RasterRenderOptions
+from .options import ControlGridOptions, RasterRenderOptions, resolve_alias
 from .styling import (
     normalize_colormap_colors,
     normalize_colormap_stops,
@@ -53,8 +53,6 @@ from .utils import (
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
-
-_UNSET: Any = object()
 
 
 def get_mapbox_token() -> str:
@@ -193,47 +191,47 @@ class MapboxMap(
     @property
     def deck(self) -> DeckNamespace:
         """Bound accessor for deck.gl overlay layers (``m.deck.*``)."""
-        ns = self.__dict__.get("_deck_ns")
+        ns: DeckNamespace | None = self.__dict__.get("_deck_ns")
         if ns is None:
             ns = DeckNamespace(self)
             self.__dict__["_deck_ns"] = ns
-        return ns  # type: ignore[no-any-return]
+        return ns
 
     @property
     def controls(self) -> MapboxControlsNamespace:
         """Bound accessor for map controls, legends, and UI panels (``m.controls.*``)."""
-        ns = self.__dict__.get("_controls_ns")
+        ns: MapboxControlsNamespace | None = self.__dict__.get("_controls_ns")
         if ns is None:
             ns = MapboxControlsNamespace(self)
             self.__dict__["_controls_ns"] = ns
-        return ns  # type: ignore[no-any-return]
+        return ns
 
     @property
     def draw(self) -> DrawNamespace:
         """Bound accessor for drawing controls and drawn features (``m.draw.*``)."""
-        ns = self.__dict__.get("_draw_ns")
+        ns: DrawNamespace | None = self.__dict__.get("_draw_ns")
         if ns is None:
             ns = DrawNamespace(self)
             self.__dict__["_draw_ns"] = ns
-        return ns  # type: ignore[no-any-return]
+        return ns
 
     @property
     def lidar(self) -> LidarNamespace:
         """Bound accessor for LiDAR point cloud layers and controls (``m.lidar.*``)."""
-        ns = self.__dict__.get("_lidar_ns")
+        ns: LidarNamespace | None = self.__dict__.get("_lidar_ns")
         if ns is None:
             ns = LidarNamespace(self)
             self.__dict__["_lidar_ns"] = ns
-        return ns  # type: ignore[no-any-return]
+        return ns
 
     @property
     def animation(self) -> AnimationNamespace:
         """Bound accessor for route animations (``m.animation.*``)."""
-        ns = self.__dict__.get("_animation_ns")
+        ns: AnimationNamespace | None = self.__dict__.get("_animation_ns")
         if ns is None:
             ns = AnimationNamespace(self)
             self.__dict__["_animation_ns"] = ns
-        return ns  # type: ignore[no-any-return]
+        return ns
 
     def set_access_token(self, token: str) -> None:
         """Set the Mapbox access token.
@@ -252,7 +250,7 @@ class MapboxMap(
         basemap: str = "mapbox://styles/mapbox/streets-v12",
         attribution: str | None = None,
         **kwargs,
-    ) -> LayerHandle:
+    ) -> LayerHandle | None:
         """Add a basemap layer.
 
         For Mapbox styles, use the style URL format:
@@ -269,11 +267,15 @@ class MapboxMap(
             basemap: Mapbox style URL or XYZ tile URL.
             attribution: Custom attribution text.
             **kwargs: Additional options.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` when an XYZ basemap layer is
+            added, or ``None`` when switching the map style to a ``mapbox://`` URL.
         """
         # If it's a Mapbox style URL, set it as the map style
         if basemap.startswith("mapbox://"):
             self.style = basemap
-            return self.layer(basemap)
+            return None
 
         # Otherwise, treat as XYZ tile URL
         try:
@@ -523,7 +525,16 @@ class MapboxMap(
         hover: bool = False,
         **kwargs,
     ) -> LayerHandle:
-        """Add GeoJSON data to the map."""
+        """Add GeoJSON data to the map.
+
+        Args:
+            data: GeoJSON dict or URL to GeoJSON file.
+            layer_type: Mapbox layer type.
+            paint: Mapbox paint properties.
+            name: Layer name.
+            fit_bounds: Whether to fit map to data bounds.
+            **kwargs: Additional layer options.
+        """
         return self.add_vector(
             data,
             layer_type=layer_type,
@@ -870,28 +881,54 @@ class MapboxMap(
         self,
         url: str,
         name: str | None = None,
-        opacity: float = _UNSET,
-        visible: bool = _UNSET,
-        debug: bool = _UNSET,
-        debug_opacity: float = _UNSET,
-        max_error: float = _UNSET,
-        fit_bounds: bool = _UNSET,
-        before_id: str | None = _UNSET,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        debug: bool | None = None,
+        debug_opacity: float | None = None,
+        max_error: float | None = None,
+        fit_bounds: bool | None = None,
+        before_id: str | None = None,
         *,
         options: RasterRenderOptions | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add a Cloud Optimized GeoTIFF (COG) layer using deck.gl-raster."""
+        """Add a Cloud Optimized GeoTIFF (COG) layer using deck.gl-raster.
+
+        This method renders COG files directly in the browser using GPU-accelerated
+        deck.gl rendering with automatic reprojection support.
+
+        Args:
+            url: URL to the Cloud Optimized GeoTIFF file.
+            name: Layer ID. If None, auto-generated.
+            opacity: Layer opacity (0-1).
+            visible: Whether layer is visible.
+            debug: Show reprojection mesh for debugging.
+            debug_opacity: Opacity of debug mesh (0-1).
+            max_error: Maximum reprojection error in pixels. Lower values
+                create denser mesh for better accuracy.
+            fit_bounds: Whether to fit map to COG bounds after loading.
+            before_id: ID of layer to insert before.
+            **kwargs: Additional COGLayer props.
+
+        Example:
+            >>> from anymap_ts import MapboxMap
+            >>> m = MapboxMap()
+            >>> m.add_cog_layer(
+            ...     "https://example.com/landcover.tif",
+            ...     name="landcover",
+            ...     opacity=0.8
+            ... )
+        """
         opts = options or RasterRenderOptions()
-        eff_opacity = opts.opacity if opacity is _UNSET else opacity
-        eff_visible = opts.visible if visible is _UNSET else visible
-        eff_debug = opts.debug if debug is _UNSET else debug
+        eff_opacity = opts.opacity if opacity is None else opacity
+        eff_visible = opts.visible if visible is None else visible
+        eff_debug = opts.debug if debug is None else debug
         eff_debug_opacity = (
-            opts.debug_opacity if debug_opacity is _UNSET else debug_opacity
+            opts.debug_opacity if debug_opacity is None else debug_opacity
         )
-        eff_max_error = opts.max_error if max_error is _UNSET else max_error
-        eff_fit_bounds = opts.fit_bounds if fit_bounds is _UNSET else fit_bounds
-        eff_before_id = opts.before_id if before_id is _UNSET else before_id
+        eff_max_error = opts.max_error if max_error is None else max_error
+        eff_fit_bounds = opts.fit_bounds if fit_bounds is None else fit_bounds
+        eff_before_id = opts.before_id if before_id is None else before_id
         self._validate_opacity(eff_opacity)
         layer_id = name or self._next_id("cog")
 
@@ -1037,7 +1074,32 @@ class MapboxMap(
         before_id: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add a PMTiles layer for efficient vector or raster tile serving."""
+        """Add a PMTiles layer for efficient vector or raster tile serving.
+
+        When no style is provided for vector PMTiles, the method automatically
+        discovers all source layers from the PMTiles metadata and renders each
+        one with a distinct color. Geometry types from the metadata determine
+        the layer type: Polygon becomes fill, LineString becomes line, and
+        Point becomes circle. For text labels and icons, use the symbol layer
+        type with layout properties like text-field and icon-image.
+
+        Args:
+            url: URL to the PMTiles file.
+            layer_id: Layer identifier. If None, auto-generated.
+            style: Layer style configuration. If None and source_type is
+                "vector", auto-discovers all source layers with distinct colors.
+            opacity: Layer opacity (0-1).
+            visible: Whether layer is initially visible.
+            fit_bounds: Whether to fit map to layer bounds after loading.
+            source_type: Source type - "vector" or "raster".
+            prefix: Prefix for auto-discovered layer names in the layer
+                control. Defaults to empty string (no prefix).
+            popup: Configure popups on click. Accepts "all" or True (all
+                properties), a list of property names, or an HTML template
+                string with {property_name} placeholders. Defaults to None
+                (no popup).
+            **kwargs: Additional layer options.
+        """
         if name is not None and layer_id is not None and name != layer_id:
             raise ValueError("Provide either 'name' or 'layer_id', not both")
         self._validate_opacity(opacity)
@@ -1095,7 +1157,15 @@ class MapboxMap(
 
     @property
     def pmtiles_styles(self) -> dict[str, list[dict[str, Any]]]:
-        """Get auto-discovered PMTiles layer styles."""
+        """Get auto-discovered PMTiles layer styles.
+
+        Returns a dict keyed by layer_id, where each value is a list of
+        sub-layer dicts containing: id, sourceLayer, geometryType, color,
+        type, and paint.
+
+        Returns:
+            Dict mapping layer IDs to lists of sub-layer style dicts.
+        """
         return dict(self._pmtiles_styles)
 
     def remove_pmtiles_layer(self, layer_id: str) -> None:
@@ -1143,7 +1213,17 @@ class MapboxMap(
         before_id: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add a generic layer to the map."""
+        """Add a generic layer to the map.
+
+        Args:
+            layer_id: Unique layer identifier.
+            layer_type: Mapbox layer type.
+            source: Source ID or source configuration dict.
+            paint: Paint properties.
+            layout: Layout properties.
+            before_id: ID of layer to insert before.
+            **kwargs: Additional layer options.
+        """
         layer_config = {
             "id": layer_id,
             "type": layer_type,
@@ -1202,17 +1282,17 @@ class MapboxMap(
     def add_control_grid(
         self,
         position: ControlPosition = "top-right",
-        default_controls: list[str] | None = _UNSET,
-        exclude: list[str] | None = _UNSET,
-        rows: int | None = _UNSET,
-        columns: int | None = _UNSET,
-        collapsed: bool | None = _UNSET,
-        collapsible: bool | None = _UNSET,
-        title: str | None = _UNSET,
-        show_row_column_controls: bool | None = _UNSET,
-        gap: int | None = _UNSET,
-        basemap_style_url: str | None = _UNSET,
-        exclude_layers: list[str] | None = _UNSET,
+        default_controls: list[str] | None = None,
+        exclude: list[str] | None = None,
+        rows: int | None = None,
+        columns: int | None = None,
+        collapsed: bool | None = None,
+        collapsible: bool | None = None,
+        title: str | None = None,
+        show_row_column_controls: bool | None = None,
+        gap: int | None = None,
+        basemap_style_url: str | None = None,
+        exclude_layers: list[str] | None = None,
         *,
         options: ControlGridOptions | None = None,
         **kwargs,
@@ -1220,37 +1300,25 @@ class MapboxMap(
         """Add a ControlGrid with all default tools or a custom subset."""
         opts = options or ControlGridOptions()
         eff_default_controls = (
-            opts.default_controls
-            if default_controls is _UNSET or default_controls is None
-            else default_controls
+            opts.default_controls if default_controls is None else default_controls
         )
-        eff_exclude = opts.exclude if exclude is _UNSET or exclude is None else exclude
-        eff_rows = opts.rows if rows is _UNSET or rows is None else rows
-        eff_columns = opts.columns if columns is _UNSET or columns is None else columns
-        eff_collapsed = (
-            opts.collapsed if collapsed is _UNSET or collapsed is None else collapsed
-        )
-        eff_collapsible = (
-            opts.collapsible
-            if collapsible is _UNSET or collapsible is None
-            else collapsible
-        )
-        eff_title = opts.title if title is _UNSET or title is None else title
+        eff_exclude = opts.exclude if exclude is None else exclude
+        eff_rows = opts.rows if rows is None else rows
+        eff_columns = opts.columns if columns is None else columns
+        eff_collapsed = opts.collapsed if collapsed is None else collapsed
+        eff_collapsible = opts.collapsible if collapsible is None else collapsible
+        eff_title = opts.title if title is None else title
         eff_show_rc = (
             opts.show_row_column_controls
-            if show_row_column_controls is _UNSET or show_row_column_controls is None
+            if show_row_column_controls is None
             else show_row_column_controls
         )
-        eff_gap = opts.gap if gap is _UNSET or gap is None else gap
+        eff_gap = opts.gap if gap is None else gap
         eff_basemap_style_url = (
-            opts.basemap_style_url
-            if basemap_style_url is _UNSET or basemap_style_url is None
-            else basemap_style_url
+            opts.basemap_style_url if basemap_style_url is None else basemap_style_url
         )
         eff_exclude_layers = (
-            opts.exclude_layers
-            if exclude_layers is _UNSET or exclude_layers is None
-            else exclude_layers
+            opts.exclude_layers if exclude_layers is None else exclude_layers
         )
 
         js_kwargs: dict[str, Any] = {
@@ -1637,7 +1705,7 @@ class MapboxMap(
         self,
         data: Any,
         column: str,
-        cmap: ColormapName | str = "viridis",
+        cmap: ColormapName | str | None = None,
         classification: ClassificationMethod = "quantile",
         k: int = 5,
         breaks: list[float] | None = None,
@@ -1664,17 +1732,15 @@ class MapboxMap(
             get_choropleth_colors,
         )
 
-        if name is not None and layer_id is not None and name != layer_id:
-            raise ValueError("Provide either 'name' or 'layer_id', not both")
-        if colormap is not None and cmap != "viridis" and colormap != cmap:
-            raise ValueError(
-                f"Conflicting colormap aliases: colormap={colormap!r}, cmap={cmap!r}"
-            )
-        effective_cmap = colormap if colormap is not None else cmap
+        layer_name = resolve_alias(name, layer_id, "name", "layer_id") or self._next_id(
+            "choropleth"
+        )
+        effective_cmap = (
+            resolve_alias(colormap, cmap, "colormap", "cmap", default="viridis")
+            or "viridis"
+        )
         effective_opacity = opacity if opacity is not None else fill_opacity
         self._validate_opacity(effective_opacity)
-
-        layer_name = name or layer_id or self._next_id("choropleth")
 
         geojson = to_geojson(data)
 

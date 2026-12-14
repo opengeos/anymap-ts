@@ -11,7 +11,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from .handles import AnimationHandle, GeoPhotoControlHandle, LayerHandle
 from .mixins.data_pipeline import DataPipelineMixin
@@ -19,6 +19,31 @@ from .mixins.deck_overlay import GLDeckOverlayMixin
 from .mixins.gl_controls import GLControlsMixin
 from .options import ControlGridOptions
 from .typing import ColormapName, ControlPosition
+
+if TYPE_CHECKING:
+    from .arcgis import ArcGISMap
+    from .azuremaps import AzureMapsMap
+    from .deckgl import DeckGLMap
+    from .echarts import EChartsMap
+    from .leaflet import LeafletMap
+    from .mapbox import MapboxMap
+    from .maplibre import MapLibreMap
+    from .openlayers import OpenLayersMap
+
+
+class _LayerControlWidget(Protocol):
+    _controls: Any
+
+    def add_layer_control(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+class _LegendControlWidget(_LayerControlWidget, Protocol):
+    def add_legend(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+class _SimpleControlWidget(_LegendControlWidget, Protocol):
+    def remove_legend(self, *args: Any, **kwargs: Any) -> Any: ...
+
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -44,8 +69,8 @@ class DeckNamespace:
     ``m.deck.add_heatmap(...)`` vs ``m.add_heatmap(...)``).
     """
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: MapLibreMap | MapboxMap | DeckGLMap) -> None:
+        self._map: MapLibreMap | MapboxMap | DeckGLMap = map_widget
 
     @property
     def layers(self) -> list[LayerHandle]:
@@ -69,10 +94,7 @@ class DeckNamespace:
         **kwargs: Any,
     ) -> LayerHandle:
         """Add a generic deck.gl layer by class name."""
-        return cast(
-            LayerHandle,
-            self._map.add_deckgl_layer(layer_type, data, name=name, **kwargs),
-        )
+        return self._map.add_deckgl_layer(layer_type, data, name=name, **kwargs)
 
     def add_scatterplot(
         self,
@@ -93,25 +115,22 @@ class DeckNamespace:
         **kwargs: Any,
     ) -> LayerHandle:
         """Add a deck.gl ScatterplotLayer."""
-        return cast(
-            LayerHandle,
-            self._map.add_scatterplot_layer(
-                data,
-                name=name,
-                get_position=get_position,
-                get_radius=get_radius,
-                get_fill_color=get_fill_color,
-                get_line_color=get_line_color,
-                radius_scale=radius_scale,
-                radius_min_pixels=radius_min_pixels,
-                radius_max_pixels=radius_max_pixels,
-                line_width_min_pixels=line_width_min_pixels,
-                stroked=stroked,
-                filled=filled,
-                pickable=pickable,
-                opacity=opacity,
-                **kwargs,
-            ),
+        return self._map.add_scatterplot_layer(
+            data,
+            name=name,
+            get_position=get_position,
+            get_radius=get_radius,
+            get_fill_color=get_fill_color,
+            get_line_color=get_line_color,
+            radius_scale=radius_scale,
+            radius_min_pixels=radius_min_pixels,
+            radius_max_pixels=radius_max_pixels,
+            line_width_min_pixels=line_width_min_pixels,
+            stroked=stroked,
+            filled=filled,
+            pickable=pickable,
+            opacity=opacity,
+            **kwargs,
         )
 
     def add_arc(
@@ -130,22 +149,19 @@ class DeckNamespace:
         **kwargs: Any,
     ) -> LayerHandle:
         """Add a deck.gl ArcLayer."""
-        return cast(
-            LayerHandle,
-            self._map.add_arc_layer(
-                data,
-                name=name,
-                get_source_position=get_source_position,
-                get_target_position=get_target_position,
-                get_source_color=get_source_color,
-                get_target_color=get_target_color,
-                get_width=get_width,
-                get_height=get_height,
-                great_circle=great_circle,
-                pickable=pickable,
-                opacity=opacity,
-                **kwargs,
-            ),
+        return self._map.add_arc_layer(
+            data,
+            name=name,
+            get_source_position=get_source_position,
+            get_target_position=get_target_position,
+            get_source_color=get_source_color,
+            get_target_color=get_target_color,
+            get_width=get_width,
+            get_height=get_height,
+            great_circle=great_circle,
+            pickable=pickable,
+            opacity=opacity,
+            **kwargs,
         )
 
     def add_geojson(
@@ -168,26 +184,23 @@ class DeckNamespace:
         **kwargs: Any,
     ) -> LayerHandle:
         """Add a deck.gl GeoJsonLayer."""
-        return cast(
-            LayerHandle,
-            self._map.add_geojson_layer(
-                data,
-                name=name,
-                get_fill_color=get_fill_color,
-                get_line_color=get_line_color,
-                get_line_width=get_line_width,
-                get_point_radius=get_point_radius,
-                get_elevation=get_elevation,
-                extruded=extruded,
-                wireframe=wireframe,
-                filled=filled,
-                stroked=stroked,
-                line_width_min_pixels=line_width_min_pixels,
-                point_radius_min_pixels=point_radius_min_pixels,
-                pickable=pickable,
-                opacity=opacity,
-                **kwargs,
-            ),
+        return self._map.add_geojson_layer(
+            data,
+            name=name,
+            get_fill_color=get_fill_color,
+            get_line_color=get_line_color,
+            get_line_width=get_line_width,
+            get_point_radius=get_point_radius,
+            get_elevation=get_elevation,
+            extruded=extruded,
+            wireframe=wireframe,
+            filled=filled,
+            stroked=stroked,
+            line_width_min_pixels=line_width_min_pixels,
+            point_radius_min_pixels=point_radius_min_pixels,
+            pickable=pickable,
+            opacity=opacity,
+            **kwargs,
         )
 
     def add_heatmap(
@@ -204,96 +217,93 @@ class DeckNamespace:
         **kwargs: Any,
     ) -> LayerHandle:
         """Add a deck.gl HeatmapLayer."""
-        return cast(
-            LayerHandle,
-            self._map.add_deck_heatmap_layer(
-                data,
-                name=name,
-                get_position=get_position,
-                get_weight=get_weight,
-                radius_pixels=radius_pixels,
-                intensity=intensity,
-                threshold=threshold,
-                color_range=color_range,
-                opacity=opacity,
-                **kwargs,
-            ),
+        return self._map.add_deck_heatmap_layer(
+            data,
+            name=name,
+            get_position=get_position,
+            get_weight=get_weight,
+            radius_pixels=radius_pixels,
+            intensity=intensity,
+            threshold=threshold,
+            color_range=color_range,
+            opacity=opacity,
+            **kwargs,
         )
 
     @_mirror_signature(GLDeckOverlayMixin.add_hexagon_layer)
     def add_hexagon(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl HexagonLayer."""
-        return cast(LayerHandle, self._map.add_hexagon_layer(*args, **kwargs))
+        return self._map.add_hexagon_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_grid_layer)
     def add_grid(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl GridLayer."""
-        return cast(LayerHandle, self._map.add_grid_layer(*args, **kwargs))
+        return self._map.add_grid_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_grid_cell_layer)
     def add_grid_cell(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl GridCellLayer."""
-        return cast(LayerHandle, self._map.add_grid_cell_layer(*args, **kwargs))
+        return self._map.add_grid_cell_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_column_layer)
     def add_column(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl ColumnLayer."""
-        return cast(LayerHandle, self._map.add_column_layer(*args, **kwargs))
+        return self._map.add_column_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_path_layer)
     def add_path(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl PathLayer."""
-        return cast(LayerHandle, self._map.add_path_layer(*args, **kwargs))
+        return self._map.add_path_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_polygon_layer)
     def add_polygon(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl PolygonLayer."""
-        return cast(LayerHandle, self._map.add_polygon_layer(*args, **kwargs))
+        return self._map.add_polygon_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_solid_polygon_layer)
     def add_solid_polygon(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl SolidPolygonLayer."""
-        return cast(LayerHandle, self._map.add_solid_polygon_layer(*args, **kwargs))
+        return self._map.add_solid_polygon_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_line_layer)
     def add_line(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl LineLayer."""
-        return cast(LayerHandle, self._map.add_line_layer(*args, **kwargs))
+        return self._map.add_line_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_icon_layer)
     def add_icon(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl IconLayer."""
-        return cast(LayerHandle, self._map.add_icon_layer(*args, **kwargs))
+        return self._map.add_icon_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_text_layer)
     def add_text(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl TextLayer."""
-        return cast(LayerHandle, self._map.add_text_layer(*args, **kwargs))
+        return self._map.add_text_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_contour_layer)
     def add_contour(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl ContourLayer."""
-        return cast(LayerHandle, self._map.add_contour_layer(*args, **kwargs))
+        return self._map.add_contour_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_screen_grid_layer)
     def add_screen_grid(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl ScreenGridLayer."""
-        return cast(LayerHandle, self._map.add_screen_grid_layer(*args, **kwargs))
+        return self._map.add_screen_grid_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_trips_layer)
     def add_trips(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl TripsLayer."""
-        return cast(LayerHandle, self._map.add_trips_layer(*args, **kwargs))
+        return self._map.add_trips_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_point_cloud_layer)
     def add_point_cloud(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl PointCloudLayer."""
-        return cast(LayerHandle, self._map.add_point_cloud_layer(*args, **kwargs))
+        return self._map.add_point_cloud_layer(*args, **kwargs)
 
     @_mirror_signature(GLDeckOverlayMixin.add_bitmap_layer)
     def add_bitmap(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl BitmapLayer."""
-        return cast(LayerHandle, self._map.add_bitmap_layer(*args, **kwargs))
+        return self._map.add_bitmap_layer(*args, **kwargs)
 
     def remove(self, layer_id: str) -> None:
         """Remove a deck.gl overlay layer."""
@@ -308,65 +318,70 @@ class DeckNamespace:
 class DeckGLNamespace(DeckNamespace):
     """Extended deck.gl layer accessor for standalone :class:`DeckGLMap`."""
 
+    _map: DeckGLMap
+
+    def __init__(self, map_widget: DeckGLMap) -> None:
+        super().__init__(map_widget)
+
     def add_tile(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl TileLayer."""
-        return cast(LayerHandle, self._map.add_tile_layer(*args, **kwargs))
+        return self._map.add_tile_layer(*args, **kwargs)
 
     def add_mvt(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl MVTLayer."""
-        return cast(LayerHandle, self._map.add_mvt_layer(*args, **kwargs))
+        return self._map.add_mvt_layer(*args, **kwargs)
 
     def add_tile3d(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl Tile3DLayer."""
-        return cast(LayerHandle, self._map.add_tile3d_layer(*args, **kwargs))
+        return self._map.add_tile3d_layer(*args, **kwargs)
 
     def add_terrain(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl TerrainLayer."""
-        return cast(LayerHandle, self._map.add_terrain_layer(*args, **kwargs))
+        return self._map.add_terrain_layer(*args, **kwargs)
 
     def add_great_circle(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl GreatCircleLayer."""
-        return cast(LayerHandle, self._map.add_great_circle_layer(*args, **kwargs))
+        return self._map.add_great_circle_layer(*args, **kwargs)
 
     def add_h3_hexagon(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl H3HexagonLayer."""
-        return cast(LayerHandle, self._map.add_h3_hexagon_layer(*args, **kwargs))
+        return self._map.add_h3_hexagon_layer(*args, **kwargs)
 
     def add_h3_cluster(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl H3ClusterLayer."""
-        return cast(LayerHandle, self._map.add_h3_cluster_layer(*args, **kwargs))
+        return self._map.add_h3_cluster_layer(*args, **kwargs)
 
     def add_s2(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl S2Layer."""
-        return cast(LayerHandle, self._map.add_s2_layer(*args, **kwargs))
+        return self._map.add_s2_layer(*args, **kwargs)
 
     def add_quadkey(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl QuadkeyLayer."""
-        return cast(LayerHandle, self._map.add_quadkey_layer(*args, **kwargs))
+        return self._map.add_quadkey_layer(*args, **kwargs)
 
     def add_geohash(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl GeohashLayer."""
-        return cast(LayerHandle, self._map.add_geohash_layer(*args, **kwargs))
+        return self._map.add_geohash_layer(*args, **kwargs)
 
     def add_wms(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl WMSLayer."""
-        return cast(LayerHandle, self._map.add_wms_layer(*args, **kwargs))
+        return self._map.add_wms_layer(*args, **kwargs)
 
     def add_simple_mesh(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl SimpleMeshLayer."""
-        return cast(LayerHandle, self._map.add_simple_mesh_layer(*args, **kwargs))
+        return self._map.add_simple_mesh_layer(*args, **kwargs)
 
     def add_scenegraph(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl ScenegraphLayer."""
-        return cast(LayerHandle, self._map.add_scenegraph_layer(*args, **kwargs))
+        return self._map.add_scenegraph_layer(*args, **kwargs)
 
     def add_cog(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl-geotiff COGLayer."""
-        return cast(LayerHandle, self._map.add_cog_layer(*args, **kwargs))
+        return self._map.add_cog_layer(*args, **kwargs)
 
     def add_stac(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a STAC raster TileLayer."""
-        return cast(LayerHandle, self._map.add_stac_layer(*args, **kwargs))
+        return self._map.add_stac_layer(*args, **kwargs)
 
     def update(self, layer_id: str, **kwargs: Any) -> None:
         """Update properties on an existing deck.gl layer."""
@@ -388,8 +403,8 @@ class DeckGLNamespace(DeckNamespace):
 class BaseControlsNamespace:
     """Shared base accessor for map controls, layer panels, and legends."""
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: _LayerControlWidget) -> None:
+        self._map: _LayerControlWidget = map_widget
 
     @property
     def active(self) -> dict[str, Any]:
@@ -419,10 +434,11 @@ class BaseControlsNamespace:
 
     def remove_layer_control(self) -> None:
         """Remove the layer control panel."""
-        if hasattr(self._map, "remove_layer_control"):
-            self._map.remove_layer_control()
+        remove_fn = getattr(self._map, "remove_layer_control", None)
+        if callable(remove_fn):
+            remove_fn()
         else:
-            self._map.remove_control("layer-control")
+            getattr(self._map, "remove_control")("layer-control")
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(active={self.names!r})"
@@ -430,6 +446,11 @@ class BaseControlsNamespace:
 
 class LegendControlsNamespace(BaseControlsNamespace):
     """Controls accessor for backends supporting layer control and legends."""
+
+    _map: _LegendControlWidget
+
+    def __init__(self, map_widget: _LegendControlWidget) -> None:
+        super().__init__(map_widget)
 
     def add_legend(self, *args: Any, **kwargs: Any) -> Any:
         """Add a map legend."""
@@ -439,6 +460,11 @@ class LegendControlsNamespace(BaseControlsNamespace):
 class SimpleControlsNamespace(LegendControlsNamespace):
     """Controls accessor for backends supporting layer control and legend CRUD."""
 
+    _map: _SimpleControlWidget
+
+    def __init__(self, map_widget: _SimpleControlWidget) -> None:
+        super().__init__(map_widget)
+
     def remove_legend(self, *args: Any, **kwargs: Any) -> None:
         """Remove a legend overlay."""
         self._map.remove_legend(*args, **kwargs)
@@ -446,6 +472,11 @@ class SimpleControlsNamespace(LegendControlsNamespace):
 
 class DeckGLControlsNamespace(SimpleControlsNamespace):
     """Bound controls accessor for :class:`DeckGLMap`."""
+
+    _map: DeckGLMap
+
+    def __init__(self, map_widget: DeckGLMap) -> None:
+        super().__init__(map_widget)
 
     def add(
         self,
@@ -462,7 +493,7 @@ class DeckGLControlsNamespace(SimpleControlsNamespace):
 
     def add_colorbar(self, *args: Any, **kwargs: Any) -> str:
         """Add a continuous colorbar overlay."""
-        return cast(str, self._map.add_colorbar(*args, **kwargs))
+        return self._map.add_colorbar(*args, **kwargs)
 
     def remove_colorbar(self, colorbar_id: str) -> None:
         """Remove a colorbar overlay by ID."""
@@ -471,6 +502,11 @@ class DeckGLControlsNamespace(SimpleControlsNamespace):
 
 class LeafletControlsNamespace(SimpleControlsNamespace):
     """Bound controls accessor for :class:`LeafletMap`."""
+
+    _map: LeafletMap
+
+    def __init__(self, map_widget: LeafletMap) -> None:
+        super().__init__(map_widget)
 
     def add(
         self,
@@ -512,6 +548,11 @@ class LeafletControlsNamespace(SimpleControlsNamespace):
 
 class OpenLayersControlsNamespace(BaseControlsNamespace):
     """Bound controls accessor for :class:`OpenLayersMap`."""
+
+    _map: OpenLayersMap
+
+    def __init__(self, map_widget: OpenLayersMap) -> None:
+        super().__init__(map_widget)
 
     def add(
         self,
@@ -555,6 +596,11 @@ class OpenLayersControlsNamespace(BaseControlsNamespace):
 class ArcGISControlsNamespace(LegendControlsNamespace):
     """Bound controls accessor for :class:`ArcGISMap`."""
 
+    _map: ArcGISMap
+
+    def __init__(self, map_widget: ArcGISMap) -> None:
+        super().__init__(map_widget)
+
     def add_basemap_gallery(
         self, position: ControlPosition = "top-right", collapsed: bool = True
     ) -> None:
@@ -569,6 +615,11 @@ class ArcGISControlsNamespace(LegendControlsNamespace):
 class AzureControlsNamespace(LegendControlsNamespace):
     """Bound controls accessor for :class:`AzureMapsMap`."""
 
+    _map: AzureMapsMap
+
+    def __init__(self, map_widget: AzureMapsMap) -> None:
+        super().__init__(map_widget)
+
     def add(
         self,
         control_type: str = "zoom",
@@ -582,6 +633,11 @@ class AzureControlsNamespace(LegendControlsNamespace):
 class EChartsControlsNamespace(LegendControlsNamespace):
     """Bound controls accessor for :class:`EChartsMap`."""
 
+    _map: EChartsMap
+
+    def __init__(self, map_widget: EChartsMap) -> None:
+        super().__init__(map_widget)
+
     def add_toolbox(self, save_as_image: bool = True, restore: bool = True) -> None:
         """Add ECharts' built-in Save-as-Image / Restore toolbox."""
         self._map.add_toolbox(save_as_image=save_as_image, restore=restore)
@@ -589,6 +645,11 @@ class EChartsControlsNamespace(LegendControlsNamespace):
 
 class MapboxControlsNamespace(SimpleControlsNamespace):
     """Bound accessor for GL map controls, toolbars, legends, and UI panels."""
+
+    _map: MapLibreMap | MapboxMap
+
+    def __init__(self, map_widget: MapLibreMap | MapboxMap) -> None:
+        super().__init__(map_widget)
 
     def add(
         self,
@@ -875,6 +936,11 @@ class MapboxControlsNamespace(SimpleControlsNamespace):
 class ControlsNamespace(MapboxControlsNamespace):
     """Bound accessor for MapLibre controls, including GeoAgent and GeoPhoto."""
 
+    _map: MapLibreMap
+
+    def __init__(self, map_widget: MapLibreMap) -> None:
+        super().__init__(map_widget)
+
     def add_geoagent(self, *args: Any, **kwargs: Any) -> None:
         """Add the GeoAgent AI assistant control."""
         self._map.add_geoagent_control(*args, **kwargs)
@@ -886,7 +952,7 @@ class ControlsNamespace(MapboxControlsNamespace):
     @property
     def geoagent_state(self) -> dict[str, Any]:
         """Current GeoAgent control state."""
-        return cast(dict[str, Any], self._map.geoagent_state)
+        return dict(self._map.geoagent_state)
 
     def set_geoagent_state(self, *args: Any, **kwargs: Any) -> None:
         """Update GeoAgent control state."""
@@ -914,28 +980,25 @@ class ControlsNamespace(MapboxControlsNamespace):
         **kwargs: Any,
     ) -> GeoPhotoControlHandle:
         """Add a GeoPhoto street-level imagery control and return its handle."""
-        return cast(
-            GeoPhotoControlHandle,
-            self._map.add_geophoto_control(
-                position=position,
-                collapsed=collapsed,
-                title=title,
-                panel_width=panel_width,
-                max_height=max_height,
-                show_path=show_path,
-                show_path_direction_arrows=show_path_direction_arrows,
-                path_direction_arrow_spacing=path_direction_arrow_spacing,
-                path_direction_arrow_size=path_direction_arrow_size,
-                path_direction_arrow_color=path_direction_arrow_color,
-                preload_url=preload_url,
-                fit_bounds_on_load=fit_bounds_on_load,
-                fit_bounds_padding=fit_bounds_padding,
-                show_objects=show_objects,
-                path_color=path_color,
-                point_color=point_color,
-                selected_point_color=selected_point_color,
-                **kwargs,
-            ),
+        return self._map.add_geophoto_control(
+            position=position,
+            collapsed=collapsed,
+            title=title,
+            panel_width=panel_width,
+            max_height=max_height,
+            show_path=show_path,
+            show_path_direction_arrows=show_path_direction_arrows,
+            path_direction_arrow_spacing=path_direction_arrow_spacing,
+            path_direction_arrow_size=path_direction_arrow_size,
+            path_direction_arrow_color=path_direction_arrow_color,
+            preload_url=preload_url,
+            fit_bounds_on_load=fit_bounds_on_load,
+            fit_bounds_padding=fit_bounds_padding,
+            show_objects=show_objects,
+            path_color=path_color,
+            point_color=point_color,
+            selected_point_color=selected_point_color,
+            **kwargs,
         )
 
     def remove_geophoto(self) -> None:
@@ -946,8 +1009,8 @@ class ControlsNamespace(MapboxControlsNamespace):
 class DrawNamespace:
     """Bound accessor for vector drawing tools and drawn feature data."""
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: MapLibreMap | MapboxMap) -> None:
+        self._map: MapLibreMap | MapboxMap = map_widget
 
     def enable(
         self,
@@ -969,13 +1032,11 @@ class DrawNamespace:
     @property
     def data(self) -> dict[str, Any]:
         """Cached GeoJSON FeatureCollection of drawn features (non-blocking)."""
-        return cast(dict[str, Any], self._map.draw_data)
+        return self._map.draw_data
 
     async def get_data_async(self, timeout: float = 15.0) -> dict[str, Any]:
         """Asynchronously fetch fresh drawn features from the frontend via RPC."""
-        return cast(
-            dict[str, Any], await self._map.get_draw_data_async(timeout=timeout)
-        )
+        return await self._map.get_draw_data_async(timeout=timeout)
 
     def load(self, geojson: dict[str, Any]) -> None:
         """Load GeoJSON features into the drawing layer."""
@@ -997,8 +1058,8 @@ class DrawNamespace:
 class LeafletDrawNamespace:
     """Bound drawing accessor for :class:`LeafletMap`."""
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: LeafletMap) -> None:
+        self._map: LeafletMap = map_widget
 
     def enable(
         self,
@@ -1011,7 +1072,7 @@ class LeafletDrawNamespace:
     @property
     def data(self) -> dict[str, Any]:
         """Cached GeoJSON FeatureCollection of drawn features."""
-        return cast(dict[str, Any], self._map.draw_data)
+        return self._map.draw_data
 
     def clear(self) -> None:
         """Clear all drawn features."""
@@ -1025,8 +1086,8 @@ class LeafletDrawNamespace:
 class OpenLayersDrawNamespace:
     """Bound drawing accessor for :class:`OpenLayersMap`."""
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: OpenLayersMap) -> None:
+        self._map: OpenLayersMap = map_widget
 
     def enable(self, draw_type: str = "Polygon", **kwargs: Any) -> None:
         """Add and enable the OpenLayers drawing interaction."""
@@ -1039,7 +1100,7 @@ class OpenLayersDrawNamespace:
     @property
     def data(self) -> dict[str, Any]:
         """Cached GeoJSON FeatureCollection of drawn features."""
-        return cast(dict[str, Any], self._map.draw_data)
+        return self._map.draw_data
 
     def clear(self) -> None:
         """Clear all drawn features."""
@@ -1053,8 +1114,8 @@ class OpenLayersDrawNamespace:
 class LidarNamespace:
     """Bound accessor for LiDAR point cloud layers and controls."""
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: MapLibreMap | MapboxMap) -> None:
+        self._map: MapLibreMap | MapboxMap = map_widget
 
     def add(
         self,
@@ -1070,20 +1131,17 @@ class LidarNamespace:
         **kwargs: Any,
     ) -> LayerHandle:
         """Add a LiDAR point cloud layer."""
-        return cast(
-            LayerHandle,
-            self._map.add_lidar_layer(
-                source,
-                name=name,
-                color_scheme=color_scheme,
-                point_size=point_size,
-                opacity=opacity,
-                pickable=pickable,
-                auto_zoom=auto_zoom,
-                streaming_mode=streaming_mode,
-                point_budget=point_budget,
-                **kwargs,
-            ),
+        return self._map.add_lidar_layer(
+            source,
+            name=name,
+            color_scheme=color_scheme,
+            point_size=point_size,
+            opacity=opacity,
+            pickable=pickable,
+            auto_zoom=auto_zoom,
+            streaming_mode=streaming_mode,
+            point_budget=point_budget,
+            **kwargs,
         )
 
     def remove(self, layer_id: str | None = None) -> None:
@@ -1118,8 +1176,8 @@ class LidarNamespace:
 class AnimationNamespace:
     """Bound accessor for route animations on GL map widgets."""
 
-    def __init__(self, map_widget: Any) -> None:
-        self._map = map_widget
+    def __init__(self, map_widget: MapLibreMap | MapboxMap) -> None:
+        self._map: MapLibreMap | MapboxMap = map_widget
 
     def along_route(
         self,
@@ -1135,20 +1193,17 @@ class AnimationNamespace:
         **kwargs: Any,
     ) -> AnimationHandle:
         """Animate a marker along a route and return its :class:`AnimationHandle`."""
-        return cast(
-            AnimationHandle,
-            self._map.animate_along_route(
-                route,
-                duration=duration,
-                loop=loop,
-                marker_color=marker_color,
-                marker_size=marker_size,
-                show_trail=show_trail,
-                trail_color=trail_color,
-                trail_width=trail_width,
-                animation_id=animation_id,
-                **kwargs,
-            ),
+        return self._map.animate_along_route(
+            route,
+            duration=duration,
+            loop=loop,
+            marker_color=marker_color,
+            marker_size=marker_size,
+            show_trail=show_trail,
+            trail_color=trail_color,
+            trail_width=trail_width,
+            animation_id=animation_id,
+            **kwargs,
         )
 
     def pause(self, animation_id: str) -> None:

@@ -549,16 +549,18 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         | mapboxgl.PointLike
         | [mapboxgl.PointLike, mapboxgl.PointLike]
         | undefined;
-      const options: { layers?: string[]; filter?: unknown[] } = {};
+      const options: { layers?: string[]; filter?: mapboxgl.FilterSpecification } = {};
       if (Array.isArray(kwargs.layers)) options.layers = kwargs.layers as string[];
-      if (kwargs.filter) options.filter = kwargs.filter as unknown[];
+      if (kwargs.filter) {
+        options.filter = kwargs.filter as mapboxgl.FilterSpecification;
+      }
       const canvas = this.map.getCanvas();
       const bbox: [mapboxgl.PointLike, mapboxgl.PointLike] = canvas
         ? [[0, 0], [canvas.width, canvas.height]]
         : [[0, 0], [256, 256]];
       const features = geometry
-        ? this.map.queryRenderedFeatures(geometry, options as any)
-        : this.map.queryRenderedFeatures(bbox, options as any);
+        ? this.map.queryRenderedFeatures(geometry, options)
+        : this.map.queryRenderedFeatures(bbox, options);
       return features.map((f) => ({
         type: 'Feature',
         geometry: f.geometry,
@@ -571,17 +573,22 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       if (!this.map) return [];
       const sourceId = kwargs.sourceId as string;
       if (!sourceId) return [];
-      const options: { sourceLayer?: string; filter?: unknown[] } = {};
+      type QuerySourceOptions = NonNullable<
+        Parameters<mapboxgl.Map['querySourceFeatures']>[1]
+      >;
+      const options: QuerySourceOptions = {};
       if (typeof kwargs.sourceLayer === 'string' && kwargs.sourceLayer) {
         options.sourceLayer = kwargs.sourceLayer;
       }
-      if (kwargs.filter) options.filter = kwargs.filter as unknown[];
+      if (kwargs.filter) {
+        options.filter = kwargs.filter as QuerySourceOptions['filter'];
+      }
       let features: GeoJSON.Feature[] = [];
       try {
-        features = this.map.querySourceFeatures(sourceId, options as any);
+        features = this.map.querySourceFeatures(sourceId, options);
       } catch {
         try {
-          features = this.map.querySourceFeatures(`${sourceId}-source`, options as any);
+          features = this.map.querySourceFeatures(`${sourceId}-source`, options);
         } catch {
           features = [];
         }
@@ -619,8 +626,13 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   }
 
   private resolveBeforeId(beforeId: unknown): string | undefined {
-    if (typeof beforeId === 'string' && beforeId && this.map?.getLayer(beforeId)) {
-      return beforeId;
+    if (typeof beforeId === 'string' && beforeId) {
+      if (this.map?.getLayer(beforeId)) {
+        return beforeId;
+      }
+      console.warn(
+        `Layer '${beforeId}' does not exist on the map; appending layer on top.`
+      );
     }
     return undefined;
   }

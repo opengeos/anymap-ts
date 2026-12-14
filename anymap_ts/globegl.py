@@ -16,7 +16,7 @@ from .base import (
 from .handles import LayerHandle
 from .namespaces import LegendControlsNamespace
 from .typing import ColormapName, ControlPosition
-from .utils import fetch_geojson, get_bounds, to_geojson
+from .utils import fetch_geojson, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -344,7 +344,6 @@ class GlobeGLMap(MapWidget):
     ) -> LayerHandle:
         """Add 3D elevated GeoJSON polygons onto the globe."""
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
         layer_id = name or self._next_id("polygons")
         self.call_js_method(
             "addPolygons",
@@ -357,16 +356,9 @@ class GlobeGLMap(MapWidget):
             labelProperty=str(label_property),
             visible=bool(visible),
         )
-        meta: dict[str, Any] = {
-            "id": layer_id,
-            "type": "polygons",
-            "visible": bool(visible),
-        }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: meta,
+            layer_id: {"id": layer_id, "type": "polygons", "visible": bool(visible)},
         }
         return LayerHandle(self, layer_id)
 
@@ -385,7 +377,6 @@ class GlobeGLMap(MapWidget):
     ) -> LayerHandle:
         """Add GeoJSON polygons and/or points onto the 3D globe."""
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
         layer_id = name or self._next_id("geojson")
         self.call_js_method(
             "addGeoJSON",
@@ -398,16 +389,9 @@ class GlobeGLMap(MapWidget):
             labelProperty=str(label_property),
             visible=bool(visible),
         )
-        meta: dict[str, Any] = {
-            "id": layer_id,
-            "type": "geojson",
-            "visible": bool(visible),
-        }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: meta,
+            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
         }
         return LayerHandle(self, layer_id)
 
@@ -454,7 +438,6 @@ class GlobeGLMap(MapWidget):
                 f"Unknown cmap {resolved_cmap!r}; expected one of {', '.join(GLOBE_COLOR_RAMPS)}"
             )
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
         resolved_id = name or layer_id or self._next_id("choropleth")
         self.call_js_method(
             "addChoropleth",
@@ -474,16 +457,13 @@ class GlobeGLMap(MapWidget):
             legendPosition=legend_position,
             visible=bool(visible),
         )
-        meta: dict[str, Any] = {
-            "id": resolved_id,
-            "type": "choropleth",
-            "visible": bool(visible),
-        }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            resolved_id: meta,
+            resolved_id: {
+                "id": resolved_id,
+                "type": "choropleth",
+                "visible": bool(visible),
+            },
         }
         if legend:
             self._controls = {

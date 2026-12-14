@@ -11,7 +11,7 @@ from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .handles import LayerHandle
 from .namespaces import EChartsControlsNamespace
 from .typing import ColormapName, ControlPosition
-from .utils import get_bounds, load_feature_collection
+from .utils import load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -306,18 +306,13 @@ class EChartsMap(MapWidget):
         self.call_js_method("addChoropleth", **kwargs)
         if has_geojson_input:
             self.map_name = resolved_map
-        meta: dict[str, Any] = {
-            "id": resolved_id,
-            "type": "choropleth",
-            "visible": bool(visible),
-        }
-        if geo_fc is not None:
-            bounds = get_bounds(geo_fc)
-            if bounds is not None:
-                meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            resolved_id: meta,
+            resolved_id: {
+                "id": resolved_id,
+                "type": "choropleth",
+                "visible": bool(visible),
+            },
         }
         return LayerHandle(self, resolved_id)
 
@@ -511,7 +506,6 @@ class EChartsMap(MapWidget):
         scatter and line series.
         """
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
         layer_id = name or self._next_id("geojson")
         resolved_map = str(map_name).strip() if map_name else f"{layer_id}_map"
         has_polygons = any(
@@ -535,16 +529,9 @@ class EChartsMap(MapWidget):
         )
         if has_polygons:
             self.map_name = resolved_map
-        meta: dict[str, Any] = {
-            "id": layer_id,
-            "type": "geojson",
-            "visible": bool(visible),
-        }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: meta,
+            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
         }
         return LayerHandle(self, layer_id)
 

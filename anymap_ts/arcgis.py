@@ -192,12 +192,12 @@ class ArcGISMap(MapWidget):
             kwargs["heading"] = self.heading
         self.call_js_method("flyTo", float(lng), float(lat), **kwargs)
 
-    def add_basemap(self, basemap: str = "osm", **kwargs: Any) -> LayerHandle:
+    def add_basemap(self, basemap: str = "osm", **kwargs: Any) -> LayerHandle | str:
         """Set a built-in ArcGIS basemap or add an ``xyzservices`` tile layer."""
         norm = basemap.strip().lower()
         if norm in ARCGIS_PUBLIC_BASEMAPS or norm.startswith("arcgis/"):
             self.set_basemap(basemap)
-            return LayerHandle(self, basemap)
+            return basemap
         url, attribution = get_basemap_url(basemap)
         layer_name = str(kwargs.pop("name", basemap))
         return self.add_tile_layer(
@@ -425,7 +425,7 @@ class ArcGISMap(MapWidget):
         else:
             fc = to_geojson(data)
         layer_id = name or self._next_id("geojson")
-        bounds = get_bounds(fc)
+        bounds = get_bounds(fc) if fit_bounds else None
         self.call_js_method(
             "addGeoJSON",
             data=fc,
@@ -519,11 +519,11 @@ class ArcGISMap(MapWidget):
         self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity in ``[0.0, 1.0]``."""
+        """Set layer opacity in ``[0.0, 1.0]`` (clamped for backwards compatibility)."""
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        self._update_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setOpacity", lid, float(opacity))
+        clamped = max(0.0, min(1.0, float(opacity)))
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer or marker by ID."""

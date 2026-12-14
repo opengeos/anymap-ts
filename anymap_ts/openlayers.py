@@ -18,6 +18,7 @@ from .handles import LayerHandle
 from .mixins import RasterOverlayMixin
 from .namespaces import OpenLayersControlsNamespace, OpenLayersDrawNamespace
 from .ogc import OGCMixin
+from .options import resolve_alias
 from .styling import normalize_colormap_colors
 from .typing import ClassificationMethod, ColormapName, ControlPosition
 from .utils import (
@@ -147,7 +148,13 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         attribution: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add a basemap layer."""
+        """Add a basemap layer.
+
+        Args:
+            basemap: Name of basemap provider or a tile URL.
+            attribution: Custom attribution text.
+            **kwargs: Additional options.
+        """
         try:
             url, default_attribution = get_basemap_url(basemap)
         except (ValueError, KeyError):
@@ -186,7 +193,17 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add an XYZ tile layer."""
+        """Add an XYZ tile layer.
+
+        Args:
+            url: Tile URL template with {x}, {y}, {z} placeholders.
+            name: Layer name.
+            attribution: Attribution text.
+            min_zoom: Minimum zoom level.
+            max_zoom: Maximum zoom level.
+            opacity: Layer opacity.
+            **kwargs: Additional options.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("tiles")
 
@@ -232,7 +249,18 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add vector data to the map."""
+        """Add vector data to the map.
+
+        Args:
+            data: GeoJSON dict, GeoDataFrame, URL, or file path.
+            name: Layer name.
+            style: Style configuration dict with keys like fillColor, strokeColor,
+                strokeWidth, radius, lineDash, text, textColor, font.
+            fit_bounds: Whether to fit map to data bounds.
+            popup: HTML template for popups, with {property} placeholders.
+            popup_properties: List of property names to show in popup table.
+            **kwargs: Additional layer options.
+        """
         from .explore import Layer as ExploreLayer
 
         if isinstance(data, ExploreLayer):
@@ -271,7 +299,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             resolved_style["fillColor"] = color
             resolved_style["strokeColor"] = color
 
-        bounds = get_bounds(geojson)
+        bounds = get_bounds(geojson) if fit_bounds else None
 
         self.call_js_method(
             "addGeoJSON",
@@ -318,7 +346,17 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add GeoJSON data to the map."""
+        """Add GeoJSON data to the map.
+
+        Args:
+            data: GeoJSON dict, URL to GeoJSON, or file path.
+            name: Layer name.
+            style: Style configuration dict.
+            fit_bounds: Whether to fit map to data bounds.
+            popup: HTML template for popups.
+            popup_properties: List of property names to show in popup.
+            **kwargs: Additional layer options.
+        """
         return self.add_vector(
             data,
             name=name,
@@ -343,7 +381,15 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add GeoJSON from a URL (loaded directly by the browser)."""
+        """Add GeoJSON from a URL (loaded directly by the browser).
+
+        Args:
+            url: URL to GeoJSON file.
+            name: Layer name.
+            style: Style configuration dict.
+            fit_bounds: Whether to fit map to data bounds.
+            **kwargs: Additional options.
+        """
         if opacity is not None:
             self._validate_opacity(opacity)
         layer_id = name or self._next_id("geojson-url")
@@ -436,7 +482,19 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a heatmap layer (native OpenLayers heatmap)."""
+        """Add a heatmap layer (native OpenLayers heatmap).
+
+        Args:
+            data: GeoJSON (Point features), GeoDataFrame, or file path.
+            name: Layer name.
+            weight: Feature property to use as weight.
+            blur: Blur size in pixels.
+            radius: Radius size in pixels.
+            opacity: Layer opacity.
+            gradient: Color gradient as list of CSS color strings.
+            fit_bounds: Whether to fit map to data bounds.
+            **kwargs: Additional options.
+        """
         if colormap is not None and cmap is not None and colormap != cmap:
             raise ValueError(
                 f"Conflicting colormap aliases: colormap={colormap!r}, cmap={cmap!r}"
@@ -450,7 +508,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
 
         geojson = load_feature_collection(data)
         layer_id = name or self._next_id("heatmap")
-        bounds = get_bounds(geojson)
+        bounds = get_bounds(geojson) if fit_bounds else None
 
         self.call_js_method(
             "addHeatmap",
@@ -497,10 +555,22 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         fit_bounds: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a clustered point layer."""
+        """Add a clustered point layer.
+
+        Args:
+            data: GeoJSON (Point features), GeoDataFrame, or file path.
+            name: Layer name.
+            distance: Distance in pixels within which features are clustered.
+            min_distance: Minimum distance between clusters.
+            cluster_color: Color of cluster circles.
+            point_color: Color of individual point circles.
+            text_color: Color of cluster count text.
+            fit_bounds: Whether to fit map to data bounds.
+            **kwargs: Additional options.
+        """
         geojson = load_feature_collection(data)
         layer_id = name or self._next_id("cluster")
-        bounds = get_bounds(geojson)
+        bounds = get_bounds(geojson) if fit_bounds else None
 
         self.call_js_method(
             "addClusterLayer",
@@ -525,7 +595,11 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         return self.layer(layer_id)
 
     def remove_cluster_layer(self, name: str) -> None:
-        """Remove a cluster layer."""
+        """Remove a cluster layer.
+
+        Args:
+            name: Layer name to remove.
+        """
         self.remove_layer(name)
 
     # -------------------------------------------------------------------------
@@ -536,7 +610,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         self,
         data: Any,
         column: str,
-        cmap: ColormapName | str = "YlOrRd",
+        cmap: ColormapName | str | None = None,
         k: int = 5,
         classification: ClassificationMethod = "quantile",
         name: str | None = None,
@@ -552,17 +626,34 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a choropleth (thematic) map layer."""
-        if name is not None and layer_id is not None and name != layer_id:
-            raise ValueError("Provide either 'name' or 'layer_id', not both")
-        if colormap is not None and cmap != "YlOrRd" and colormap != cmap:
-            raise ValueError(
-                f"Conflicting colormap aliases: colormap={colormap!r}, cmap={cmap!r}"
-            )
+        """Add a choropleth (thematic) map layer.
+
+        Args:
+            data: GeoJSON or GeoDataFrame with polygon features.
+            column: Property/column name to color by.
+            cmap: Colormap name (e.g., 'YlOrRd', 'Blues', 'viridis').
+            k: Number of classes.
+            classification: Classification method ('quantile', 'equal_interval',
+                'natural_breaks', 'manual').
+            name: Layer name.
+            stroke_color: Outline color.
+            stroke_width: Outline width.
+            opacity: Layer opacity.
+            fit_bounds: Whether to fit map to data bounds.
+            legend: Whether to show a legend.
+            manual_breaks: Custom break values for 'manual' classification.
+            colormap: Preferred alias for ``cmap``.
+            **kwargs: Additional options.
+        """
+        resolved_id = resolve_alias(
+            name, layer_id, "name", "layer_id"
+        ) or self._next_id("choropleth")
+        effective_cmap = (
+            resolve_alias(colormap, cmap, "colormap", "cmap", default="YlOrRd")
+            or "YlOrRd"
+        )
         self._validate_opacity(opacity)
-        effective_cmap = colormap if colormap is not None else cmap
         geojson = load_feature_collection(data)
-        resolved_id = name or layer_id or self._next_id("choropleth")
 
         features = geojson.get("features", [])
         values = []
@@ -579,7 +670,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
 
         colors = get_choropleth_colors(effective_cmap, k)
         breaks = compute_breaks(values, classification, k, manual_breaks)
-        bounds = get_bounds(geojson)
+        bounds = get_bounds(geojson) if fit_bounds else None
 
         self.call_js_method(
             "addChoropleth",
@@ -630,7 +721,18 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a WMS tile layer."""
+        """Add a WMS tile layer.
+
+        Args:
+            url: WMS service URL.
+            layers: Comma-separated layer names.
+            name: Layer name for the map.
+            format: Image format (default: image/png).
+            transparent: Whether to request transparent images.
+            server_type: Server type ('mapserver', 'geoserver', 'qgis').
+            attribution: Attribution text.
+            **kwargs: Additional WMS parameters.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("wms")
 
@@ -674,7 +776,18 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a single-image WMS layer (not tiled)."""
+        """Add a single-image WMS layer (not tiled).
+
+        Args:
+            url: WMS service URL.
+            layers: Comma-separated layer names.
+            name: Layer name for the map.
+            format: Image format (default: image/png).
+            transparent: Whether to request transparent images.
+            server_type: Server type ('mapserver', 'geoserver', 'qgis').
+            attribution: Attribution text.
+            **kwargs: Additional WMS parameters.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("imagewms")
 
@@ -718,7 +831,22 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a WMTS tile layer."""
+        """Add a WMTS tile layer.
+
+        WMTS (Web Map Tile Service) provides pre-rendered tiles
+        and is faster than WMS for large-scale maps.
+
+        Args:
+            url: WMTS service URL.
+            layer: Layer identifier.
+            name: Display name for the layer.
+            matrix_set: Tile matrix set (projection), e.g., 'EPSG:3857'.
+            format: Tile format (default: image/png).
+            style: Style identifier (default: 'default').
+            attribution: Attribution text.
+            opacity: Layer opacity.
+            **kwargs: Additional options.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("wmts")
 
@@ -765,7 +893,17 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a vector tile layer (MVT/PBF format)."""
+        """Add a vector tile layer (MVT/PBF format).
+
+        Args:
+            url: Vector tile URL template with {x}, {y}, {z} placeholders.
+            name: Layer name.
+            style: Style configuration dict.
+            attribution: Attribution text.
+            min_zoom: Minimum zoom level.
+            max_zoom: Maximum zoom level.
+            **kwargs: Additional options.
+        """
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("vectortile")
 
@@ -810,7 +948,15 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         visible: bool = True,
         **kwargs,
     ) -> LayerHandle:
-        """Add a georeferenced image overlay."""
+        """Add a georeferenced image overlay.
+
+        Args:
+            url: URL to the image.
+            bounds: Image extent as [west, south, east, north] in EPSG:4326.
+            name: Layer name.
+            opacity: Layer opacity.
+            **kwargs: Additional options.
+        """
         self._validate_opacity(opacity)
         if bounds is not None and coordinates is not None:
             raise ValueError("Provide either 'bounds' or 'coordinates', not both")
@@ -866,7 +1012,11 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
     # -------------------------------------------------------------------------
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer or marker from the map."""
+        """Remove a layer from the map.
+
+        Args:
+            layer_id: Layer identifier to remove.
+        """
         lid = str(layer_id)
         layer_type: str | None = None
         if lid in self._layers:
@@ -882,26 +1032,46 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             self.call_js_method("removeLayer", lid)
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
-        """Set layer visibility."""
+        """Set layer visibility.
+
+        Args:
+            layer_id: Layer identifier.
+            visible: Whether layer should be visible.
+        """
         lid = str(layer_id)
         self._update_layer_meta(lid, visible=bool(visible))
         self.call_js_method("setVisibility", lid, visible)
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity."""
+        """Set layer opacity.
+
+        Args:
+            layer_id: Layer identifier.
+            opacity: Opacity value between 0 and 1.
+        """
         lid = str(layer_id)
         self._validate_opacity(opacity)
         self._update_layer_meta(lid, opacity=float(opacity))
         self.call_js_method("setOpacity", lid, opacity)
 
     def set_layer_style(self, layer_id: str, style: dict) -> None:
-        """Update the style of a vector layer."""
+        """Update the style of a vector layer.
+
+        Args:
+            layer_id: Layer identifier.
+            style: New style configuration dict.
+        """
         lid = str(layer_id)
         self._update_layer_meta(lid, style=dict(style))
         self.call_js_method("setLayerStyle", lid, style=style)
 
     def set_layer_z_index(self, layer_id: str, z_index: int) -> None:
-        """Set the z-index (draw order) of a layer."""
+        """Set the z-index (draw order) of a layer.
+
+        Args:
+            layer_id: Layer identifier.
+            z_index: Z-index value (higher = drawn on top).
+        """
         lid = str(layer_id)
         self._update_layer_meta(lid, z_index=int(z_index))
         self.call_js_method("setLayerZIndex", lid, z_index)
@@ -1038,7 +1208,13 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
-        """Fit the map to bounds (flat ``[w, s, e, n]`` or nested ``[[w, s], [e, n]]``)."""
+        """Fit the map to bounds.
+
+        Args:
+            bounds: Bounds as [minLng, minLat, maxLng, maxLat].
+            padding: Padding in pixels.
+            duration: Animation duration in milliseconds.
+        """
         norm_bounds = _normalize_bounds(bounds)
         self.call_js_method(
             "fitBounds", norm_bounds, padding=padding, duration=duration
@@ -1086,7 +1262,19 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         marker_id: str | None = None,
         **kwargs,
     ) -> LayerHandle:
-        """Add a marker to the map."""
+        """Add a marker to the map.
+
+        Args:
+            lng: Marker longitude.
+            lat: Marker latitude.
+            popup: Popup text (escaped by default; set ``allow_html=True`` for sanitized HTML).
+            color: Marker color.
+            name: Marker identifier.
+            radius: Marker radius in pixels.
+            draggable: Whether the marker can be dragged.
+            allow_html: Allow sanitized rich HTML in popup (default ``False``).
+            **kwargs: Additional options.
+        """
         if name is not None and marker_id is not None and name != marker_id:
             raise ValueError("Provide either 'name' or 'marker_id', not both")
         resolved_id = name or marker_id or self._next_id("marker")
@@ -1114,7 +1302,11 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         return self.layer(resolved_id)
 
     def remove_marker(self, name: str) -> None:
-        """Remove a marker from the map."""
+        """Remove a marker from the map.
+
+        Args:
+            name: Marker identifier to remove.
+        """
         mid = str(name)
         if mid in self._layers:
             layers = dict(self._layers)
@@ -1160,7 +1352,16 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         draw_type: str = "Polygon",
         **kwargs,
     ) -> None:
-        """Add a drawing interaction to the map."""
+        """Add a drawing interaction to the map.
+
+        Allows users to draw features on the map. Drawn features are
+        synced back as GeoJSON in the `_draw_data` trait.
+
+        Args:
+            draw_type: Geometry type to draw. One of 'Point', 'LineString',
+                'Polygon', 'Circle'.
+            **kwargs: Additional options.
+        """
         self.call_js_method("addDrawControl", type=draw_type, **kwargs)
         self._controls = {
             **self._controls,
@@ -1182,7 +1383,11 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
 
     @property
     def draw_data(self) -> dict:
-        """Get the current drawn features as GeoJSON."""
+        """Get the current drawn features as GeoJSON.
+
+        Returns:
+            GeoJSON FeatureCollection of drawn features.
+        """
         return self._draw_data
 
     # -------------------------------------------------------------------------
@@ -1194,7 +1399,13 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         measure_type: str = "LineString",
         **kwargs,
     ) -> None:
-        """Add a measurement tool."""
+        """Add a measurement tool.
+
+        Args:
+            measure_type: Type of measurement.
+                'LineString' for distance, 'Polygon' for area.
+            **kwargs: Additional options.
+        """
         self.call_js_method("addMeasureControl", type=measure_type, **kwargs)
         self._controls = {
             **self._controls,

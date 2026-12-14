@@ -242,7 +242,7 @@ class D3GeoMap(MapWidget):
         """Add GeoJSON data rendered as crisp native SVG paths."""
         self._validate_opacity(opacity)
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
+        bounds = get_bounds(fc) if fit_bounds else None
         layer_id = name or self._next_id("geojson")
         self.call_js_method(
             "addGeoJSON",
@@ -363,7 +363,7 @@ class D3GeoMap(MapWidget):
             else (str(cmap) if cmap is not None else "viridis")
         )
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
+        bounds = get_bounds(fc) if fit_bounds else None
         resolved_id = name or layer_id or self._next_id("choropleth")
         self.call_js_method(
             "addChoropleth",
@@ -429,7 +429,6 @@ class D3GeoMap(MapWidget):
         """Add proportional SVG bubble symbols sized by a numeric property column."""
         self._validate_opacity(opacity)
         fc = self._load_fc(data)
-        bounds = get_bounds(fc)
         layer_id = name or self._next_id("bubbles")
         self.call_js_method(
             "addBubbles",
@@ -450,8 +449,6 @@ class D3GeoMap(MapWidget):
             "opacity": float(opacity),
             "visible": bool(visible),
         }
-        if bounds is not None:
-            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
             layer_id: meta,
@@ -522,11 +519,11 @@ class D3GeoMap(MapWidget):
         self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity in ``[0.0, 1.0]``."""
+        """Set layer opacity in ``[0.0, 1.0]`` (clamped for backwards compatibility)."""
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        self._update_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setOpacity", lid, float(opacity))
+        clamped = max(0.0, min(1.0, float(opacity)))
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a layer or marker by ID (and any auto-generated choropleth legend)."""

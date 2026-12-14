@@ -20,11 +20,9 @@ from .base import (
 )
 from .basemaps import get_basemap_url
 from .handles import LayerHandle
-from .options import RasterRenderOptions
+from .options import _UNSET, RasterRenderOptions, _UnsetType
 from .typing import ColormapName
 from .utils import fetch_geojson, get_bounds, to_geojson
-
-_UNSET: Any = object()
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -379,8 +377,7 @@ class GeoLibreMap(MapWidget):
             geojson = fetch_geojson(geojson["url"])
 
         layer_name = name or self._next_layer_name("geojson")
-        data_bounds = get_bounds(geojson)
-        bounds = data_bounds if fit_bounds else None
+        bounds = get_bounds(geojson) if fit_bounds else None
 
         kwargs: dict[str, Any] = {
             "name": layer_name,
@@ -397,8 +394,8 @@ class GeoLibreMap(MapWidget):
             "type": "geojson",
             "visible": bool(visible),
         }
-        if data_bounds is not None:
-            meta["bounds"] = data_bounds
+        if bounds is not None:
+            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
             layer_name: meta,
@@ -487,12 +484,12 @@ class GeoLibreMap(MapWidget):
         name: str | None = None,
         attribution: str | None = None,
         opacity: float = 1.0,
-    ) -> LayerHandle:
+    ) -> LayerHandle | None:
         """Set a basemap style URL or add an XYZ basemap layer.
 
         If ``basemap`` is an HTTP(S) or root-relative style JSON URL without
-        ``{z}``, GeoLibre's active basemap style is updated via ``setBasemap``.
-        Otherwise ``basemap`` is resolved via
+        ``{z}``, GeoLibre's active basemap style is updated via ``setBasemap``
+        and ``None`` is returned. Otherwise ``basemap`` is resolved via
         :func:`anymap_ts.basemaps.get_basemap_url` or used directly if it is
         an XYZ URL template containing ``{z}``.
 
@@ -505,12 +502,13 @@ class GeoLibreMap(MapWidget):
             opacity: Layer opacity between 0 and 1 (for XYZ tile basemaps).
 
         Returns:
-            :class:`~anymap_ts.handles.LayerHandle` for the basemap.
+            :class:`~anymap_ts.handles.LayerHandle` when an XYZ tile layer is
+            added, or ``None`` when switching the active basemap style URL.
         """
         stripped = basemap.strip()
         if stripped.startswith(("http://", "https://", "/")) and "{z}" not in stripped:
             self.call_js_method("addBasemap", url=stripped)
-            return LayerHandle(self, name or stripped)
+            return None
 
         try:
             url, default_attribution = get_basemap_url(stripped)
@@ -537,10 +535,10 @@ class GeoLibreMap(MapWidget):
         colormap: ColormapName | str | None = None,
         rescale: tuple[float, float] | None = None,
         nodata: float | None = None,
-        opacity: Any = _UNSET,
-        fit_bounds: Any = _UNSET,
+        opacity: float | None = None,
+        fit_bounds: bool | None = None,
         *,
-        visible: Any = _UNSET,
+        visible: bool | None = None,
         options: RasterRenderOptions | None = None,
     ) -> LayerHandle:
         """Add a Cloud-Optimized GeoTIFF (COG) layer.
@@ -562,9 +560,9 @@ class GeoLibreMap(MapWidget):
             :class:`~anymap_ts.handles.LayerHandle` for the added COG layer.
         """
         opts = options or RasterRenderOptions()
-        eff_opacity = opts.opacity if opacity is _UNSET else opacity
-        eff_fit_bounds = opts.fit_bounds if fit_bounds is _UNSET else fit_bounds
-        eff_visible = opts.visible if visible is _UNSET else visible
+        eff_opacity = opts.opacity if opacity is None else opacity
+        eff_fit_bounds = opts.fit_bounds if fit_bounds is None else fit_bounds
+        eff_visible = opts.visible if visible is None else visible
         self._validate_opacity(eff_opacity)
 
         layer_name = name or self._next_layer_name("cog")
@@ -625,14 +623,18 @@ class GeoLibreMap(MapWidget):
     def set_filter(
         self,
         layer_id: str,
-        expression: list[Any] | str | None = None,
+        expression: list[Any] | str | None | _UnsetType = _UNSET,
         *,
-        filter: list[Any] | str | None = None,
+        filter: list[Any] | str | None | _UnsetType = _UNSET,
     ) -> None:
         """Apply or clear (``None``) a MapLibre filter expression on a layer."""
-        if expression is not None and filter is not None:
+        if expression is _UNSET and filter is _UNSET:
+            raise TypeError(
+                "set_filter() missing required argument: 'expression' (or 'filter')"
+            )
+        if expression is not _UNSET and filter is not _UNSET:
             raise ValueError("Pass either 'filter' or 'expression', not both")
-        resolved = filter if filter is not None else expression
+        resolved = filter if filter is not _UNSET else expression
         lid = str(layer_id)
         self._update_layer_meta(lid, filter=resolved)
         self.call_js_method("setFilter", lid, resolved)

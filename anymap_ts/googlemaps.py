@@ -209,7 +209,7 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         basemap: str = "roadmap",
         opacity: float = 1.0,
         **kwargs: Any,
-    ) -> LayerHandle:
+    ) -> LayerHandle | None:
         """Set a native Google map type or overlay an ``xyzservices`` XYZ basemap.
 
         Args:
@@ -220,12 +220,13 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
             **kwargs: Additional options forwarded to ``add_tile_layer``.
 
         Returns:
-            :class:`~anymap_ts.handles.LayerHandle` for the basemap.
+            :class:`~anymap_ts.handles.LayerHandle` when adding an XYZ tile
+            layer, or ``None`` when switching the native Google map type.
         """
         lower = basemap.strip().lower()
         if lower in GOOGLE_MAP_TYPES:
             self.set_map_type(lower)
-            return LayerHandle(self, lower)
+            return None
         url, _attribution = get_basemap_url(basemap)
         return self.add_tile_layer(url, name=basemap, opacity=opacity, **kwargs)
 
@@ -286,8 +287,7 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
         if geojson.get("type") == "url":
             geojson = fetch_geojson(geojson["url"])
         layer_id = name or self._next_id("geojson")
-        data_bounds = get_bounds(geojson)
-        bounds = data_bounds if fit_bounds else None
+        bounds = get_bounds(geojson) if fit_bounds else None
         self.call_js_method(
             "addGeoJSON",
             data=geojson,
@@ -304,8 +304,8 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
             "style": dict(style or {}),
             "visible": bool(visible),
         }
-        if data_bounds is not None:
-            meta["bounds"] = data_bounds
+        if bounds is not None:
+            meta["bounds"] = bounds
         self._layers = {
             **self._layers,
             layer_id: meta,
