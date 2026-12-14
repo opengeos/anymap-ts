@@ -620,6 +620,11 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     if (layer) {
       layer.visible = visible;
       this.refreshLayerControl();
+      return;
+    }
+    const marker = this.markersMap.get(id);
+    if (marker) {
+      marker.visible = visible;
     }
   }
 

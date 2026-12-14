@@ -1154,6 +1154,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const visible = Boolean(args[1] ?? kwargs.visible ?? true);
     const entry = this.trackedLayers.get(id);
     if (!entry) {
+      const marker = this.markersMap.get(id);
+      if (marker) {
+        marker.setMap(visible ? this.map : null);
+        return;
+      }
       if (this.pendingHeatmapTokens.has(id)) {
         const prev = this.pendingHeatmapState.get(id) || {};
         this.pendingHeatmapState.set(id, { ...prev, visible });

@@ -1100,6 +1100,11 @@ class MapWidget(anywidget.AnyWidget):
             raise ValueError(f"{param_name} must be between 0 and 1, got {opacity}")
         return opacity
 
+    @staticmethod
+    def _clamp_opacity(opacity: float) -> float:
+        """Clamp an opacity value to ``[0.0, 1.0]``."""
+        return max(0.0, min(1.0, float(opacity)))
+
     def layer(self, layer_id: str) -> LayerHandle:
         """Return a fluent :class:`LayerHandle` for ``layer_id``."""
         return LayerHandle(self, layer_id)

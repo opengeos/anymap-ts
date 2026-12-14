@@ -213,6 +213,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             url = basemap
             default_attribution = ""
 
+        layer_id = f"basemap-{basemap}"
         self.call_js_method(
             "addBasemap",
             url,
@@ -221,13 +222,23 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             **kwargs,
         )
 
+        self._layers = {
+            **self._layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "basemap",
+                "name": basemap,
+                "url": url,
+                "visible": True,
+            },
+        }
         basemaps = self._layer_dict.get("Basemaps", [])
         if basemap not in basemaps:
             self._layer_dict = {
                 **self._layer_dict,
                 "Basemaps": basemaps + [basemap],
             }
-        return self.layer(basemap)
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Vector Data Methods
@@ -263,6 +274,7 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             tooltip_property: Property name to use as tooltip text.
             **kwargs: Additional layer options.
         """
+        from .explore import Encoding as ExploreEncoding
         from .explore import Layer as ExploreLayer
 
         if isinstance(data, ExploreLayer):
@@ -270,7 +282,11 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             data = spec_layer.data
             if name is None and spec_layer.name is not None:
                 name = spec_layer.name
-            if opacity is None and spec_layer.encoding is not None:
+            if (
+                opacity is None
+                and spec_layer.encoding is not None
+                and spec_layer.encoding.opacity != ExploreEncoding().opacity
+            ):
                 opacity = spec_layer.encoding.opacity
             if popup_properties is None and popup is None and spec_layer.popup:
                 popup = (
@@ -563,9 +579,9 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             opacity: Opacity value between 0 and 1.
         """
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        self._update_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setOpacity", lid, opacity)
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     # -------------------------------------------------------------------------
     # Controls

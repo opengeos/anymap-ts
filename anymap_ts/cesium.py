@@ -160,6 +160,15 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             attribution=attribution or default_attr,
             **kwargs,
         )
+        self._layers = {
+            **self._layers,
+            basemap: {
+                "id": basemap,
+                "type": "imagery",
+                "url": url,
+                "visible": True,
+            },
+        }
         return LayerHandle(self, basemap)
 
     def add_imagery_layer(
@@ -397,6 +406,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name=layer_id,
             maximumScreenSpaceError=maximum_screen_space_error,
             flyTo=fly_to,
+            visible=bool(visible),
             **kwargs,
         )
 
@@ -404,8 +414,6 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "3dtiles", "visible": bool(visible)},
         }
-        if not visible:
-            self.set_visibility(layer_id, False)
         return LayerHandle(self, layer_id)
 
     def remove_3d_tileset(self, name: str) -> None:
@@ -478,6 +486,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             fill=fill,
             clampToGround=clamp_to_ground,
             flyTo=resolved_fly_to,
+            visible=bool(visible),
             **kwargs,
         )
 
@@ -492,8 +501,6 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             **self._layers,
             layer_id: meta,
         }
-        if not visible:
-            self.set_visibility(layer_id, False)
         return LayerHandle(self, layer_id)
 
     def remove_data_source(self, name: str) -> None:
@@ -642,9 +649,9 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             opacity: Opacity value (0-1).
         """
         lid = str(name)
-        self._validate_opacity(opacity)
-        self._update_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setOpacity", lid, float(opacity))
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     # -------------------------------------------------------------------------
     # Extended 3D GIS, CZML/KML, glTF, Terrain, Clock, Clipping, and UI Methods
@@ -693,14 +700,13 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             source=source,
             name=layer_id,
             flyTo=fly_to,
+            visible=bool(visible),
             **kwargs,
         )
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "czml", "visible": bool(visible)},
         }
-        if not visible:
-            self.set_visibility(layer_id, False)
         return LayerHandle(self, layer_id)
 
     def add_kml(
@@ -721,14 +727,13 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name=layer_id,
             clampToGround=clamp_to_ground,
             flyTo=fly_to,
+            visible=bool(visible),
             **kwargs,
         )
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "kml", "visible": bool(visible)},
         }
-        if not visible:
-            self.set_visibility(layer_id, False)
         return LayerHandle(self, layer_id)
 
     def add_gltf_model(

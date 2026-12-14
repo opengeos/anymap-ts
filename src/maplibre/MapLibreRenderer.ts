@@ -1292,6 +1292,16 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       return;
     }
 
+    if (controlType === 'layer-control') {
+      if (this.layerControlPlugin) {
+        this.layerControlPlugin.destroy();
+        this.layerControlPlugin = null;
+      }
+      this.deckAdaptersRegisteredWithLayerControl = false;
+      this.stateManager.removeControl('layer-control');
+      return;
+    }
+
     const control = this.controlsMap.get(controlType);
     if (control) {
       this.map.removeControl(control);

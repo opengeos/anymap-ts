@@ -241,7 +241,7 @@ class KeplerGLMap(MapWidget):
                 "data": processed_data,
             },
         }
-        return LayerHandle(self, dataset_id)
+        return LayerHandle(self, dataset_id, resource_type="dataset")
 
     @staticmethod
     def _to_json_value(val: Any) -> Any:
@@ -524,8 +524,31 @@ class KeplerGLMap(MapWidget):
         """
         if name is not None and label is not None:
             raise ValueError("Pass either 'name' or 'label', not both")
-        resolved_label = name or label or f"{layer_type}_layer"
+        explicit_label = name if name is not None else label
+        resolved_label = explicit_label or f"{layer_type}_layer"
+
+        # Ensure each visualization layer has a unique ID separate from its display label.
+        inner_cfg = self.config.get("config", self.config)
+        existing_vis = (
+            inner_cfg.get("visState", {}) if isinstance(inner_cfg, dict) else {}
+        )
+        existing_ids = {
+            lyr.get("id")
+            for lyr in (
+                existing_vis.get("layers", []) if isinstance(existing_vis, dict) else []
+            )
+            if isinstance(lyr, dict) and lyr.get("id")
+        }
+        if explicit_label is not None and explicit_label not in existing_ids:
+            layer_id = explicit_label
+        else:
+            prefix = explicit_label or f"{layer_type}_layer"
+            layer_id = self._next_id(prefix, sep="_")
+            while layer_id in existing_ids:
+                layer_id = self._next_id(prefix, sep="_")
+
         layer_config: dict[str, Any] = {
+            "id": layer_id,
             "type": layer_type,
             "config": {
                 "dataId": str(data_id),
@@ -542,7 +565,39 @@ class KeplerGLMap(MapWidget):
         layer_config["config"].update(kwargs)
 
         self._append_vis_item("layers", layer_config)
-        return LayerHandle(self, resolved_label)
+        return LayerHandle(self, layer_id, resource_type="kepler_layer")
+
+    def _remove_kepler_layer(self, layer_id: str) -> None:
+        """Remove a single visualization layer from ``config.visState.layers``."""
+        lid = str(layer_id)
+        wrapped = "config" in self.config
+        config = dict(self.config.get("config", self.config))
+        vis = dict(config.get("visState", {}))
+        existing_layers = list(vis.get("layers", []))
+        # Prefer exact ID match so removing one layer never deletes others sharing a label.
+        has_id_match = any(
+            isinstance(lyr, dict) and lyr.get("id") == lid for lyr in existing_layers
+        )
+        if has_id_match:
+            remaining = [
+                lyr
+                for lyr in existing_layers
+                if not (isinstance(lyr, dict) and lyr.get("id") == lid)
+            ]
+        else:
+            remaining = [
+                lyr
+                for lyr in existing_layers
+                if not (
+                    isinstance(lyr, dict)
+                    and isinstance(lyr.get("config"), dict)
+                    and lyr["config"].get("label") == lid
+                )
+            ]
+        if len(remaining) != len(existing_layers):
+            vis["layers"] = remaining
+            config["visState"] = vis
+            self.config = {**self.config, "config": config} if wrapped else config
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a dataset or visualization layer by ID/label."""
@@ -550,28 +605,7 @@ class KeplerGLMap(MapWidget):
         if lid in self.datasets:
             self.remove_data(lid)
             return
-        wrapped = "config" in self.config
-        config = dict(self.config.get("config", self.config))
-        vis = dict(config.get("visState", {}))
-        existing_layers = list(vis.get("layers", []))
-        remaining = [
-            lyr
-            for lyr in existing_layers
-            if not (
-                isinstance(lyr, dict)
-                and (
-                    lyr.get("id") == lid
-                    or (
-                        isinstance(lyr.get("config"), dict)
-                        and lyr["config"].get("label") == lid
-                    )
-                )
-            )
-        ]
-        if len(remaining) != len(existing_layers):
-            vis["layers"] = remaining
-            config["visState"] = vis
-            self.config = {**self.config, "config": config} if wrapped else config
+        self._remove_kepler_layer(lid)
 
     # -------------------------------------------------------------------------
     # View Methods

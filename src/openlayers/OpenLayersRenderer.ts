@@ -750,6 +750,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const format = kwargs.format as string || 'image/png';
     const transparent = kwargs.transparent !== false;
     const attribution = kwargs.attribution as string || '';
+    const opacity = kwargs.opacity as number ?? 1;
 
     const layer = new TileLayer({
       source: new TileWMS({
@@ -762,6 +763,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
         serverType: kwargs.serverType as any || undefined,
         attributions: attribution ? [attribution] : undefined,
       }),
+      opacity,
     });
 
     this.map.addLayer(layer);
@@ -778,6 +780,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const format = kwargs.format as string || 'image/png';
     const transparent = kwargs.transparent !== false;
     const attribution = kwargs.attribution as string || '';
+    const opacity = kwargs.opacity as number ?? 1;
 
     const layer = new ImageLayer({
       source: new ImageWMS({
@@ -790,6 +793,7 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
         serverType: kwargs.serverType as any || undefined,
         attributions: attribution ? [attribution] : undefined,
       }),
+      opacity,
     });
 
     this.map.addLayer(layer);
@@ -1040,6 +1044,11 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     if (layer) {
       layer.setVisible(visible);
       this.updateLayerControl();
+      return;
+    }
+    const marker = this.markersMap.get(layerId);
+    if (marker) {
+      marker.setVisible(visible);
     }
   }
 
@@ -1049,6 +1058,11 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     if (layer) {
       layer.setOpacity(opacity);
       this.updateLayerControl();
+      return;
+    }
+    const marker = this.markersMap.get(layerId);
+    if (marker) {
+      marker.setOpacity(opacity);
     }
   }
 

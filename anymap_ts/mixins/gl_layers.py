@@ -24,6 +24,8 @@ class GLLayersMixin:
             self, method: str, *args: Any, timeout: float = 15.0, **kwargs: Any
         ) -> Any: ...
         def _process_deck_data(self, data: Any) -> Any: ...
+        @staticmethod
+        def _validate_opacity(opacity: float, param_name: str = "opacity") -> float: ...
 
     def _add_to_layer_dict(self, layer_id: str, category: str = "Overlays") -> None:
         """Add a layer to the layer dictionary for UI tracking.
@@ -68,23 +70,6 @@ class GLLayersMixin:
             self._layers = layers
         self._remove_from_layer_dict(layer_id)
         self.call_js_method(js_method, layer_id)
-
-    def _validate_opacity(self, opacity: float, param_name: str = "opacity") -> float:
-        """Validate opacity value is between 0 and 1.
-
-        Args:
-            opacity: The opacity value to validate.
-            param_name: Name of the parameter for error messages.
-
-        Returns:
-            The validated opacity value.
-
-        Raises:
-            ValueError: If opacity is not between 0 and 1.
-        """
-        if not 0 <= opacity <= 1:
-            raise ValueError(f"{param_name} must be between 0 and 1, got {opacity}")
-        return opacity
 
     def _validate_position(self, position: str) -> str:
         """Validate control position is valid.

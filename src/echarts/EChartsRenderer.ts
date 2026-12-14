@@ -77,6 +77,7 @@ interface MarkerItem {
   popup: string;
   color: string;
   size: number;
+  visible: boolean;
 }
 
 interface LegendItem {
@@ -1196,6 +1197,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       popup: String(kwargs.popup || kwargs.title || ''),
       color: sanitizeCssColor(kwargs.color, '#ef4444'),
       size: Number.isFinite(toStrictFiniteNumber(kwargs.size)) ? Number(kwargs.size) : 28,
+      visible: kwargs.visible !== false,
     });
     this.rawReplaceMode = false;
     this.renderOption();
@@ -1210,16 +1212,25 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
 
   private handleSetVisibility(id: string, visible: boolean): void {
     const rec = this.layers.get(id);
-    if (!rec) return;
-    this.syncCameraFromChart();
-    rec.visible = visible;
-    for (const cid of rec.companionIds || []) {
-      const comp = this.layers.get(cid);
-      if (comp) comp.visible = visible;
+    if (rec) {
+      this.syncCameraFromChart();
+      rec.visible = visible;
+      for (const cid of rec.companionIds || []) {
+        const comp = this.layers.get(cid);
+        if (comp) comp.visible = visible;
+      }
+      this.rawReplaceMode = false;
+      this.renderOption();
+      this.renderLayerControl();
+      return;
     }
-    this.rawReplaceMode = false;
-    this.renderOption();
-    this.renderLayerControl();
+    const marker = this.markers.get(id);
+    if (marker) {
+      this.syncCameraFromChart();
+      marker.visible = visible;
+      this.rawReplaceMode = false;
+      this.renderOption();
+    }
   }
 
   private handleRemoveLayer(id: string): void {
@@ -1519,9 +1530,10 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       }
     }
 
-    if (this.markers.size > 0) {
+    const visibleMarkers = Array.from(this.markers.values()).filter((m) => m.visible);
+    if (visibleMarkers.length > 0) {
       anyActiveGeoLayer = true;
-      const markerData = Array.from(this.markers.values()).map((m) => ({
+      const markerData = visibleMarkers.map((m) => ({
         name: m.title,
         value: [m.lng, m.lat, m.popup],
         itemStyle: { color: m.color },

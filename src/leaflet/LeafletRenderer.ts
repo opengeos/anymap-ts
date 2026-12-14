@@ -165,6 +165,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     this.registerMethod('removeLayer', this.handleRemoveLayer.bind(this));
     this.registerMethod('setVisibility', this.handleSetVisibility.bind(this));
     this.registerMethod('setOpacity', this.handleSetOpacity.bind(this));
+    this.registerMethod('zoomToLayer', this.handleZoomToLayer.bind(this));
 
     // Basemaps
     this.registerMethod('addBasemap', this.handleAddBasemap.bind(this));
@@ -190,6 +191,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     // Overlays
     this.registerMethod('addImageOverlay', this.handleAddImageOverlay.bind(this));
     this.registerMethod('addVideoOverlay', this.handleAddVideoOverlay.bind(this));
+    this.registerMethod('playVideo', this.handlePlayVideo.bind(this));
+    this.registerMethod('pauseVideo', this.handlePauseVideo.bind(this));
+    this.registerMethod('seekVideo', this.handleSeekVideo.bind(this));
 
     // Heatmap
     this.registerMethod('addHeatmap', this.handleAddHeatmap.bind(this));
@@ -1016,6 +1020,54 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     videoOverlay.addTo(this.map);
     this.layersMap.set(name, videoOverlay);
     this.registerLayerMeta(name, 'raster', 'Video', undefined, (kwargs.opacity as number) ?? 1);
+  }
+
+  private getVideoElement(id: string): HTMLVideoElement | null {
+    const layer = this.layersMap.get(id) as
+      | (L.Layer & { getElement?: () => HTMLElement | undefined })
+      | undefined;
+    const el = layer?.getElement?.();
+    return el && el.tagName === 'VIDEO' ? (el as HTMLVideoElement) : null;
+  }
+
+  private handlePlayVideo(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(args[0] ?? kwargs.id ?? '');
+    const video = this.getVideoElement(id);
+    if (video && typeof video.play === 'function') {
+      void video.play().catch(() => {});
+    }
+  }
+
+  private handlePauseVideo(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(args[0] ?? kwargs.id ?? '');
+    const video = this.getVideoElement(id);
+    if (video && typeof video.pause === 'function') {
+      video.pause();
+    }
+  }
+
+  private handleSeekVideo(args: unknown[], kwargs: Record<string, unknown>): void {
+    const id = String(args[0] ?? kwargs.id ?? '');
+    const time = Number(args[1] ?? kwargs.time ?? 0);
+    const video = this.getVideoElement(id);
+    if (video && Number.isFinite(time)) {
+      video.currentTime = Math.max(0, time);
+    }
+  }
+
+  private handleZoomToLayer(args: unknown[], kwargs: Record<string, unknown>): void {
+    if (!this.map) return;
+    const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
+    const padding = Number(kwargs.padding ?? 50);
+    const layer = this.layersMap.get(id) as
+      | (L.Layer & { getBounds?: () => L.LatLngBounds })
+      | undefined;
+    if (layer && typeof layer.getBounds === 'function') {
+      const bounds = layer.getBounds();
+      if (bounds && bounds.isValid()) {
+        this.map.fitBounds(bounds, { padding: [padding, padding] });
+      }
+    }
   }
 
   // -------------------------------------------------------------------------

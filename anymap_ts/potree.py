@@ -607,7 +607,7 @@ class PotreeViewer(MapWidget):
             fitToScreen=fit_to_screen,
             material=material,
         )
-        return LayerHandle(self, cloud_id)
+        return LayerHandle(self, cloud_id, resource_type="point_cloud")
 
     def load_local_point_cloud(
         self,
@@ -715,15 +715,9 @@ class PotreeViewer(MapWidget):
         """Set visibility of a point cloud layer (cross-backend alias)."""
         self.set_point_cloud_visibility(str(layer_id), bool(visible))
 
-    def remove_layer(self, layer_id: str) -> None:
-        """Remove a point cloud, annotation, or clip box by identifier."""
-        lid = str(layer_id)
-        if lid in self.point_clouds:
-            self.remove_point_cloud(lid)
-            return
-        if lid in self.annotations:
-            self.remove_annotation(lid)
-            return
+    def _remove_clip_box(self, clip_box_id: str) -> None:
+        """Remove a single clip box by identifier."""
+        lid = str(clip_box_id)
         remaining_boxes = [
             b
             for b in self.clip_boxes
@@ -738,6 +732,17 @@ class PotreeViewer(MapWidget):
                 for box in remaining_boxes:
                     self.call_js_method("addClipBox", **box)
                 self.call_js_method("setClipMode", mode=self.clip_mode)
+
+    def remove_layer(self, layer_id: str) -> None:
+        """Remove a point cloud, annotation, or clip box by identifier."""
+        lid = str(layer_id)
+        if lid in self.point_clouds:
+            self.remove_point_cloud(lid)
+            return
+        if lid in self.annotations:
+            self.remove_annotation(lid)
+            return
+        self._remove_clip_box(lid)
 
     def _update_stored_material(
         self, patch: dict[str, Any], name: str | None = None
@@ -1119,7 +1124,7 @@ class PotreeViewer(MapWidget):
 
         self.annotations = {**self.annotations, ann_id: entry}
         self.call_js_method("addAnnotation", **entry)
-        return LayerHandle(self, ann_id)
+        return LayerHandle(self, ann_id, resource_type="annotation")
 
     def remove_annotation(self, annotation_id: str) -> None:
         """Remove a 3D annotation by identifier.
@@ -1189,7 +1194,7 @@ class PotreeViewer(MapWidget):
         if self.clip_mode == "disabled":
             self.clip_mode = "clip_outside"
         self.call_js_method("addClipBox", **entry)
-        return LayerHandle(self, cid)
+        return LayerHandle(self, cid, resource_type="clip_box")
 
     def set_clip_mode(self, mode: str) -> None:
         """Set the global clipping mode for clip boxes.

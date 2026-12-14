@@ -754,9 +754,9 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Set opacity (0.0 to 1.0) of a tracked overlay layer."""
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        self._update_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setOpacity", lid, float(opacity))
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def remove_layer(self, layer_id: str) -> None:
         """Remove a tracked overlay layer or marker by ID."""

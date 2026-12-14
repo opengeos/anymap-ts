@@ -323,6 +323,10 @@ class DeckGLNamespace(DeckNamespace):
     def __init__(self, map_widget: DeckGLMap) -> None:
         super().__init__(map_widget)
 
+    def add_heatmap(self, *args: Any, **kwargs: Any) -> LayerHandle:
+        """Add a deck.gl HeatmapLayer with colormap support."""
+        return self._map.add_heatmap_layer(*args, **kwargs)
+
     def add_tile(self, *args: Any, **kwargs: Any) -> LayerHandle:
         """Add a deck.gl TileLayer."""
         return self._map.add_tile_layer(*args, **kwargs)

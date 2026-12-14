@@ -583,15 +583,13 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       if (kwargs.filter) {
         options.filter = kwargs.filter as QuerySourceOptions['filter'];
       }
+      const resolvedSourceId = this.resolveSourceId(sourceId);
+      if (!resolvedSourceId) return [];
       let features: GeoJSON.Feature[] = [];
       try {
-        features = this.map.querySourceFeatures(sourceId, options);
+        features = this.map.querySourceFeatures(resolvedSourceId, options);
       } catch {
-        try {
-          features = this.map.querySourceFeatures(`${sourceId}-source`, options);
-        } catch {
-          features = [];
-        }
+        features = [];
       }
       return features.map((f) => ({
         type: 'Feature',
@@ -623,6 +621,22 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       }
       return this.getLayerDataCollection(sourceId);
     });
+  }
+
+  private resolveSourceId(sourceOrLayerId: string): string | null {
+    if (!this.map || !sourceOrLayerId) return null;
+    if (this.map.getSource(sourceOrLayerId)) {
+      return sourceOrLayerId;
+    }
+    const layer = this.map.getLayer(sourceOrLayerId) as { source?: string } | undefined;
+    if (layer?.source && this.map.getSource(layer.source)) {
+      return layer.source;
+    }
+    const suffixed = `${sourceOrLayerId}-source`;
+    if (this.map.getSource(suffixed)) {
+      return suffixed;
+    }
+    return null;
   }
 
   private resolveBeforeId(beforeId: unknown): string | undefined {
@@ -987,7 +1001,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     };
     const beforeId = this.resolveBeforeId(kwargs.beforeId);
     this.map.addLayer(geojsonLayerConfig, beforeId);
-    this.stateManager.addLayer(layerId, geojsonLayerConfig as unknown as LayerConfig);
+    this.stateManager.addLayer(layerId, geojsonLayerConfig as unknown as LayerConfig, beforeId);
     this.userOverlayLayerIds.push(layerId);
 
     if (fitBounds && kwargs.bounds) {
@@ -1091,7 +1105,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       };
       const beforeId = this.resolveBeforeId(kwargs.beforeId);
       this.map.addLayer(tileLayerConfig, beforeId);
-      this.stateManager.addLayer(layerId, tileLayerConfig as unknown as LayerConfig);
+      this.stateManager.addLayer(layerId, tileLayerConfig as unknown as LayerConfig, beforeId);
     }
   }
 
@@ -1126,8 +1140,9 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         source: sourceId,
         paint: { 'raster-opacity': opacity },
       };
-      this.map.addLayer(imageLayerConfig);
-      this.stateManager.addLayer(id, imageLayerConfig as unknown as LayerConfig);
+      const beforeId = this.resolveBeforeId(kwargs.beforeId);
+      this.map.addLayer(imageLayerConfig, beforeId);
+      this.stateManager.addLayer(id, imageLayerConfig as unknown as LayerConfig, beforeId);
     }
   }
 
@@ -1182,6 +1197,11 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
   private handleRemoveControl(args: unknown[], _kwargs: Record<string, unknown>): void {
     if (!this.map) return;
     const [controlType] = args as [string];
+
+    if (controlType === 'layer-control') {
+      this.handleRemoveLayerControl([], {});
+      return;
+    }
 
     const control = this.controlsMap.get(controlType);
     if (control) {
@@ -1964,7 +1984,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       zarrVersion: kwargs.zarrVersion as 2 | 3 | undefined,
       bounds: kwargs.bounds as [number, number, number, number] | undefined,
     });
-    this.map.addLayer(layer as unknown as mapboxgl.CustomLayerInterface);
+    const beforeId = this.resolveBeforeId(kwargs.beforeId);
+    this.map.addLayer(layer as unknown as mapboxgl.CustomLayerInterface, beforeId);
     this.zarrLayers.set(id, layer);
   }
 
@@ -2938,15 +2959,15 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     if (!this.map) {
       return { type: 'FeatureCollection', features: [] };
     }
+    const resolvedSourceId = this.resolveSourceId(sourceId);
+    if (!resolvedSourceId) {
+      return { type: 'FeatureCollection', features: [] };
+    }
     let features: GeoJSON.Feature[] = [];
     try {
-      features = this.map.querySourceFeatures(sourceId);
+      features = this.map.querySourceFeatures(resolvedSourceId);
     } catch {
-      try {
-        features = this.map.querySourceFeatures(sourceId + '-source');
-      } catch {
-        // ignore
-      }
+      features = [];
     }
     return {
       type: 'FeatureCollection',
@@ -3242,7 +3263,18 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         // Auto-discovery mode
         const prefix = (kwargs.prefix as string) ?? '';
         const opToken = this.beginAsyncLayerOp(layerId);
-        await this.autoDiscoverPMTilesLayers(url, layerId, sourceId, opacity, visible, fitBounds, prefix, popupConfig, opToken);
+        await this.autoDiscoverPMTilesLayers(
+          url,
+          layerId,
+          sourceId,
+          opacity,
+          visible,
+          fitBounds,
+          prefix,
+          popupConfig,
+          opToken,
+          kwargs.beforeId,
+        );
       } else if (!this.map.getLayer(layerId)) {
         const layerType = sourceType === 'vector' ? ((style.type as string) || 'fill') : 'raster';
         const { paint: extractedPaint, layout: extractedLayout } = this.extractPaintAndLayoutFromStyle(style, layerType);
@@ -3280,7 +3312,9 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         if (style['source-layer']) {
           layerConfig['source-layer'] = style['source-layer'];
         }
-        this.map.addLayer(layerConfig as mapboxgl.AnyLayer);
+        const beforeId = this.resolveBeforeId(kwargs.beforeId);
+        this.map.addLayer(layerConfig as mapboxgl.AnyLayer, beforeId);
+        this.stateManager.addLayer(layerId, layerConfig as unknown as LayerConfig, beforeId);
 
         if (popupConfig?.enabled && sourceType === 'vector') {
           this.registerPMTilesPopup(layerId, layerId, popupConfig);
@@ -3405,6 +3439,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     prefix: string,
     popupConfig?: Record<string, unknown> | null,
     opToken?: number,
+    rawBeforeId?: unknown,
   ): Promise<void> {
     if (!this.map) return;
 
@@ -3445,6 +3480,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     layerEntries.sort((a, b) => (renderOrder[a.mlType] ?? 0) - (renderOrder[b.mlType] ?? 0));
 
     const subLayerIds: string[] = [];
+    const beforeId = this.resolveBeforeId(rawBeforeId);
 
     for (const { vl, color, mlType } of layerEntries) {
       const subLayerId = prefix ? `${prefix}-${vl.id}` : vl.id;
@@ -3465,8 +3501,8 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
             : { visibility: visible ? 'visible' : 'none' },
           paint: this.buildPMTilesPaint(mlType, color, opacity),
         };
-        this.map.addLayer(subLayerConfig as mapboxgl.AnyLayer);
-        this.stateManager.addLayer(subLayerId, subLayerConfig as unknown as LayerConfig);
+        this.map.addLayer(subLayerConfig as mapboxgl.AnyLayer, beforeId);
+        this.stateManager.addLayer(subLayerId, subLayerConfig as unknown as LayerConfig, beforeId);
         subLayerIds.push(subLayerId);
       } else if ((existingSub as { source?: string }).source === sourceId) {
         subLayerIds.push(subLayerId);
@@ -3767,8 +3803,50 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     if (!this.map) return;
     const { addControlGrid } = await this.loadMaplibreComponents();
     if (this.destroyed || !this.map) return;
+
+    if (this.controlGrid) {
+      this.map.removeControl(this.controlGrid as unknown as mapboxgl.IControl);
+      this.controlsMap.delete('control-grid');
+      this.controlGrid = null;
+    }
+
     const position = (kwargs.position as string) || 'top-right';
-    this.controlGrid = addControlGrid(this.map as any, { position } as any);
+    const options: Record<string, unknown> = { position };
+    if (kwargs.defaultControls !== undefined && kwargs.defaultControls !== null) {
+      options.defaultControls = kwargs.defaultControls;
+    }
+    if (kwargs.exclude !== undefined && kwargs.exclude !== null) {
+      options.exclude = kwargs.exclude;
+    }
+    if (kwargs.rows !== undefined && kwargs.rows !== null) {
+      options.rows = kwargs.rows;
+    }
+    if (kwargs.columns !== undefined && kwargs.columns !== null) {
+      options.columns = kwargs.columns;
+    }
+    if (kwargs.collapsed !== undefined) {
+      options.collapsed = kwargs.collapsed;
+    }
+    if (kwargs.collapsible !== undefined) {
+      options.collapsible = kwargs.collapsible;
+    }
+    if (kwargs.title !== undefined) {
+      options.title = kwargs.title;
+    }
+    if (kwargs.showRowColumnControls !== undefined) {
+      options.showRowColumnControls = kwargs.showRowColumnControls;
+    }
+    if (kwargs.gap !== undefined && kwargs.gap !== null) {
+      options.gap = kwargs.gap;
+    }
+    if (kwargs.basemapStyleUrl !== undefined) {
+      options.basemapStyleUrl = kwargs.basemapStyleUrl;
+    }
+    if (kwargs.excludeLayers !== undefined && kwargs.excludeLayers !== null) {
+      options.excludeLayers = kwargs.excludeLayers;
+    }
+
+    this.controlGrid = addControlGrid(this.map as any, options as any);
     this.controlsMap.set('control-grid', this.controlGrid as unknown as mapboxgl.IControl);
   }
 
@@ -3991,7 +4069,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         },
       };
       this.map.addLayer(fillConfig as mapboxgl.AnyLayer, beforeId);
-      this.stateManager.addLayer(name, fillConfig as unknown as LayerConfig);
+      this.stateManager.addLayer(name, fillConfig as unknown as LayerConfig, beforeId);
     }
 
     const outlineId = `${name}-outline`;
@@ -4008,7 +4086,7 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
         },
       };
       this.map.addLayer(outlineConfig as mapboxgl.AnyLayer, beforeId);
-      this.stateManager.addLayer(outlineId, outlineConfig as unknown as LayerConfig);
+      this.stateManager.addLayer(outlineId, outlineConfig as unknown as LayerConfig, beforeId);
     }
 
     if (hover) {
@@ -4066,8 +4144,9 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
           'fill-extrusion-opacity': (kwargs.fillExtrusionOpacity as number) ?? 0.6,
         },
       };
-      this.map.addLayer(bldgLayer as mapboxgl.AnyLayer);
-      this.stateManager.addLayer(layerId, bldgLayer as unknown as LayerConfig);
+      const beforeId = this.resolveBeforeId(kwargs.beforeId);
+      this.map.addLayer(bldgLayer as mapboxgl.AnyLayer, beforeId);
+      this.stateManager.addLayer(layerId, bldgLayer as unknown as LayerConfig, beforeId);
     }
   }
 
@@ -4594,7 +4673,14 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       let type = layerType;
       if (!type && features.length > 0) type = this.inferLayerType(features[0].geometry.type);
       type = type || 'circle';
-      const layerPaint = paint || this.getDefaultPaint(type);
+      const layerPaint: Record<string, unknown> = { ...(paint || this.getDefaultPaint(type)) };
+      if (typeof kwargs.opacity === 'number' && Number.isFinite(kwargs.opacity)) {
+        const opacityProp = this.getOpacityProperty(type);
+        if (opacityProp) {
+          layerPaint[opacityProp] = kwargs.opacity;
+        }
+      }
+      const visible = kwargs.visible !== false;
 
       const srcConfig = { type: 'geojson' as const, data: fc };
       const existingSrc = this.map.getSource(sourceId) as mapboxgl.GeoJSONSource | undefined;
@@ -4608,9 +4694,18 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       if (this.map.getLayer(layerId)) {
         this.map.removeLayer(layerId);
       }
-      const fgbLayer = { id: layerId, type: type as any, source: sourceId, paint: layerPaint };
-      this.map.addLayer(fgbLayer);
-      this.stateManager.addLayer(layerId, fgbLayer as unknown as LayerConfig);
+      const fgbLayer: Record<string, unknown> = {
+        id: layerId,
+        type: type as any,
+        source: sourceId,
+        paint: layerPaint,
+      };
+      if (!visible) {
+        fgbLayer.layout = { visibility: 'none' };
+      }
+      const beforeId = this.resolveBeforeId(kwargs.beforeId);
+      this.map.addLayer(fgbLayer as mapboxgl.AnyLayer, beforeId);
+      this.stateManager.addLayer(layerId, fgbLayer as unknown as LayerConfig, beforeId);
 
       if (fitBounds && features.length > 0) {
         const b = new this.gl.LngLatBounds();
@@ -4711,15 +4806,19 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
       if (layerState.source && typeof layerState.source === 'string' && !this.map.getSource(layerState.source)) {
         continue;
       }
-      const { visible, opacity, ...spec } = layerState as unknown as Record<string, unknown>;
+      const { visible, opacity, beforeId: savedBeforeId, ...spec } = layerState as unknown as Record<string, unknown>;
       const layout = {
         ...((spec.layout as Record<string, unknown>) || {}),
         ...(visible === false ? { visibility: 'none' } : {}),
       };
       const layerSpec: Record<string, unknown> = { ...spec, id: layerId };
       if (Object.keys(layout).length > 0) layerSpec.layout = layout;
+      const restoreBeforeId =
+        typeof savedBeforeId === 'string' && this.map.getLayer(savedBeforeId)
+          ? savedBeforeId
+          : undefined;
       try {
-        this.map.addLayer(layerSpec as unknown as mapboxgl.AnyLayer);
+        this.map.addLayer(layerSpec as unknown as mapboxgl.AnyLayer, restoreBeforeId);
         if (typeof opacity === 'number' && opacity !== 1) {
           const opacityProp = this.getOpacityProperty(String(layerState.type));
           if (opacityProp) {

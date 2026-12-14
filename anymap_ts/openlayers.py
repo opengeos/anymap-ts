@@ -161,6 +161,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             url = basemap
             default_attribution = ""
 
+        layer_id = f"basemap-{basemap}"
         self.call_js_method(
             "addBasemap",
             url,
@@ -169,13 +170,23 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             **kwargs,
         )
 
+        self._layers = {
+            **self._layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "basemap",
+                "name": basemap,
+                "url": url,
+                "visible": True,
+            },
+        }
         basemaps = self._layer_dict.get("Basemaps", [])
         if basemap not in basemaps:
             self._layer_dict = {
                 **self._layer_dict,
                 "Basemaps": basemaps + [basemap],
             }
-        return self.layer(basemap)
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Tile Layer Methods
@@ -261,6 +272,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             popup_properties: List of property names to show in popup table.
             **kwargs: Additional layer options.
         """
+        from .explore import Encoding as ExploreEncoding
         from .explore import Layer as ExploreLayer
 
         if isinstance(data, ExploreLayer):
@@ -268,7 +280,11 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             data = spec_layer.data
             if name is None and spec_layer.name is not None:
                 name = spec_layer.name
-            if opacity is None and spec_layer.encoding is not None:
+            if (
+                opacity is None
+                and spec_layer.encoding is not None
+                and spec_layer.encoding.opacity != ExploreEncoding().opacity
+            ):
                 opacity = spec_layer.encoding.opacity
 
         if opacity is not None:
@@ -282,6 +298,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
                 name=name,
                 style=style,
                 fit_bounds=fit_bounds,
+                color=color,
                 opacity=opacity,
                 visible=visible,
                 **kwargs,
@@ -377,6 +394,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         style: dict | None = None,
         fit_bounds: bool = True,
         *,
+        color: str | None = None,
         opacity: float | None = None,
         visible: bool = True,
         **kwargs,
@@ -388,6 +406,9 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             name: Layer name.
             style: Style configuration dict.
             fit_bounds: Whether to fit map to data bounds.
+            color: Optional fill and stroke color override.
+            opacity: Optional layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
             **kwargs: Additional options.
         """
         if opacity is not None:
@@ -395,18 +416,24 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         layer_id = name or self._next_id("geojson-url")
 
         if style is None:
-            style = {
+            resolved_style: dict[str, Any] = {
                 "fillColor": "rgba(51, 136, 255, 0.5)",
                 "strokeColor": "#3388ff",
                 "strokeWidth": 2,
                 "radius": 6,
             }
+        else:
+            resolved_style = dict(style)
+
+        if color is not None:
+            resolved_style["fillColor"] = color
+            resolved_style["strokeColor"] = color
 
         self.call_js_method(
             "addGeoJSONFromURL",
             url=url,
             name=layer_id,
-            style=style,
+            style=resolved_style,
             fitBounds=fit_bounds,
             **kwargs,
         )
@@ -414,7 +441,7 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         meta: dict[str, Any] = {
             "id": layer_id,
             "type": "vector-url",
-            "style": style,
+            "style": resolved_style,
             "visible": bool(visible),
         }
         if opacity is not None:
@@ -1050,9 +1077,9 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
             opacity: Opacity value between 0 and 1.
         """
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        self._update_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setOpacity", lid, opacity)
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def set_layer_style(self, layer_id: str, style: dict) -> None:
         """Update the style of a vector layer.

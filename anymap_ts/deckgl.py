@@ -402,7 +402,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "name": label,
                 "url": url,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -572,7 +572,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             "opacity": float(opacity),
             "visible": bool(kwargs.get("visible", True)),
         }
-        if isinstance(processed_data, dict):
+        if fit_bounds and isinstance(processed_data, dict):
             bounds = get_bounds(processed_data)
             if bounds is not None:
                 layer_meta["bounds"] = bounds
@@ -600,15 +600,26 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             fit_bounds: Whether to fit viewport to vector bounds.
             **kwargs: Additional props passed to :meth:`add_geojson_layer`.
         """
+        from .explore import Encoding as ExploreEncoding
         from .explore import Layer as ExploreLayer
 
+        call_kwargs = dict(kwargs)
         if isinstance(data, ExploreLayer):
             spec_layer = data
             data = spec_layer.data
             if name is None and spec_layer.name is not None:
                 name = spec_layer.name
-            if opacity is None and spec_layer.encoding is not None:
-                opacity = spec_layer.encoding.opacity
+            enc = spec_layer.encoding
+            if enc is not None:
+                default_enc = ExploreEncoding()
+                if opacity is None and enc.opacity != default_enc.opacity:
+                    opacity = enc.opacity
+                if enc.extruded and "extruded" not in call_kwargs:
+                    call_kwargs["extruded"] = True
+                if enc.elevation is not None and "get_elevation" not in call_kwargs:
+                    call_kwargs["get_elevation"] = enc.elevation
+                if enc.size is not None and "get_point_radius" not in call_kwargs:
+                    call_kwargs["get_point_radius"] = enc.size
 
         layer_id = name or self._next_id("vector")
         is_local_geojson = False
@@ -632,7 +643,6 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         if isinstance(geojson, dict) and geojson.get("type") == "url":
             geojson = geojson["url"]
 
-        call_kwargs = dict(kwargs)
         if opacity is not None:
             self._validate_opacity(opacity)
             call_kwargs["opacity"] = opacity
@@ -652,10 +662,9 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         }
         if opacity is not None:
             vec_meta["opacity"] = float(opacity)
-        if isinstance(geojson, dict):
-            bounds = get_bounds(geojson)
-            if bounds is not None:
-                vec_meta["bounds"] = bounds
+        deck_meta = self._deck_layers.get(layer_id)
+        if isinstance(deck_meta, dict) and "bounds" in deck_meta:
+            vec_meta["bounds"] = deck_meta["bounds"]
         self._layers = {
             **self._layers,
             layer_id: vec_meta,
@@ -1286,7 +1295,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "GreatCircleLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1359,7 +1368,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "H3HexagonLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1423,7 +1432,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "H3ClusterLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1493,7 +1502,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "S2Layer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1563,7 +1572,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "QuadkeyLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1633,7 +1642,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "GeohashLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1766,7 +1775,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "SimpleMeshLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1838,7 +1847,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 "type": "ScenegraphLayer",
                 "id": layer_id,
                 "opacity": float(opacity),
-                "visible": True,
+                "visible": bool(kwargs.get("visible", True)),
             },
         }
         return self.layer(layer_id)
@@ -1902,7 +1911,15 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             layer_id: Layer identifier to update.
             **kwargs: Updated layer properties (camelCase deck.gl prop names).
         """
-        self.call_js_method("updateDeckLayer", id=str(layer_id), **kwargs)
+        lid = str(layer_id)
+        meta_updates: dict[str, Any] = {}
+        if "visible" in kwargs:
+            meta_updates["visible"] = bool(kwargs["visible"])
+        if "opacity" in kwargs:
+            meta_updates["opacity"] = float(kwargs["opacity"])
+        if meta_updates:
+            self._update_deck_layer_meta(lid, **meta_updates)
+        self.call_js_method("updateDeckLayer", id=lid, **kwargs)
 
     def set_deck_layer_visibility(self, layer_id: str, visible: bool) -> None:
         """Set deck.gl layer visibility.
@@ -1927,9 +1944,9 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             opacity: Opacity value between 0 and 1.
         """
         lid = str(layer_id)
-        self._validate_opacity(opacity)
-        self._update_deck_layer_meta(lid, opacity=float(opacity))
-        self.call_js_method("setDeckLayerOpacity", lid, opacity)
+        clamped = self._clamp_opacity(opacity)
+        self._update_deck_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setDeckLayerOpacity", lid, clamped)
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Alias for :meth:`set_deck_layer_opacity`."""

@@ -996,3 +996,208 @@ class TestPotreeParity:
             m.add_annotation([0, 0, 0], "A", name="a", annotation_id="b")
         with pytest.raises(ValueError):
             m.add_clip_box([0, 0, 0], [1, 1, 1], name="a", box_id="b")
+
+
+class TestReviewRound2Regressions:
+    """Regression tests for review feedback across handles, encodings, and backends."""
+
+    def test_potree_same_name_registry_isolation(self):
+        m = PotreeViewer()
+        h_pc = m.load_point_cloud("https://example.com/c.js", name="same")
+        h_ann = m.add_annotation([1, 2, 3], "Label", name="same")
+        h_box = m.add_clip_box([0, 0, 0], [1, 1, 1], name="same")
+
+        assert h_pc.config is not None and "url" in h_pc.config
+        assert h_ann.config is not None and h_ann.config["title"] == "Label"
+        assert h_box.config is not None and h_box.config["size"] == [1.0, 1.0, 1.0]
+
+        h_ann.remove()
+        assert not h_ann.exists
+        assert h_pc.exists
+        assert h_box.exists
+
+        h_box.remove()
+        assert not h_box.exists
+        assert h_pc.exists
+
+        h_pc.remove()
+        assert not h_pc.exists
+
+    def test_kepler_unique_layer_ids_and_dataset_isolation(self):
+        m = KeplerGLMap()
+        h_data = m.add_data([{"lat": 37.77, "lng": -122.42}], name="trips")
+        h_same = m.add_layer(
+            "point", "trips", {"lat": "lat", "lng": "lng"}, name="trips"
+        )
+        h_u1 = m.add_layer("point", "trips", {"lat": "lat", "lng": "lng"})
+        h_u2 = m.add_layer("point", "trips", {"lat": "lat", "lng": "lng"})
+
+        assert h_u1 != h_u2
+        assert h_u1.exists and h_u2.exists
+
+        # Removing visualization layer named "trips" must not remove dataset "trips"
+        h_same.remove()
+        assert not h_same.exists
+        assert h_data.exists
+
+        # Removing one unnamed layer must not remove the second
+        h_u1.remove()
+        assert not h_u1.exists
+        assert h_u2.exists
+
+    def test_basemap_handles_registered_with_frontend_ids(self):
+        cs = CesiumMap(access_token="tok")
+        h_cs = cs.add_basemap("OpenStreetMap")
+        assert h_cs.exists
+        h_cs.remove()
+        assert not h_cs.exists
+        assert cs._js_calls[-1]["method"] == "removeImageryLayer"
+
+        lf = LeafletMap()
+        h_lf = lf.add_basemap("OpenStreetMap")
+        assert h_lf == "basemap-OpenStreetMap"
+        assert h_lf.exists
+
+        ol = OpenLayersMap()
+        h_ol = ol.add_basemap("OpenStreetMap")
+        assert h_ol == "basemap-OpenStreetMap"
+        assert h_ol.exists
+
+        mb = MapboxMap(access_token="pk.test")
+        h_mb = mb.add_basemap("OpenStreetMap")
+        assert h_mb == "basemap-OpenStreetMap"
+        assert h_mb.exists
+
+    def test_deckgl_visibility_encoding_update_and_heatmap_namespace(self):
+        m = DeckGLMap()
+        h_gc = m.add_great_circle_layer(data=[], name="gc", visible=False)
+        assert h_gc.config is not None
+        assert h_gc.config["visible"] is False
+
+        h_mvt = m.add_mvt_layer(
+            "https://tiles.example.com/{z}/{x}/{y}.pbf", name="mvt", opacity=0.4
+        )
+        m.deck.update(h_mvt, opacity=0.2, visible=False)
+        assert h_mvt.config is not None
+        assert h_mvt.config["opacity"] == 0.2
+        assert h_mvt.config["visible"] is False
+
+        # Declarative Layer geometry encoding
+        spec = Layer(
+            data=SAMPLE_POLYGONS,
+            name="extruded",
+            encoding=Encoding(extruded=True, elevation=100),
+        )
+        m.add_vector(spec, fit_bounds=False)
+        add_call = [c for c in m._js_calls if c["method"] == "addGeoJsonLayer"][-1]
+        assert add_call["kwargs"]["extruded"] is True
+        assert add_call["kwargs"]["getElevation"] == 100
+        # Default Encoding opacity (0.85) must not overwrite add_geojson_layer's default (0.8)
+        assert add_call["kwargs"]["opacity"] == 0.8
+        assert "bounds" not in m._deck_layers["extruded"]
+
+        # DeckGLNamespace.add_heatmap uses DeckGLMap.add_heatmap_layer colormap conversion
+        m.deck.add_heatmap(
+            data=[{"coordinates": [-122.4, 37.8]}],
+            name="hm-ns",
+            colormap="viridis",
+        )
+        hm_call = [c for c in m._js_calls if c["method"] == "addHeatmapLayer"][-1]
+        assert isinstance(hm_call["kwargs"]["colorRange"], list)
+        assert len(hm_call["kwargs"]["colorRange"]) == 6
+
+    def test_mapbox_encoding_scheme_defaults_hover_and_flatgeobuf(self):
+        m = MapboxMap(access_token="pk.test")
+
+        # Default Encoding() on Layer must not inject opacity=0.85
+        plain_layer = Layer(data=SAMPLE_POINTS, name="plain")
+        m.add_vector(plain_layer, fit_bounds=False)
+        plain_call = [c for c in m._js_calls if c["method"] == "addGeoJSON"][-1]
+        assert plain_call["kwargs"]["paint"]["circle-opacity"] == 0.8
+
+        # Encoding.scheme="equal_interval" is honored
+        fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [i, 0]},
+                    "properties": {"v": v},
+                }
+                for i, v in enumerate([0, 1, 2, 100])
+            ],
+        }
+        m.add_vector(
+            fc,
+            name="eq",
+            encoding=Encoding(color="v", scheme="equal_interval", k=2),
+            fit_bounds=False,
+        )
+        eq_call = [c for c in m._js_calls if c["method"] == "addGeoJSON"][-1]
+        step_expr = eq_call["kwargs"]["paint"]["circle-color"]
+        assert step_expr[0] == "step"
+        assert step_expr[3] == 50.0
+
+        # hover=True populates missing IDs while preserving supplied IDs and applies visible highlight
+        mixed_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": 42,
+                    "geometry": {"type": "Point", "coordinates": [0, 0]},
+                    "properties": {},
+                },
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [1, 1]},
+                    "properties": {},
+                },
+            ],
+        }
+        m.add_vector(mixed_fc, name="hov", hover=True, fit_bounds=False)
+        hov_add = [c for c in m._js_calls if c["method"] == "addGeoJSON"][-1]
+        feats = hov_add["kwargs"]["data"]["features"]
+        assert feats[0]["id"] == 42
+        assert feats[1]["id"] == 0
+        hov_call = [c for c in m._js_calls if c["method"] == "addHoverEffect"][-1]
+        assert hov_call["kwargs"]["highlightColor"] is not None
+        assert hov_call["kwargs"]["highlightOpacity"] is not None
+
+        # FlatGeobuf passes initial opacity/visible in addFlatGeobuf without racy follow-up calls
+        m.add_flatgeobuf(
+            "https://example.com/d.fgb", name="fgb", opacity=0.2, visible=False
+        )
+        assert m._js_calls[-1]["method"] == "addFlatGeobuf"
+        assert m._js_calls[-1]["kwargs"]["opacity"] == 0.2
+        assert m._js_calls[-1]["kwargs"]["visible"] is False
+
+    def test_openlayers_url_color_and_non_gl_set_opacity_clamping(self):
+        ol = OpenLayersMap()
+        ol.add_vector("https://example.com/a.geojson", name="u", color="#ff0000")
+        url_call = [c for c in ol._js_calls if c["method"] == "addGeoJSONFromURL"][-1]
+        assert url_call["kwargs"]["style"]["fillColor"] == "#ff0000"
+        assert url_call["kwargs"]["style"]["strokeColor"] == "#ff0000"
+
+        # Non-GL set_opacity clamps [0, 1] consistently across backends
+        ol.set_opacity("u", 1.5)
+        assert ol._layers["u"]["opacity"] == 1.0
+        ol.set_opacity("u", -0.5)
+        assert ol._layers["u"]["opacity"] == 0.0
+
+        cs = CesiumMap(access_token="tok")
+        cs.add_imagery_layer(
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png", name="im"
+        )
+        cs.set_opacity("im", 2.0)
+        assert cs._layers["im"]["opacity"] == 1.0
+
+        lf = LeafletMap()
+        lf.add_vector(SAMPLE_POINTS, name="p", fit_bounds=False)
+        lf.set_opacity("p", -1.0)
+        assert lf._layers["p"]["opacity"] == 0.0
+
+        dk = DeckGLMap()
+        dk.add_vector(SAMPLE_POINTS, name="d", fit_bounds=False)
+        dk.set_opacity("d", 1.8)
+        assert dk._deck_layers["d"]["opacity"] == 1.0

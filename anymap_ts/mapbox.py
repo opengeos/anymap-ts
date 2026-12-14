@@ -284,6 +284,7 @@ class MapboxMap(
             url = basemap
             default_attribution = ""
 
+        layer_id = f"basemap-{basemap}"
         self.call_js_method(
             "addBasemap",
             url,
@@ -292,6 +293,16 @@ class MapboxMap(
             **kwargs,
         )
 
+        self._layers = {
+            **self._layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "basemap",
+                "name": basemap,
+                "url": url,
+                "visible": True,
+            },
+        }
         # Track in layer dict
         basemaps = self._layer_dict.get("Basemaps", [])
         if basemap not in basemaps:
@@ -299,7 +310,7 @@ class MapboxMap(
                 **self._layer_dict,
                 "Basemaps": basemaps + [basemap],
             }
-        return self.layer(basemap)
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Vector Data Methods
@@ -311,6 +322,8 @@ class MapboxMap(
         tooltip: bool | list[str] | str | None,
         popup: bool | list[str] | str | None,
         hover: bool,
+        *,
+        layer_type: str | None = None,
     ) -> None:
         """Attach optional declarative tooltip, popup, and hover highlight to a layer."""
         if tooltip:
@@ -334,7 +347,51 @@ class MapboxMap(
             else:
                 self.add_popup(layer_id)
         if hover:
-            self.add_hover_effect(layer_id)
+            if layer_type == "line":
+                self.add_hover_effect(
+                    layer_id,
+                    highlight_color="#ffd166",
+                    highlight_outline_width=4,
+                )
+            else:
+                self.add_hover_effect(
+                    layer_id,
+                    highlight_color="#ffd166",
+                    highlight_opacity=0.85,
+                )
+
+    @staticmethod
+    def _ensure_feature_ids(geojson: dict[str, Any]) -> dict[str, Any]:
+        """Return GeoJSON with missing feature IDs populated without overwriting supplied IDs."""
+        gtype = geojson.get("type")
+        if gtype == "Feature":
+            if geojson.get("id") is None:
+                return {**geojson, "id": 0}
+            return geojson
+        if gtype != "FeatureCollection":
+            return geojson
+        features = geojson.get("features")
+        if not isinstance(features, list):
+            return geojson
+        if not any(isinstance(f, dict) and f.get("id") is None for f in features):
+            return geojson
+        used_ids = {
+            f.get("id")
+            for f in features
+            if isinstance(f, dict) and f.get("id") is not None
+        }
+        next_id = 0
+        updated: list[Any] = []
+        for feat in features:
+            if isinstance(feat, dict) and feat.get("id") is None:
+                while next_id in used_ids:
+                    next_id += 1
+                updated.append({**feat, "id": next_id})
+                used_ids.add(next_id)
+                next_id += 1
+            else:
+                updated.append(feat)
+        return {**geojson, "features": updated}
 
     def add_vector(
         self,
@@ -350,7 +407,7 @@ class MapboxMap(
         encoding: Any | None = None,
         color: str | None = None,
         colormap: ColormapName | str | None = None,
-        classification: ClassificationMethod = "quantile",
+        classification: ClassificationMethod | None = None,
         k: int | None = None,
         legend: bool = False,
         legend_title: str | None = None,
@@ -408,15 +465,28 @@ class MapboxMap(
                 popup = spec_layer.popup
 
         if isinstance(encoding, ExploreEncoding):
+            default_enc = ExploreEncoding()
             if color is None and encoding.color is not None:
                 color = encoding.color
-            if colormap is None and encoding.cmap:
+            if colormap is None and (
+                encoding.color is not None or encoding.cmap != default_enc.cmap
+            ):
                 colormap = encoding.cmap
-            if opacity is None:
+            if opacity is None and encoding.opacity != default_enc.opacity:
                 opacity = encoding.opacity
-            if k is None and encoding.k:
+            if k is None and (
+                encoding.color is not None or encoding.k != default_enc.k
+            ):
                 k = encoding.k
+            if classification is None and encoding.scheme:
+                normalized_scheme = (
+                    "quantile" if encoding.scheme == "quantiles" else encoding.scheme
+                )
+                classification = normalized_scheme  # type: ignore[assignment]
 
+        resolved_classification: ClassificationMethod = (
+            classification if classification is not None else "quantile"
+        )
         resolved_k: int = k if k is not None else 5
 
         if opacity is not None:
@@ -430,6 +500,9 @@ class MapboxMap(
         if geojson.get("type") == "url":
             url = geojson["url"]
             geojson = fetch_geojson(url)
+
+        if hover:
+            geojson = self._ensure_feature_ids(geojson)
 
         # Infer layer type if not specified
         resolved_layer_type: str = (
@@ -445,7 +518,7 @@ class MapboxMap(
                 paint=paint,
                 color=color,
                 colormap=colormap,
-                classification=classification,
+                classification=resolved_classification,
                 k=resolved_k,
                 opacity=opacity,
             )
@@ -491,7 +564,9 @@ class MapboxMap(
         if not visible:
             self.set_visibility(layer_id, False)
 
-        self._apply_vector_interactivity(layer_id, tooltip, popup, hover)
+        self._apply_vector_interactivity(
+            layer_id, tooltip, popup, hover, layer_type=resolved_layer_type
+        )
 
         if legend and legend_items:
             self.add_legend(
@@ -1475,8 +1550,11 @@ class MapboxMap(
             layerType=layer_type,
             paint=paint,
             fitBounds=fit_bounds,
+            visible=bool(visible),
             **kwargs,
         )
+        if opacity is not None:
+            js_kwargs["opacity"] = float(opacity)
         if before_id is not None:
             js_kwargs["beforeId"] = str(before_id)
 
@@ -1495,10 +1573,6 @@ class MapboxMap(
             layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
-        if opacity is not None:
-            self.set_opacity(layer_id, opacity)
-        if not visible:
-            self.set_visibility(layer_id, False)
         return self.layer(layer_id)
 
     def remove_flatgeobuf(self, name: str) -> None:
