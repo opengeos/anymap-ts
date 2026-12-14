@@ -193,6 +193,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
     def _remove_layer_internal(self, layer_id: str, js_method: str) -> None:
         """Remove a Deck.gl layer from ``_deck_layers`` and ``_layers``."""
+        self._clear_lazy_bounds(layer_id)
         if layer_id in self._deck_layers:
             layers = dict(self._deck_layers)
             del layers[layer_id]
@@ -1972,6 +1973,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             for k, v in self._layers.items()
             if v.get("type") in ("basemap", "marker")
         }
+        self._prune_lazy_bounds()
         self.call_js_method("clearLayers")
 
     # -------------------------------------------------------------------------

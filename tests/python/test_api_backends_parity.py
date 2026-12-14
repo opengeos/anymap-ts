@@ -1217,8 +1217,14 @@ class TestReviewRound2Regressions:
         h_rg.zoom_to()
         assert h_rg.config is not None and "bounds" in h_rg.config
 
-        # ECharts set_opacity updates metadata and add_svg_map without values returns plain str
+        # ECharts set_opacity updates metadata, choropleth lazy zoom works,
+        # and add_svg_map without values returns plain str
         ec = EChartsMap()
+        h_ch = ec.add_choropleth(SAMPLE_POLYGONS, value_column="value", name="ch")
+        h_ch.zoom_to()
+        assert h_ch.config is not None and "bounds" in h_ch.config
+        ec.remove_layer("ch")
+        assert "ch" not in ec._lazy_bounds_sources
         h_sc = ec.add_scatter([{"lng": -122.4, "lat": 37.8, "value": 10}], name="sc")
         h_sc.set_opacity(0.5)
         assert h_sc.config is not None and h_sc.config["opacity"] == 0.5

@@ -306,8 +306,8 @@ class EChartsMap(MapWidget):
         self.call_js_method("addChoropleth", **kwargs)
         if has_geojson_input:
             self.map_name = resolved_map
-            if isinstance(kwargs.get("geojson"), dict):
-                self._register_lazy_bounds(resolved_id, kwargs["geojson"])
+            if geo_fc is not None:
+                self._register_lazy_bounds(resolved_id, geo_fc)
         self._layers = {
             **self._layers,
             resolved_id: {
@@ -566,7 +566,9 @@ class EChartsMap(MapWidget):
         """Register an inline SVG diagram or floorplan as an interactive ECharts map.
 
         Named SVG elements (``name="Room A"``) can be colored dynamically by
-        passing ``values={"Room A": 42, ...}``.
+        passing ``values={"Room A": 42, ...}``. Returns a :class:`LayerHandle`
+        when ``values`` are provided, or the registered ``map_name`` string for
+        registration-only calls without ``values``.
         """
         if cmap is not None and colormap is not None:
             raise ValueError("Pass either 'colormap' or 'cmap', not both")
