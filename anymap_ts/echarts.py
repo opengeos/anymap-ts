@@ -306,6 +306,8 @@ class EChartsMap(MapWidget):
         self.call_js_method("addChoropleth", **kwargs)
         if has_geojson_input:
             self.map_name = resolved_map
+            if isinstance(kwargs.get("geojson"), dict):
+                self._register_lazy_bounds(resolved_id, kwargs["geojson"])
         self._layers = {
             **self._layers,
             resolved_id: {
@@ -529,6 +531,7 @@ class EChartsMap(MapWidget):
         )
         if has_polygons:
             self.map_name = resolved_map
+        self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
@@ -559,7 +562,7 @@ class EChartsMap(MapWidget):
         emphasis_color: str = "#f59e0b",
         show_labels: bool = False,
         visible: bool = True,
-    ) -> LayerHandle:
+    ) -> LayerHandle | str:
         """Register an inline SVG diagram or floorplan as an interactive ECharts map.
 
         Named SVG elements (``name="Room A"``) can be colored dynamically by
@@ -601,7 +604,8 @@ class EChartsMap(MapWidget):
                 **self._layers,
                 layer_id: {"id": layer_id, "type": "svg_map", "visible": bool(visible)},
             }
-        return LayerHandle(self, layer_id)
+            return LayerHandle(self, layer_id)
+        return str(map_name)
 
     def add_marker(
         self,
@@ -700,6 +704,13 @@ class EChartsMap(MapWidget):
             ctrls = dict(self._controls)
             del ctrls["layer-control"]
             self._controls = ctrls
+
+    def set_opacity(self, layer_id: str, opacity: float) -> None:
+        """Set opacity (0.0 to 1.0) of a tracked ECharts layer."""
+        lid = str(layer_id)
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def add_legend(
         self,

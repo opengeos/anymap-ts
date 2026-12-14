@@ -472,6 +472,7 @@ class MapWidget(anywidget.AnyWidget):
         self._pending_rpcs: dict[str, asyncio.Future[Any]] = {}
         self._binary_replay_buffers: dict[int, list[bytes | memoryview]] = {}
         self._no_html_fallback_call_ids: set[int] = set()
+        self._lazy_bounds_sources: dict[str, Any] = {}
         self.observe(self._handle_js_events, names=["_js_events"])
         self.on_msg(self._on_custom_msg)
 
@@ -1104,6 +1105,35 @@ class MapWidget(anywidget.AnyWidget):
     def _clamp_opacity(opacity: float) -> float:
         """Clamp an opacity value to ``[0.0, 1.0]``."""
         return max(0.0, min(1.0, float(opacity)))
+
+    def _register_lazy_bounds(self, layer_id: str, data: Any) -> None:
+        """Store data reference for deferred bounds computation on ``handle.zoom_to()``."""
+        self._lazy_bounds_sources[str(layer_id)] = data
+
+    def _clear_lazy_bounds(self, layer_id: str) -> None:
+        """Drop any deferred bounds source for ``layer_id``."""
+        self._lazy_bounds_sources.pop(str(layer_id), None)
+
+    def _resolve_layer_bounds(self, layer_id: str) -> list[float] | None:
+        """Compute and cache bounds lazily for ``layer_id`` if a deferred source exists."""
+        lid = str(layer_id)
+        data = self._lazy_bounds_sources.pop(lid, None)
+        if data is None:
+            return None
+        from .utils import get_bounds
+
+        bounds = get_bounds(data) if isinstance(data, dict) else None
+        if bounds is not None:
+            self._update_layer_meta(lid, bounds=bounds)
+            deck_layers = getattr(self, "_deck_layers", None)
+            if isinstance(deck_layers, dict) and lid in deck_layers:
+                existing = deck_layers.get(lid)
+                if isinstance(existing, dict) and "bounds" not in existing:
+                    self._deck_layers = {
+                        **deck_layers,
+                        lid: {**existing, "bounds": bounds},
+                    }
+        return bounds
 
     def layer(self, layer_id: str) -> LayerHandle:
         """Return a fluent :class:`LayerHandle` for ``layer_id``."""

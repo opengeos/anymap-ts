@@ -1184,6 +1184,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
     const opacity = Math.max(0, Math.min(1, Number(args[1] ?? kwargs.opacity ?? 1)));
     const entry = this.trackedLayers.get(id);
     if (!entry) {
+      const marker = this.markersMap.get(id);
+      if (marker) {
+        marker.setOpacity?.(opacity);
+        return;
+      }
       if (this.pendingHeatmapTokens.has(id)) {
         const prev = this.pendingHeatmapState.get(id) || {};
         this.pendingHeatmapState.set(id, { ...prev, opacity });

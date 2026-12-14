@@ -83,6 +83,7 @@ export interface GoogleMarkerInstance {
   getPosition(): GoogleLatLng | null;
   setPosition(pos: GoogleLatLngLiteral): void;
   setVisible(visible: boolean): void;
+  setOpacity?(opacity: number): void;
   addListener(eventName: string, handler: (e: GoogleMapMouseEvent) => void): GoogleMapsEventListener;
 }
 

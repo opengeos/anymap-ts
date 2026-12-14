@@ -247,6 +247,7 @@ class AzureMapsMap(MapWidget):
             popup=bool(popup),
             visible=bool(visible),
         )
+        self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},

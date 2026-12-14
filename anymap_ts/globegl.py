@@ -389,6 +389,7 @@ class GlobeGLMap(MapWidget):
             labelProperty=str(label_property),
             visible=bool(visible),
         )
+        self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
@@ -457,6 +458,7 @@ class GlobeGLMap(MapWidget):
             legendPosition=legend_position,
             visible=bool(visible),
         )
+        self._register_lazy_bounds(resolved_id, fc)
         self._layers = {
             **self._layers,
             resolved_id: {

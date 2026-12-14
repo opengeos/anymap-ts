@@ -538,7 +538,7 @@ class KeplerGLMap(MapWidget):
                 existing_vis.get("layers", []) if isinstance(existing_vis, dict) else []
             )
             if isinstance(lyr, dict) and lyr.get("id")
-        }
+        } | set(self.datasets.keys())
         if explicit_label is not None and explicit_label not in existing_ids:
             layer_id = explicit_label
         else:

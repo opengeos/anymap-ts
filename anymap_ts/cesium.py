@@ -497,6 +497,8 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         }
         if bounds is not None:
             meta["bounds"] = bounds
+        elif isinstance(geojson, dict):
+            self._register_lazy_bounds(layer_id, geojson)
         self._layers = {
             **self._layers,
             layer_id: meta,

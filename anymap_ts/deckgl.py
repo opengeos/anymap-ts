@@ -21,7 +21,7 @@ from .ogc import OGCMixin
 from .options import RasterRenderOptions, resolve_alias
 from .styling import normalize_colormap_colors
 from .typing import ColormapName, ControlPosition
-from .utils import gdf_to_geojson, get_bounds, get_choropleth_colors, to_geojson
+from .utils import gdf_to_geojson, get_choropleth_colors, to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -572,10 +572,8 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             "opacity": float(opacity),
             "visible": bool(kwargs.get("visible", True)),
         }
-        if fit_bounds and isinstance(processed_data, dict):
-            bounds = get_bounds(processed_data)
-            if bounds is not None:
-                layer_meta["bounds"] = bounds
+        if isinstance(processed_data, dict):
+            self._register_lazy_bounds(layer_id, processed_data)
         self._deck_layers = {
             **self._deck_layers,
             layer_id: layer_meta,

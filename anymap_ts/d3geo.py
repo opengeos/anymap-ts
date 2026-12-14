@@ -265,6 +265,8 @@ class D3GeoMap(MapWidget):
         }
         if bounds is not None:
             meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
             layer_id: meta,
@@ -389,6 +391,8 @@ class D3GeoMap(MapWidget):
         }
         if bounds is not None:
             meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(resolved_id, fc)
         self._layers = {
             **self._layers,
             resolved_id: meta,

@@ -337,6 +337,8 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         }
         if bounds is not None:
             meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(layer_id, geojson)
         if opacity is not None:
             meta["opacity"] = float(opacity)
         self._layers = {
@@ -558,6 +560,8 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         }
         if bounds is not None:
             meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(layer_id, geojson)
         self._layers = {
             **self._layers,
             layer_id: meta,
@@ -615,6 +619,8 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         meta: dict[str, Any] = {"id": layer_id, "type": "cluster", "visible": True}
         if bounds is not None:
             meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(layer_id, geojson)
         self._layers = {
             **self._layers,
             layer_id: meta,
@@ -722,6 +728,8 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         }
         if bounds is not None:
             meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(resolved_id, geojson)
         self._layers = {
             **self._layers,
             resolved_id: meta,

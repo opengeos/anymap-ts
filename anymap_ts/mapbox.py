@@ -591,7 +591,7 @@ class MapboxMap(
         encoding: Any | None = None,
         color: str | None = None,
         colormap: ColormapName | str | None = None,
-        classification: ClassificationMethod = "quantile",
+        classification: ClassificationMethod | None = None,
         k: int | None = None,
         legend: bool = False,
         legend_title: str | None = None,

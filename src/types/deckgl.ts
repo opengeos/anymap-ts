@@ -64,6 +64,7 @@ export interface DeckMarkerItem {
   popup?: string;
   tooltip?: string;
   visible?: boolean;
+  opacity?: number;
 }
 
 export interface DeckGLLayerConfig {

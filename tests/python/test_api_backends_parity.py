@@ -1201,3 +1201,61 @@ class TestReviewRound2Regressions:
         dk.add_vector(SAMPLE_POINTS, name="d", fit_bounds=False)
         dk.set_opacity("d", 1.8)
         assert dk._deck_layers["d"]["opacity"] == 1.0
+
+    def test_round3_lazy_zoom_echarts_svg_and_mapbox_add_geojson_scheme(self):
+        # Lazy bounds zoom_to() works when fit_bounds=False on D3Geo, OpenLayers, DeckGL, RustGIS
+        for m in (D3GeoMap(), OpenLayersMap(), DeckGLMap()):
+            h = m.add_vector(SAMPLE_POINTS, name="lazy", fit_bounds=False)
+            assert h.config is not None and "bounds" not in h.config
+            h.zoom_to()
+            assert m._js_calls[-1]["method"] == "fitBounds"
+            assert h.config is not None and "bounds" in h.config
+
+        rg = RustGISMap()
+        h_rg = rg.add_vector(SAMPLE_POINTS, name="lazy-rg", fit_bounds=False)
+        assert h_rg.config is not None and "bounds" not in h_rg.config
+        h_rg.zoom_to()
+        assert h_rg.config is not None and "bounds" in h_rg.config
+
+        # ECharts set_opacity updates metadata and add_svg_map without values returns plain str
+        ec = EChartsMap()
+        h_sc = ec.add_scatter([{"lng": -122.4, "lat": 37.8, "value": 10}], name="sc")
+        h_sc.set_opacity(0.5)
+        assert h_sc.config is not None and h_sc.config["opacity"] == 0.5
+        svg_res = ec.add_svg_map("<svg/>", map_name="floor")
+        assert isinstance(svg_res, str) and not isinstance(svg_res, LayerHandle)
+        assert svg_res == "floor"
+
+        # Mapbox add_geojson forwards Encoding.scheme when classification is omitted
+        mb = MapboxMap(access_token="pk.test")
+        fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [i, 0]},
+                    "properties": {"v": v},
+                }
+                for i, v in enumerate([0, 1, 2, 100])
+            ],
+        }
+        mb.add_geojson(
+            fc,
+            name="eq-gj",
+            encoding=Encoding(color="v", scheme="equal_interval", k=2),
+            fit_bounds=False,
+        )
+        eq_call = [c for c in mb._js_calls if c["method"] == "addGeoJSON"][-1]
+        assert eq_call["kwargs"]["paint"]["circle-color"][3] == 50.0
+
+        # KeplerGL layer IDs never collide with existing dataset IDs
+        kp = KeplerGLMap()
+        h_ds = kp.add_data([{"lat": 37.77, "lng": -122.42}], name="trips")
+        h_lyr = kp.add_layer(
+            "point", "trips", {"lat": "lat", "lng": "lng"}, name="trips"
+        )
+        assert h_lyr != h_ds
+        assert h_lyr.config is not None and h_lyr.config["config"]["label"] == "trips"
+        kp.remove_layer(h_lyr)
+        assert not h_lyr.exists
+        assert h_ds.exists

@@ -836,8 +836,11 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       radiusUnits: 'pixels',
       getPosition: (d) => d.coordinates,
       getRadius: (d) => d.radius,
-      getFillColor: (d) => d.color,
-      getLineColor: [255, 255, 255, 255],
+      getFillColor: (d) => {
+        const op = d.opacity ?? 1;
+        return [d.color[0], d.color[1], d.color[2], Math.round(d.color[3] * op)];
+      },
+      getLineColor: (d) => [255, 255, 255, Math.round(255 * (d.opacity ?? 1))],
       lineWidthMinPixels: 2,
     });
   }
@@ -1437,12 +1440,20 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       this.layerEntries.get(id) ||
       this.basemapEntries.get(id) ||
       this.basemapEntries.get(`basemap-${id}`);
-    if (!entry) return;
+    if (entry) {
+      entry.opacity = clamped;
+      entry.kwargs = { ...entry.kwargs, opacity: clamped };
+      entry.layer = entry.layer.clone({ opacity: clamped });
+      this.renderLayers();
+      return;
+    }
 
-    entry.opacity = clamped;
-    entry.kwargs = { ...entry.kwargs, opacity: clamped };
-    entry.layer = entry.layer.clone({ opacity: clamped });
-    this.renderLayers();
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.opacity = clamped;
+      this.rebuildMarkersLayer();
+      this.renderLayers();
+    }
   }
 
   private handleClearLayers(_args: unknown[], _kwargs: Record<string, unknown>): void {

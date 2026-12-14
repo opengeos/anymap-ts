@@ -321,6 +321,8 @@ class LayerHandle(str):
             return self
         cfg = self.config or {}
         bounds = cfg.get("bounds")
+        if not bounds and hasattr(self._widget, "_resolve_layer_bounds"):
+            bounds = self._widget._resolve_layer_bounds(self._layer_id)
         if bounds:
             self._widget.fit_bounds(bounds, padding=padding, duration=duration)
         else:
@@ -331,6 +333,8 @@ class LayerHandle(str):
 
     def remove(self) -> None:
         """Remove this layer from the map."""
+        if hasattr(self._widget, "_clear_lazy_bounds"):
+            self._widget._clear_lazy_bounds(self._layer_id)
         rt = self._resource_type
         if rt == "point_cloud" and hasattr(self._widget, "remove_point_cloud"):
             self._widget.remove_point_cloud(self._layer_id)
