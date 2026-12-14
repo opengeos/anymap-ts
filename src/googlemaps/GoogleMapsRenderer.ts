@@ -1157,6 +1157,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       if (this.pendingHeatmapTokens.has(id)) {
         const prev = this.pendingHeatmapState.get(id) || {};
         this.pendingHeatmapState.set(id, { ...prev, visible });
+        return;
+      }
+      const marker = this.markersMap.get(id);
+      if (marker) {
+        marker.setMap(visible ? this.map : null);
       }
       return;
     }
@@ -1182,6 +1187,11 @@ export class GoogleMapsRenderer extends BaseMapRenderer<GoogleMapInstance> {
       if (this.pendingHeatmapTokens.has(id)) {
         const prev = this.pendingHeatmapState.get(id) || {};
         this.pendingHeatmapState.set(id, { ...prev, opacity });
+        return;
+      }
+      const marker = this.markersMap.get(id);
+      if (marker) {
+        marker.setOpacity?.(opacity);
       }
       return;
     }

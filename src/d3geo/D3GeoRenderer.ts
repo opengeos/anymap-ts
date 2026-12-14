@@ -182,6 +182,8 @@ interface MarkerRecord {
   color: string;
   radius: number;
   label: string;
+  visible: boolean;
+  opacity?: number;
 }
 
 /**
@@ -580,6 +582,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       const mg = document.createElementNS(SVG_NS, 'g');
       mg.setAttribute('data-layer', '__markers');
       for (const m of this.markers.values()) {
+        if (!m.visible) continue;
         // Use geoPath clipping so markers on the back hemisphere of orthographic globes are omitted
         if (!pathGen({ type: 'Point', coordinates: [m.lng, m.lat] })) continue;
         const pt = proj([m.lng, m.lat]);
@@ -591,6 +594,9 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
         c.setAttribute('fill', sanitizeCssColor(m.color));
         c.setAttribute('stroke', '#ffffff');
         c.setAttribute('stroke-width', '1.5');
+        if (m.opacity !== undefined && m.opacity < 1) {
+          c.setAttribute('opacity', String(m.opacity));
+        }
         if (m.label) {
           c.addEventListener('mousemove', (e) => this.showTooltip(e, m.label));
           c.addEventListener('mouseleave', () => this.hideTooltip());
@@ -1013,6 +1019,7 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       color: String(kwargs.color || '#ef4444'),
       radius: Number(kwargs.radius ?? 5),
       label: String(kwargs.popup || kwargs.title || ''),
+      visible: kwargs.visible !== false,
     });
     this.redraw();
   }
@@ -1031,6 +1038,12 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
       lyr.visible = visible;
       this.refreshLayerControl();
       this.redraw();
+      return;
+    }
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.visible = visible;
+      this.redraw();
     }
   }
 
@@ -1041,6 +1054,12 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     if (lyr) {
       lyr.opacity = opacity;
       this.refreshLayerControl();
+      this.redraw();
+      return;
+    }
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.opacity = opacity;
       this.redraw();
     }
   }

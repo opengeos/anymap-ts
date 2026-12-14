@@ -24,11 +24,18 @@ export class StateManager {
   }
 
   /**
-   * Add or update a layer in local state.
+   * Add or update a layer in local state, preserving stack order when ``beforeId`` is given.
    */
-  addLayer(layerId: string, config: LayerConfig | { id?: string; type: string; source?: string }): void {
+  addLayer(
+    layerId: string,
+    config: LayerConfig | { id?: string; type: string; source?: string },
+    beforeId?: string,
+  ): void {
     const extra = config as unknown as Record<string, unknown>;
     const layout = extra.layout as Record<string, unknown> | undefined;
+    const isUserTarget = Boolean(
+      beforeId && beforeId !== layerId && this.layers.has(beforeId),
+    );
     const layerState: LayerState = {
       ...extra,
       id: (extra.id as string) || layerId,
@@ -38,8 +45,23 @@ export class StateManager {
       layout,
       visible: extra.visible !== false && layout?.visibility !== 'none',
       opacity: typeof extra.opacity === 'number' ? extra.opacity : 1,
+      // Only persist beforeId for external base-style layers; user-layer stack order
+      // is already encoded by this.layers Map insertion order.
+      ...(beforeId && !isUserTarget ? { beforeId } : {}),
     };
-    this.layers.set(layerId, layerState);
+    if (isUserTarget && beforeId) {
+      const reordered = new Map<string, LayerState>();
+      for (const [existingId, existingState] of this.layers.entries()) {
+        if (existingId === layerId) continue;
+        if (existingId === beforeId) {
+          reordered.set(layerId, layerState);
+        }
+        reordered.set(existingId, existingState);
+      }
+      this.layers = reordered;
+    } else {
+      this.layers.set(layerId, layerState);
+    }
   }
 
   /**

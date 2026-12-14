@@ -41,6 +41,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
 
   private pendingClippingPlanes: Map<string, Cesium.ClippingPlaneCollection> = new Map();
   private pendingImageryState: Map<string, { show?: boolean; alpha?: number }> = new Map();
+  private pendingVisibility: Map<string, boolean> = new Map();
 
   private isAsyncOpActive(key: string, token: number): boolean {
     return !this.destroyed && this.viewer !== null && this.pendingAsyncOps.get(key) === token;
@@ -392,6 +393,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const url = kwargs.url as string | number;
     const name = (kwargs.name as string) || `tileset-${++this.fallbackIdCounter}`;
     const maximumScreenSpaceError = (kwargs.maximumScreenSpaceError as number) ?? 16;
+    const initialVisible = kwargs.visible !== false;
+    this.pendingVisibility.delete(name);
     const opKey = `tileset:${name}`;
     const token = this.beginAsyncOp(opKey);
 
@@ -419,6 +422,12 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         this.viewer.scene.primitives.remove(existing);
       }
 
+      const effectiveVisible = this.pendingVisibility.has(name)
+        ? this.pendingVisibility.get(name)!
+        : initialVisible;
+      this.pendingVisibility.delete(name);
+      tileset.show = effectiveVisible;
+
       this.viewer.scene.primitives.add(tileset);
       this.tilesets.set(name, tileset);
       this.refreshLayerControl();
@@ -439,6 +448,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
   private handleRemove3DTileset(args: unknown[], _kwargs: Record<string, unknown>): void {
     const [name] = args as [string];
     this.cancelAsyncOp(`tileset:${name}`);
+    this.pendingVisibility.delete(name);
     if (!this.viewer) return;
 
     const tileset = this.tilesets.get(name);
@@ -461,6 +471,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const stroke = (kwargs.stroke as string) || '#3388ff';
     const strokeWidth = (kwargs.strokeWidth as number) ?? 2;
     const fill = (kwargs.fill as string) || 'rgba(51, 136, 255, 0.5)';
+    const initialVisible = kwargs.visible !== false;
+    this.pendingVisibility.delete(name);
     const opKey = `geojson:${name}`;
     const token = this.beginAsyncOp(opKey);
 
@@ -485,6 +497,12 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         return;
       }
 
+      const effectiveVisible = this.pendingVisibility.has(name)
+        ? this.pendingVisibility.get(name)!
+        : initialVisible;
+      this.pendingVisibility.delete(name);
+      dataSource.show = effectiveVisible;
+
       this.dataSources.set(name, dataSource);
       this.refreshLayerControl();
 
@@ -500,6 +518,7 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const [name] = args as [string];
     this.cancelAsyncOp(`geojson:${name}`);
     this.cancelAsyncOp(`datasource:${name}`);
+    this.pendingVisibility.delete(name);
     if (!this.viewer) return;
 
     const dataSource = this.dataSources.get(name);
@@ -621,6 +640,14 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       return;
     }
 
+    if (
+      this.pendingAsyncOps.has(`tileset:${name}`) ||
+      this.pendingAsyncOps.has(`geojson:${name}`) ||
+      this.pendingAsyncOps.has(`datasource:${name}`)
+    ) {
+      this.pendingVisibility.set(name, visible);
+    }
+
     const tileset = this.tilesets.get(name);
     if (tileset) {
       tileset.show = visible;
@@ -668,6 +695,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     if (!this.viewer) return;
     const source = kwargs.source as string | Record<string, unknown>[];
     const name = (kwargs.name as string) || `czml-${++this.fallbackIdCounter}`;
+    const initialVisible = kwargs.visible !== false;
+    this.pendingVisibility.delete(name);
     const opKey = `datasource:${name}`;
     const token = this.beginAsyncOp(opKey);
     try {
@@ -682,6 +711,11 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         this.viewer?.dataSources.remove(ds);
         return;
       }
+      const effectiveVisible = this.pendingVisibility.has(name)
+        ? this.pendingVisibility.get(name)!
+        : initialVisible;
+      this.pendingVisibility.delete(name);
+      ds.show = effectiveVisible;
       this.dataSources.set(name, ds);
       if (kwargs.flyTo) {
         await this.viewer.zoomTo(ds);
@@ -696,6 +730,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     if (!this.viewer) return;
     const source = kwargs.source as string;
     const name = (kwargs.name as string) || `kml-${++this.fallbackIdCounter}`;
+    const initialVisible = kwargs.visible !== false;
+    this.pendingVisibility.delete(name);
     const opKey = `datasource:${name}`;
     const token = this.beginAsyncOp(opKey);
     try {
@@ -714,6 +750,11 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
         this.viewer?.dataSources.remove(ds);
         return;
       }
+      const effectiveVisible = this.pendingVisibility.has(name)
+        ? this.pendingVisibility.get(name)!
+        : initialVisible;
+      this.pendingVisibility.delete(name);
+      ds.show = effectiveVisible;
       this.dataSources.set(name, ds);
       if (kwargs.flyTo) {
         await this.viewer.zoomTo(ds);

@@ -8,6 +8,9 @@ from typing import Any
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .handles import LayerHandle
+from .namespaces import EChartsControlsNamespace
+from .typing import ColormapName, ControlPosition
 from .utils import load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -110,6 +113,19 @@ class EChartsMap(MapWidget):
         return load_feature_collection(data)
 
     # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> EChartsControlsNamespace:
+        """Bound accessor for ECharts toolbox, layer control, and legends."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = EChartsControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    # -------------------------------------------------------------------------
     # Map Registration & Appearance
     # -------------------------------------------------------------------------
 
@@ -186,13 +202,16 @@ class EChartsMap(MapWidget):
     def add_choropleth(
         self,
         data: dict[str, Any] | list[dict[str, Any]] | str | Path | None = None,
-        value_column: str = "value",
+        value_column: str | None = None,
         *,
+        column: str | None = None,
         name: str | None = None,
+        layer_id: str | None = None,
         map_name: str | None = None,
         name_column: str = "name",
         values: dict[str, float] | list[dict[str, Any]] | None = None,
-        cmap: str = "viridis",
+        cmap: ColormapName | str | None = None,
+        colormap: ColormapName | str | None = None,
         colors: list[str] | None = None,
         min_val: float | None = None,
         max_val: float | None = None,
@@ -204,7 +223,7 @@ class EChartsMap(MapWidget):
         emphasis_color: str = "#f59e0b",
         show_labels: bool = False,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an interactive choropleth map series with an ECharts visualMap.
 
         ``data`` may be a GeoJSON FeatureCollection / file / GeoDataFrame (which
@@ -212,7 +231,23 @@ class EChartsMap(MapWidget):
         ``{"name": ..., "value": ...}`` rows paired with an already-registered
         ``map_name`` (including custom SVG maps).
         """
-        layer_id = name or self._next_id("choropleth")
+        if name is not None and layer_id is not None:
+            raise ValueError("Pass either 'name' or 'layer_id', not both")
+        if column is not None and value_column is not None:
+            raise ValueError("Pass either 'column' or 'value_column', not both")
+        if cmap is not None and colormap is not None:
+            raise ValueError("Pass either 'colormap' or 'cmap', not both")
+        resolved_column = (
+            str(column)
+            if column is not None
+            else (str(value_column) if value_column is not None else "value")
+        )
+        resolved_cmap = (
+            str(colormap)
+            if colormap is not None
+            else (str(cmap) if cmap is not None else "viridis")
+        )
+        resolved_id = name or layer_id or self._next_id("choropleth")
         show_visual_map = bool(legend) if legend is not None else bool(visual_map)
         has_geojson_input = False
         geo_fc: dict[str, Any] | None = None
@@ -233,23 +268,23 @@ class EChartsMap(MapWidget):
             str(map_name).strip()
             if map_name
             else (
-                f"{layer_id}_map"
+                f"{resolved_id}_map"
                 if has_geojson_input
-                else (self.map_name or f"{layer_id}_map")
+                else (self.map_name or f"{resolved_id}_map")
             )
         )
         kwargs: dict[str, Any] = {
-            "name": layer_id,
+            "name": resolved_id,
             "mapName": resolved_map,
             "nameColumn": str(name_column),
-            "valueColumn": str(value_column),
-            "cmap": str(cmap),
+            "valueColumn": resolved_column,
+            "cmap": resolved_cmap,
             "colors": colors,
             "minVal": float(min_val) if min_val is not None else None,
             "maxVal": float(max_val) if max_val is not None else None,
             "visualMap": show_visual_map,
             "visualMapPosition": str(visual_map_position),
-            "visualMapTitle": visual_map_title or str(value_column),
+            "visualMapTitle": visual_map_title or resolved_column,
             "borderColor": border_color,
             "emphasisColor": str(emphasis_color),
             "showLabels": bool(show_labels),
@@ -271,11 +306,17 @@ class EChartsMap(MapWidget):
         self.call_js_method("addChoropleth", **kwargs)
         if has_geojson_input:
             self.map_name = resolved_map
+            if geo_fc is not None:
+                self._register_lazy_bounds(resolved_id, geo_fc)
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "choropleth", "visible": bool(visible)},
+            resolved_id: {
+                "id": resolved_id,
+                "type": "choropleth",
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, resolved_id)
 
     def add_flow_lines(
         self,
@@ -293,13 +334,14 @@ class EChartsMap(MapWidget):
         trail_length: float = 0.25,
         effect_color: str = "#ffffff",
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add animated curved flow lines with glowing particle trails.
 
         Each item in ``data`` may supply ``from``/``to`` ``[lng, lat]`` pairs,
         ``coords: [[lng1, lat1], [lng2, lat2]]``, or
         ``startLng``/``startLat``/``endLng``/``endLat`` keys.
         """
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("flows")
         self.call_js_method(
             "addFlowLines",
@@ -319,9 +361,14 @@ class EChartsMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "flow_lines", "visible": bool(visible)},
+            layer_id: {
+                "id": layer_id,
+                "type": "flow_lines",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_effect_scatter(
         self,
@@ -336,7 +383,7 @@ class EChartsMap(MapWidget):
         show_labels: bool = True,
         label_position: str = "right",
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add animated pulsing ripple points (ECharts ``effectScatter``)."""
         layer_id = name or self._next_id("hubs")
         self.call_js_method(
@@ -360,7 +407,7 @@ class EChartsMap(MapWidget):
                 "visible": bool(visible),
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_scatter(
         self,
@@ -373,8 +420,9 @@ class EChartsMap(MapWidget):
         opacity: float = 0.88,
         show_labels: bool = False,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add static geo scatter points."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("scatter")
         self.call_js_method(
             "addScatter",
@@ -389,9 +437,14 @@ class EChartsMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "scatter", "visible": bool(visible)},
+            layer_id: {
+                "id": layer_id,
+                "type": "scatter",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_heatmap(
         self,
@@ -401,12 +454,20 @@ class EChartsMap(MapWidget):
         radius: float = 18.0,
         blur: float = 16.0,
         min_opacity: float = 0.2,
-        cmap: str = "plasma",
+        cmap: ColormapName | str | None = None,
+        colormap: ColormapName | str | None = None,
         colors: list[str] | None = None,
         visual_map: bool = True,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a geographic heatmap layer."""
+        if cmap is not None and colormap is not None:
+            raise ValueError("Pass either 'colormap' or 'cmap', not both")
+        resolved_cmap = (
+            str(colormap)
+            if colormap is not None
+            else (str(cmap) if cmap is not None else "plasma")
+        )
         layer_id = name or self._next_id("heatmap")
         self.call_js_method(
             "addHeatmap",
@@ -415,7 +476,7 @@ class EChartsMap(MapWidget):
             radius=float(radius),
             blur=float(blur),
             minOpacity=float(min_opacity),
-            cmap=str(cmap),
+            cmap=resolved_cmap,
             colors=colors,
             visualMap=bool(visual_map),
             visible=bool(visible),
@@ -424,7 +485,7 @@ class EChartsMap(MapWidget):
             **self._layers,
             layer_id: {"id": layer_id, "type": "heatmap", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_geojson(
         self,
@@ -440,7 +501,7 @@ class EChartsMap(MapWidget):
         show_labels: bool = False,
         visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a GeoJSON dataset.
 
         Polygon features register a geo map, while points and lines become
@@ -470,13 +531,16 @@ class EChartsMap(MapWidget):
         )
         if has_polygons:
             self.map_name = resolved_map
+        self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
-    def add_vector(self, data: Any, name: str | None = None, **kwargs: Any) -> str:
+    def add_vector(
+        self, data: Any, name: str | None = None, **kwargs: Any
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Shapefile, GeoPackage, etc.)."""
         return self.add_geojson(data, name=name, **kwargs)
 
@@ -487,7 +551,8 @@ class EChartsMap(MapWidget):
         *,
         values: dict[str, float] | list[dict[str, Any]] | None = None,
         name: str | None = None,
-        cmap: str = "blues",
+        cmap: ColormapName | str | None = None,
+        colormap: ColormapName | str | None = None,
         colors: list[str] | None = None,
         min_val: float | None = None,
         max_val: float | None = None,
@@ -497,12 +562,21 @@ class EChartsMap(MapWidget):
         emphasis_color: str = "#f59e0b",
         show_labels: bool = False,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle | str:
         """Register an inline SVG diagram or floorplan as an interactive ECharts map.
 
         Named SVG elements (``name="Room A"``) can be colored dynamically by
-        passing ``values={"Room A": 42, ...}``.
+        passing ``values={"Room A": 42, ...}``. Returns a :class:`LayerHandle`
+        when ``values`` are provided, or the registered ``map_name`` string for
+        registration-only calls without ``values``.
         """
+        if cmap is not None and colormap is not None:
+            raise ValueError("Pass either 'colormap' or 'cmap', not both")
+        resolved_cmap = (
+            str(colormap)
+            if colormap is not None
+            else (str(cmap) if cmap is not None else "blues")
+        )
         layer_id = name or map_name
         rows: list[dict[str, Any]] = []
         if isinstance(values, dict):
@@ -515,7 +589,7 @@ class EChartsMap(MapWidget):
             mapName=str(map_name),
             name=layer_id,
             data=rows,
-            cmap=str(cmap),
+            cmap=resolved_cmap,
             colors=colors,
             minVal=float(min_val) if min_val is not None else None,
             maxVal=float(max_val) if max_val is not None else None,
@@ -532,7 +606,8 @@ class EChartsMap(MapWidget):
                 **self._layers,
                 layer_id: {"id": layer_id, "type": "svg_map", "visible": bool(visible)},
             }
-        return layer_id
+            return LayerHandle(self, layer_id)
+        return str(map_name)
 
     def add_marker(
         self,
@@ -544,10 +619,14 @@ class EChartsMap(MapWidget):
         size: float = 28.0,
         marker_id: str | None = None,
         tooltip: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a pin marker on the active ECharts geo coordinate system."""
-        mid = marker_id or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        mid = name or marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             id=mid,
@@ -558,11 +637,25 @@ class EChartsMap(MapWidget):
             color=color,
             size=float(size),
         )
-        return mid
+        self._layers = {
+            **self._layers,
+            mid: {
+                "id": mid,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, mid)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a pin marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            updated = dict(self._layers)
+            del updated[mid]
+            self._layers = updated
+        self.call_js_method("removeMarker", mid)
 
     def set_option(self, option: dict[str, Any], not_merge: bool = False) -> None:
         """Merge or replace raw ECharts option configuration."""
@@ -586,7 +679,7 @@ class EChartsMap(MapWidget):
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = False,
         layers: list[str] | None = None,
     ) -> None:
@@ -614,6 +707,13 @@ class EChartsMap(MapWidget):
             del ctrls["layer-control"]
             self._controls = ctrls
 
+    def set_opacity(self, layer_id: str, opacity: float) -> None:
+        """Set opacity (0.0 to 1.0) of a tracked ECharts layer."""
+        lid = str(layer_id)
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
+
     def add_legend(
         self,
         title: str = "Legend",
@@ -621,22 +721,25 @@ class EChartsMap(MapWidget):
         colors: list[str] | None = None,
         *,
         legend_dict: dict[str, str] | None = None,
-        position: str = "bottom-right",
+        items: list[dict[str, str]] | None = None,
+        position: ControlPosition = "bottom-right",
         name: str = "legend",
         **kwargs: Any,
     ) -> None:
         """Add a floating swatch legend overlay."""
         if legend_dict is not None:
-            items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+            resolved_items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+        elif items is not None:
+            resolved_items = list(items)
         else:
             lbls = list(labels or [])
             cols = list(colors or [])
-            items = [
+            resolved_items = [
                 {"label": lbl, "color": cols[i] if i < len(cols) else "#38bdf8"}
                 for i, lbl in enumerate(lbls)
             ]
         self.call_js_method(
-            "addLegend", id=name, title=title, items=items, position=position
+            "addLegend", id=name, title=title, items=resolved_items, position=position
         )
         self._controls = {
             **self._controls,
@@ -645,18 +748,21 @@ class EChartsMap(MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Show or hide a named ECharts layer."""
-        self.call_js_method("setVisibility", layer_id, bool(visible))
-        if layer_id in self._layers:
-            updated = dict(self._layers)
-            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
-            self._layers = updated
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a named ECharts layer."""
-        self.call_js_method("removeLayer", layer_id)
-        if layer_id in self._layers:
+        """Remove a named ECharts layer or marker."""
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
+        if isinstance(meta, dict) and meta.get("type") == "marker":
+            self.remove_marker(lid)
+            return
+        self.call_js_method("removeLayer", lid)
+        if lid in self._layers:
             updated = dict(self._layers)
-            del updated[layer_id]
+            del updated[lid]
             self._layers = updated
 
     # -------------------------------------------------------------------------

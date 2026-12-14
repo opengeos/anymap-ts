@@ -689,10 +689,19 @@ export class AzureMapsRenderer extends BaseMapRenderer<AtlasMap> {
 
   private handleSetVisibility(id: string, visible: boolean): void {
     const entry = this.managedLayers.get(id);
-    if (!entry) return;
-    entry.visible = visible;
-    entry.layers.forEach((l) => l.setOptions({ visible }));
-    this.renderLayerControl();
+    if (entry) {
+      entry.visible = visible;
+      entry.layers.forEach((l) => l.setOptions({ visible }));
+      this.renderLayerControl();
+      return;
+    }
+    const markerEntry = this.markers.get(id);
+    if (markerEntry) {
+      markerEntry.marker.setOptions({ visible });
+      if (!visible) {
+        markerEntry.popup?.close();
+      }
+    }
   }
 
   private handleSetOpacity(id: string, opacity: number): void {

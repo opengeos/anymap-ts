@@ -16,7 +16,10 @@ from .base import (
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url
-from .utils import fetch_geojson, to_geojson
+from .handles import LayerHandle
+from .namespaces import ArcGISControlsNamespace
+from .typing import ControlPosition
+from .utils import fetch_geojson, get_bounds, to_geojson
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -145,6 +148,19 @@ class ArcGISMap(MapWidget):
         )
 
     # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> ArcGISControlsNamespace:
+        """Bound accessor for Esri layer, legend, basemap gallery, and search widgets."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = ArcGISControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    # -------------------------------------------------------------------------
     # View & Basemaps
     # -------------------------------------------------------------------------
 
@@ -176,7 +192,7 @@ class ArcGISMap(MapWidget):
             kwargs["heading"] = self.heading
         self.call_js_method("flyTo", float(lng), float(lat), **kwargs)
 
-    def add_basemap(self, basemap: str = "osm", **kwargs: Any) -> str:
+    def add_basemap(self, basemap: str = "osm", **kwargs: Any) -> LayerHandle | str:
         """Set a built-in ArcGIS basemap or add an ``xyzservices`` tile layer."""
         norm = basemap.strip().lower()
         if norm in ARCGIS_PUBLIC_BASEMAPS or norm.startswith("arcgis/"):
@@ -202,8 +218,9 @@ class ArcGISMap(MapWidget):
         attribution: str = "",
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an XYZ tile layer via Esri ``WebTileLayer``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tile")
         self.call_js_method(
             "addTileLayer",
@@ -215,9 +232,15 @@ class ArcGISMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "tile", "url": url, "visible": visible},
+            layer_id: {
+                "id": layer_id,
+                "type": "tile",
+                "url": url,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_feature_layer(
         self,
@@ -230,8 +253,9 @@ class ArcGISMap(MapWidget):
         popup_template: dict[str, Any] | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an ArcGIS FeatureServer or MapServer sublayer via ``FeatureLayer``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("feature")
         kwargs: dict[str, Any] = {
             "name": layer_id,
@@ -253,10 +277,11 @@ class ArcGISMap(MapWidget):
                 "id": layer_id,
                 "type": "feature",
                 "url": url,
-                "visible": visible,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_map_image_layer(
         self,
@@ -264,8 +289,9 @@ class ArcGISMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a dynamic ArcGIS MapServer layer via ``MapImageLayer``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("mapimage")
         self.call_js_method(
             "addMapImageLayer",
@@ -280,10 +306,11 @@ class ArcGISMap(MapWidget):
                 "id": layer_id,
                 "type": "mapimage",
                 "url": url,
-                "visible": visible,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_tile_service_layer(
         self,
@@ -291,8 +318,9 @@ class ArcGISMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a cached ArcGIS REST MapServer tile service via ``TileLayer``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tileservice")
         self.call_js_method(
             "addTileServiceLayer",
@@ -307,10 +335,11 @@ class ArcGISMap(MapWidget):
                 "id": layer_id,
                 "type": "tileservice",
                 "url": url,
-                "visible": visible,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_vector_tile_layer(
         self,
@@ -318,8 +347,9 @@ class ArcGISMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an ArcGIS VectorTileServer layer via ``VectorTileLayer``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("vectortile")
         self.call_js_method(
             "addVectorTileLayer",
@@ -334,10 +364,11 @@ class ArcGISMap(MapWidget):
                 "id": layer_id,
                 "type": "vectortile",
                 "url": url,
-                "visible": visible,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_wms_layer(
         self,
@@ -346,8 +377,9 @@ class ArcGISMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an OGC WMS service via Esri ``WMSLayer``."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("wms")
         self.call_js_method(
             "addWmsLayer",
@@ -359,9 +391,15 @@ class ArcGISMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "wms", "url": url, "visible": visible},
+            layer_id: {
+                "id": layer_id,
+                "type": "wms",
+                "url": url,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     # -------------------------------------------------------------------------
     # GeoJSON & Markers
@@ -377,8 +415,9 @@ class ArcGISMap(MapWidget):
         visible: bool = True,
         fit_bounds: bool = True,
         popup_properties: list[str] | bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add GeoJSON data as an ArcGIS ``GeoJSONLayer``."""
+        self._validate_opacity(opacity)
         if isinstance(data, str) and (
             data.startswith("http://") or data.startswith("https://")
         ):
@@ -386,6 +425,7 @@ class ArcGISMap(MapWidget):
         else:
             fc = to_geojson(data)
         layer_id = name or self._next_id("geojson")
+        bounds = get_bounds(fc) if fit_bounds else None
         self.call_js_method(
             "addGeoJSON",
             data=fc,
@@ -396,18 +436,28 @@ class ArcGISMap(MapWidget):
             fitBounds=bool(fit_bounds),
             popupProperties=popup_properties,
         )
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "geojson",
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
+            layer_id: meta,
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_vector(
         self,
         data: Any,
         name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Shapefile, etc.)."""
         return self.add_geojson(data, name=name, **kwargs)
 
@@ -421,10 +471,14 @@ class ArcGISMap(MapWidget):
         size: float = 10.0,
         marker_id: str | None = None,
         tooltip: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a point marker on the Esri ``GraphicsLayer``."""
-        mid = marker_id or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        mid = name or marker_id or self._next_id("marker")
         resolved_title = title or tooltip or "Marker"
         self.call_js_method(
             "addMarker",
@@ -436,11 +490,25 @@ class ArcGISMap(MapWidget):
             color=color,
             size=float(size),
         )
-        return mid
+        self._layers = {
+            **self._layers,
+            mid: {
+                "id": mid,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, mid)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            updated = dict(self._layers)
+            del updated[mid]
+            self._layers = updated
+        self.call_js_method("removeMarker", mid)
 
     # -------------------------------------------------------------------------
     # Layer Management & Esri Widgets
@@ -448,27 +516,33 @@ class ArcGISMap(MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Show or hide a layer."""
-        self.call_js_method("setVisibility", layer_id, bool(visible))
-        if layer_id in self._layers:
-            updated = dict(self._layers)
-            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
-            self._layers = updated
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity in ``[0.0, 1.0]``."""
-        self.call_js_method("setOpacity", layer_id, max(0.0, min(1.0, float(opacity))))
+        """Set layer opacity in ``[0.0, 1.0]`` (clamped for backwards compatibility)."""
+        lid = str(layer_id)
+        clamped = max(0.0, min(1.0, float(opacity)))
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer by ID."""
-        self.call_js_method("removeLayer", layer_id)
-        if layer_id in self._layers:
+        """Remove a layer or marker by ID."""
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
+        if isinstance(meta, dict) and meta.get("type") == "marker":
+            self.remove_marker(lid)
+            return
+        self.call_js_method("removeLayer", lid)
+        if lid in self._layers:
             updated = dict(self._layers)
-            del updated[layer_id]
+            del updated[lid]
             self._layers = updated
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
         layers: list[str] | None = None,
     ) -> None:
@@ -501,18 +575,20 @@ class ArcGISMap(MapWidget):
         title: str | None = None,
         labels: list[str] | None = None,
         colors: list[str] | None = None,
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         collapsed: bool = False,
         name: str = "legend",
         items: dict[str, str] | list[dict[str, str]] | None = None,
+        *,
+        legend_dict: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> None:
         """Add the Esri ``Legend`` widget.
 
-        Accepts ``title``, ``labels``, ``colors``, and ``items`` for API
-        compatibility with ``MapWidget`` and ``ai_control``. Passing a corner
-        name positionally (e.g. ``add_legend("bottom-left")``) is treated as
-        ``position``.
+        Accepts ``title``, ``labels``, ``colors``, ``legend_dict``, and ``items``
+        for API compatibility with ``MapWidget`` and ``ai_control``. Passing a
+        corner name positionally (e.g. ``add_legend("bottom-left")``) is treated
+        as ``position``.
         """
         valid_corners = {
             "top-left",
@@ -521,13 +597,16 @@ class ArcGISMap(MapWidget):
             "bottom-right",
             "manual",
         }
-        resolved_position = position
+        resolved_position: str = position
         resolved_title = title
+        resolved_items: dict[str, str] | list[dict[str, str]] | None = (
+            legend_dict if legend_dict is not None else items
+        )
         if (
             title is not None
             and labels is None
             and colors is None
-            and items is None
+            and resolved_items is None
             and title.strip().lower() in valid_corners
         ):
             resolved_position = title.strip().lower()
@@ -540,7 +619,7 @@ class ArcGISMap(MapWidget):
             title=resolved_title,
             labels=labels,
             colors=colors,
-            items=items,
+            items=resolved_items,
         )
         self._controls = {
             **self._controls,
@@ -549,7 +628,7 @@ class ArcGISMap(MapWidget):
 
     def add_basemap_gallery(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
     ) -> None:
         """Add the Esri ``BasemapGallery`` widget."""
@@ -561,7 +640,7 @@ class ArcGISMap(MapWidget):
             "basemap-gallery": {"type": "basemap-gallery", "position": position},
         }
 
-    def add_search_control(self, position: str = "top-right") -> None:
+    def add_search_control(self, position: ControlPosition = "top-right") -> None:
         """Add the Esri ``Search`` geocoding widget."""
         self.call_js_method("addSearchControl", position=position)
         self._controls = {

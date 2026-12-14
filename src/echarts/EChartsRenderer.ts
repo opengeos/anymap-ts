@@ -77,6 +77,8 @@ interface MarkerItem {
   popup: string;
   color: string;
   size: number;
+  visible: boolean;
+  opacity?: number;
 }
 
 interface LegendItem {
@@ -1196,6 +1198,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       popup: String(kwargs.popup || kwargs.title || ''),
       color: sanitizeCssColor(kwargs.color, '#ef4444'),
       size: Number.isFinite(toStrictFiniteNumber(kwargs.size)) ? Number(kwargs.size) : 28,
+      visible: kwargs.visible !== false,
     });
     this.rawReplaceMode = false;
     this.renderOption();
@@ -1210,16 +1213,25 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
 
   private handleSetVisibility(id: string, visible: boolean): void {
     const rec = this.layers.get(id);
-    if (!rec) return;
-    this.syncCameraFromChart();
-    rec.visible = visible;
-    for (const cid of rec.companionIds || []) {
-      const comp = this.layers.get(cid);
-      if (comp) comp.visible = visible;
+    if (rec) {
+      this.syncCameraFromChart();
+      rec.visible = visible;
+      for (const cid of rec.companionIds || []) {
+        const comp = this.layers.get(cid);
+        if (comp) comp.visible = visible;
+      }
+      this.rawReplaceMode = false;
+      this.renderOption();
+      this.renderLayerControl();
+      return;
     }
-    this.rawReplaceMode = false;
-    this.renderOption();
-    this.renderLayerControl();
+    const marker = this.markers.get(id);
+    if (marker) {
+      this.syncCameraFromChart();
+      marker.visible = visible;
+      this.rawReplaceMode = false;
+      this.renderOption();
+    }
   }
 
   private handleRemoveLayer(id: string): void {
@@ -1238,19 +1250,28 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
   }
 
   private handleSetOpacity(id: string, opacity: number): void {
-    const rec = this.layers.get(id);
-    if (!rec || !Number.isFinite(opacity)) return;
+    if (!Number.isFinite(opacity)) return;
     const clamped = Math.max(0, Math.min(1, opacity));
-    rec.opacity = clamped;
-    if (rec.companionIds) {
-      for (const cid of rec.companionIds) {
-        const comp = this.layers.get(cid);
-        if (comp) comp.opacity = clamped;
+    const rec = this.layers.get(id);
+    if (rec) {
+      rec.opacity = clamped;
+      if (rec.companionIds) {
+        for (const cid of rec.companionIds) {
+          const comp = this.layers.get(cid);
+          if (comp) comp.opacity = clamped;
+        }
       }
+      this.rawReplaceMode = false;
+      this.renderOption();
+      this.renderLayerControl();
+      return;
     }
-    this.rawReplaceMode = false;
-    this.renderOption();
-    this.renderLayerControl();
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.opacity = clamped;
+      this.rawReplaceMode = false;
+      this.renderOption();
+    }
   }
 
   private handleSetTheme(theme: string): void {
@@ -1489,7 +1510,7 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
         }
       }
 
-      if (rec.opacity !== undefined && rec.opacity < 1) {
+      if (rec.opacity !== undefined) {
         seriesCopy.itemStyle = {
           ...(typeof seriesCopy.itemStyle === 'object' && seriesCopy.itemStyle !== null
             ? (seriesCopy.itemStyle as Record<string, unknown>)
@@ -1519,12 +1540,13 @@ export class EChartsRenderer extends BaseMapRenderer<ECharts> {
       }
     }
 
-    if (this.markers.size > 0) {
+    const visibleMarkers = Array.from(this.markers.values()).filter((m) => m.visible);
+    if (visibleMarkers.length > 0) {
       anyActiveGeoLayer = true;
-      const markerData = Array.from(this.markers.values()).map((m) => ({
+      const markerData = visibleMarkers.map((m) => ({
         name: m.title,
         value: [m.lng, m.lat, m.popup],
-        itemStyle: { color: m.color },
+        itemStyle: { color: m.color, ...(m.opacity !== undefined ? { opacity: m.opacity } : {}) },
         symbolSize: m.size,
       }));
       series.push({

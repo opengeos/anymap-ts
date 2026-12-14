@@ -20,7 +20,12 @@ class GLLayersMixin:
         def _call_js_method_ephemeral(
             self, method: str, *args: Any, **kwargs: Any
         ) -> None: ...
+        async def _call_js_rpc_async(
+            self, method: str, *args: Any, timeout: float = 15.0, **kwargs: Any
+        ) -> Any: ...
         def _process_deck_data(self, data: Any) -> Any: ...
+        @staticmethod
+        def _validate_opacity(opacity: float, param_name: str = "opacity") -> float: ...
 
     def _add_to_layer_dict(self, layer_id: str, category: str = "Overlays") -> None:
         """Add a layer to the layer dictionary for UI tracking.
@@ -65,23 +70,6 @@ class GLLayersMixin:
             self._layers = layers
         self._remove_from_layer_dict(layer_id)
         self.call_js_method(js_method, layer_id)
-
-    def _validate_opacity(self, opacity: float, param_name: str = "opacity") -> float:
-        """Validate opacity value is between 0 and 1.
-
-        Args:
-            opacity: The opacity value to validate.
-            param_name: Name of the parameter for error messages.
-
-        Returns:
-            The validated opacity value.
-
-        Raises:
-            ValueError: If opacity is not between 0 and 1.
-        """
-        if not 0 <= opacity <= 1:
-            raise ValueError(f"{param_name} must be between 0 and 1, got {opacity}")
-        return opacity
 
     def _validate_position(self, position: str) -> str:
         """Validate control position is valid.
@@ -686,6 +674,56 @@ class GLLayersMixin:
             return gpd.GeoDataFrame.from_features(geojson.get("features", []))
         except ImportError:
             raise ImportError("geopandas is required for to_geopandas()")
+
+    async def get_visible_features_async(
+        self,
+        layers: list[str] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve all rendered features visible in the viewport."""
+        result = await self._call_js_rpc_async(
+            "rpcGetVisibleFeatures",
+            layers=layers,
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        if isinstance(result, list):
+            return {"type": "FeatureCollection", "features": result}
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetVisibleFeatures: {result!r}"
+        )
+
+    async def to_geojson_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        """Asynchronously retrieve a layer/source's GeoJSON FeatureCollection via RPC."""
+        result = await self._call_js_rpc_async(
+            "rpcGetLayerData",
+            sourceId=str(layer_id),
+            timeout=timeout,
+        )
+        if isinstance(result, dict) and result.get("type") == "FeatureCollection":
+            return result
+        raise RuntimeError(
+            f"Unexpected RPC response from rpcGetLayerData for {layer_id!r}: {result!r}"
+        )
+
+    async def to_geopandas_async(
+        self,
+        layer_id: str,
+        timeout: float = 15.0,
+    ) -> Any:
+        """Asynchronously retrieve a layer/source's features as a GeoDataFrame."""
+        geojson = await self.to_geojson_async(layer_id, timeout=timeout)
+        try:
+            import geopandas as gpd
+
+            return gpd.GeoDataFrame.from_features(geojson.get("features", []))
+        except ImportError as exc:
+            raise ImportError("geopandas is required for to_geopandas_async()") from exc
 
     def set_projection(self, projection: ProjectionType = "mercator") -> None:
         """Set the map projection.

@@ -9,7 +9,10 @@ from typing import Any
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
-from .utils import fetch_geojson, load_feature_collection
+from .handles import LayerHandle
+from .namespaces import SimpleControlsNamespace
+from .typing import ColormapName, ControlPosition
+from .utils import fetch_geojson, get_bounds, load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -141,6 +144,19 @@ class D3GeoMap(MapWidget):
         )
 
     # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> SimpleControlsNamespace:
+        """Bound accessor for layer and legend controls."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = SimpleControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    # -------------------------------------------------------------------------
     # Projection & Cartographic Frame
     # -------------------------------------------------------------------------
 
@@ -222,9 +238,11 @@ class D3GeoMap(MapWidget):
         visible: bool = True,
         fit_bounds: bool = False,
         tooltip_properties: list[str] | bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add GeoJSON data rendered as crisp native SVG paths."""
+        self._validate_opacity(opacity)
         fc = self._load_fc(data)
+        bounds = get_bounds(fc) if fit_bounds else None
         layer_id = name or self._next_id("geojson")
         self.call_js_method(
             "addGeoJSON",
@@ -239,13 +257,25 @@ class D3GeoMap(MapWidget):
             fitBounds=bool(fit_bounds),
             tooltipProperties=tooltip_properties,
         )
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "geojson",
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
+            layer_id: meta,
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
-    def add_vector(self, data: Any, name: str | None = None, **kwargs: Any) -> str:
+    def add_vector(
+        self, data: Any, name: str | None = None, **kwargs: Any
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Shapefile, GeoPackage, etc.)."""
         return self.add_geojson(data, name=name, **kwargs)
 
@@ -260,8 +290,10 @@ class D3GeoMap(MapWidget):
         stroke_width: float = 0.8,
         opacity: float = 0.9,
         fit_bounds: bool = False,
-    ) -> str:
+        visible: bool = True,
+    ) -> LayerHandle:
         """Add a TopoJSON topology (dict, URL, JSON string, or local JSON file) decoded client-side via ``topojson-client``."""
+        self._validate_opacity(opacity)
         if isinstance(topology, str) and topology.startswith(("http://", "https://")):
             topo_dict = fetch_geojson(topology)
         elif isinstance(topology, str) and topology.strip().startswith("{"):
@@ -290,9 +322,16 @@ class D3GeoMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "topojson", "visible": True},
+            layer_id: {
+                "id": layer_id,
+                "type": "topojson",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
 
     def add_choropleth(
         self,
@@ -300,26 +339,40 @@ class D3GeoMap(MapWidget):
         column: str,
         name: str | None = None,
         *,
-        cmap: str = "viridis",
+        cmap: ColormapName | str | None = None,
+        colormap: ColormapName | str | None = None,
+        layer_id: str | None = None,
         colors: list[str] | None = None,
         stroke_color: str = "#ffffff",
         stroke_width: float = 0.7,
         opacity: float = 0.92,
         legend: bool = True,
         legend_title: str | None = None,
-        legend_position: str = "bottom-right",
+        legend_position: ControlPosition = "bottom-right",
         fit_bounds: bool = False,
+        visible: bool = True,
         tooltip_properties: list[str] | bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a thematic SVG choropleth map colored by a numeric property column."""
+        if name is not None and layer_id is not None:
+            raise ValueError("Pass either 'name' or 'layer_id', not both")
+        if cmap is not None and colormap is not None:
+            raise ValueError("Pass either 'colormap' or 'cmap', not both")
+        self._validate_opacity(opacity)
+        resolved_cmap = (
+            str(colormap)
+            if colormap is not None
+            else (str(cmap) if cmap is not None else "viridis")
+        )
         fc = self._load_fc(data)
-        layer_id = name or self._next_id("choropleth")
+        bounds = get_bounds(fc) if fit_bounds else None
+        resolved_id = name or layer_id or self._next_id("choropleth")
         self.call_js_method(
             "addChoropleth",
             data=fc,
-            name=layer_id,
+            name=resolved_id,
             column=str(column),
-            cmap=str(cmap),
+            cmap=resolved_cmap,
             colors=colors,
             strokeColor=stroke_color,
             strokeWidth=float(stroke_width),
@@ -330,25 +383,37 @@ class D3GeoMap(MapWidget):
             fitBounds=bool(fit_bounds),
             tooltipProperties=tooltip_properties,
         )
+        meta: dict[str, Any] = {
+            "id": resolved_id,
+            "type": "choropleth",
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
+        else:
+            self._register_lazy_bounds(resolved_id, fc)
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "choropleth", "visible": True},
+            resolved_id: meta,
         }
         if legend:
             self._controls = {
                 **self._controls,
-                f"legend-__choropleth-{layer_id}": {
+                f"legend-__choropleth-{resolved_id}": {
                     "type": "legend",
                     "position": legend_position,
                 },
             }
         else:
-            legend_key = f"legend-__choropleth-{layer_id}"
+            legend_key = f"legend-__choropleth-{resolved_id}"
             if legend_key in self._controls:
                 updated_controls = dict(self._controls)
                 del updated_controls[legend_key]
                 self._controls = updated_controls
-        return layer_id
+        if not visible:
+            self.set_visibility(resolved_id, False)
+        return LayerHandle(self, resolved_id)
 
     def add_bubbles(
         self,
@@ -362,9 +427,11 @@ class D3GeoMap(MapWidget):
         opacity: float = 0.78,
         min_radius: float = 4.0,
         max_radius: float = 28.0,
+        visible: bool = True,
         tooltip_properties: list[str] | bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add proportional SVG bubble symbols sized by a numeric property column."""
+        self._validate_opacity(opacity)
         fc = self._load_fc(data)
         layer_id = name or self._next_id("bubbles")
         self.call_js_method(
@@ -380,11 +447,19 @@ class D3GeoMap(MapWidget):
             maxRadius=float(max_radius),
             tooltipProperties=tooltip_properties,
         )
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "bubbles",
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "bubbles", "visible": True},
+            layer_id: meta,
         }
-        return layer_id
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
 
     def add_marker(
         self,
@@ -397,13 +472,16 @@ class D3GeoMap(MapWidget):
         color: str = "#ef4444",
         radius: float = 5.0,
         marker_id: str | None = None,
-    ) -> str:
+        name: str | None = None,
+    ) -> LayerHandle:
         """Add an SVG point marker at ``(lng, lat)``.
 
         When ``popup`` is omitted, ``D3GeoRenderer`` falls back to ``title``
         (which defaults to ``tooltip`` when ``title`` is empty) for the marker label.
         """
-        mid = marker_id or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        mid = name or marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             id=mid,
@@ -414,11 +492,25 @@ class D3GeoMap(MapWidget):
             color=color,
             radius=float(radius),
         )
-        return mid
+        self._layers = {
+            **self._layers,
+            mid: {
+                "id": mid,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, mid)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            updated = dict(self._layers)
+            del updated[mid]
+            self._layers = updated
+        self.call_js_method("removeMarker", mid)
 
     # -------------------------------------------------------------------------
     # Layer Management & Controls
@@ -426,26 +518,31 @@ class D3GeoMap(MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Toggle visibility of a layer."""
-        self.call_js_method("setVisibility", layer_id, bool(visible))
-        if layer_id in self._layers:
-            updated = dict(self._layers)
-            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
-            self._layers = updated
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
-        """Set layer opacity in ``[0.0, 1.0]``."""
-        self.call_js_method("setOpacity", layer_id, max(0.0, min(1.0, float(opacity))))
+        """Set layer opacity in ``[0.0, 1.0]`` (clamped for backwards compatibility)."""
+        lid = str(layer_id)
+        clamped = max(0.0, min(1.0, float(opacity)))
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a layer by ID (and any auto-generated choropleth legend)."""
-        self.call_js_method("removeLayer", layer_id)
-        layer_meta = self._layers.get(layer_id)
-        if layer_id in self._layers:
+        """Remove a layer or marker by ID (and any auto-generated choropleth legend)."""
+        lid = str(layer_id)
+        layer_meta = self._layers.get(lid)
+        if isinstance(layer_meta, dict) and layer_meta.get("type") == "marker":
+            self.remove_marker(lid)
+            return
+        self.call_js_method("removeLayer", lid)
+        if lid in self._layers:
             updated = dict(self._layers)
-            del updated[layer_id]
+            del updated[lid]
             self._layers = updated
         if layer_meta and layer_meta.get("type") == "choropleth":
-            legend_key = f"legend-__choropleth-{layer_id}"
+            legend_key = f"legend-__choropleth-{lid}"
             if legend_key in self._controls:
                 updated_controls = dict(self._controls)
                 del updated_controls[legend_key]
@@ -453,7 +550,7 @@ class D3GeoMap(MapWidget):
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = False,
         layers: list[str] | None = None,
     ) -> None:
@@ -488,21 +585,24 @@ class D3GeoMap(MapWidget):
         colors: list[str] | None = None,
         *,
         legend_dict: dict[str, str] | None = None,
-        position: str = "bottom-right",
+        items: list[dict[str, str]] | None = None,
+        position: ControlPosition = "bottom-right",
         name: str = "legend",
     ) -> None:
         """Add a floating swatch legend overlay."""
         if legend_dict is not None:
-            items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+            resolved_items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+        elif items is not None:
+            resolved_items = list(items)
         else:
             lbls = list(labels or [])
             cols = list(colors or [])
-            items = [
+            resolved_items = [
                 {"label": lbl, "color": cols[i] if i < len(cols) else "#60a5fa"}
                 for i, lbl in enumerate(lbls)
             ]
         self.call_js_method(
-            "addLegend", id=name, title=title, items=items, position=position
+            "addLegend", id=name, title=title, items=resolved_items, position=position
         )
         self._controls = {
             **self._controls,

@@ -22,12 +22,20 @@ class LayerHandle(str):
 
     _widget: MapWidget
     _layer_id: str
+    _resource_type: str | None
 
-    def __new__(cls, widget: MapWidget, layer_id: str) -> LayerHandle:
+    def __new__(
+        cls,
+        widget: MapWidget,
+        layer_id: str,
+        *,
+        resource_type: str | None = None,
+    ) -> LayerHandle:
         lid = str(layer_id)
         obj = super().__new__(cls, lid)
         obj._widget = widget
         obj._layer_id = lid
+        obj._resource_type = resource_type
         return obj
 
     @property
@@ -40,29 +48,119 @@ class LayerHandle(str):
         """The parent map widget."""
         return self._widget
 
+    def _find_kepler_layer(self, *, exact_only: bool = False) -> dict[str, Any] | None:
+        """Locate a Kepler.gl visState layer matching this handle's ID (or label)."""
+        kepler_cfg = getattr(self._widget, "config", None)
+        if not isinstance(kepler_cfg, dict):
+            return None
+        inner = kepler_cfg.get("config", kepler_cfg)
+        if not isinstance(inner, dict):
+            return None
+        vis = inner.get("visState")
+        if not (isinstance(vis, dict) and isinstance(vis.get("layers"), list)):
+            return None
+        for lyr in vis["layers"]:
+            if isinstance(lyr, dict) and lyr.get("id") == self._layer_id:
+                return dict(lyr)
+        if exact_only:
+            return None
+        for lyr in vis["layers"]:
+            if (
+                isinstance(lyr, dict)
+                and isinstance(lyr.get("config"), dict)
+                and lyr["config"].get("label") == self._layer_id
+            ):
+                return dict(lyr)
+        return None
+
     @property
     def config(self) -> dict[str, Any] | None:
         """Current layer metadata stored on the widget, if available."""
-        layers = getattr(self._widget, "_layers", {})
-        if isinstance(layers, dict) and self._layer_id in layers:
-            val = layers.get(self._layer_id)
-            return dict(val) if isinstance(val, dict) else None
-        deck_layers = getattr(self._widget, "_deck_layers", {})
-        if isinstance(deck_layers, dict) and self._layer_id in deck_layers:
-            val = deck_layers.get(self._layer_id)
-            return dict(val) if isinstance(val, dict) else None
-        return None
+        rt = self._resource_type
+        if rt == "point_cloud":
+            mapping = getattr(self._widget, "point_clouds", None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                val = mapping.get(self._layer_id)
+                return dict(val) if isinstance(val, dict) else None
+            return None
+        if rt == "annotation":
+            mapping = getattr(self._widget, "annotations", None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                val = mapping.get(self._layer_id)
+                return dict(val) if isinstance(val, dict) else None
+            return None
+        if rt == "clip_box":
+            clip_boxes = getattr(self._widget, "clip_boxes", None)
+            if isinstance(clip_boxes, list):
+                for box in clip_boxes:
+                    if isinstance(box, dict) and box.get("id") == self._layer_id:
+                        return dict(box)
+            return None
+        if rt == "dataset":
+            mapping = getattr(self._widget, "datasets", None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                val = mapping.get(self._layer_id)
+                return dict(val) if isinstance(val, dict) else None
+            return None
+        if rt == "kepler_layer":
+            return self._find_kepler_layer(exact_only=True)
+
+        for attr in (
+            "_layers",
+            "_deck_layers",
+            "point_clouds",
+            "annotations",
+            "datasets",
+        ):
+            mapping = getattr(self._widget, attr, None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                val = mapping.get(self._layer_id)
+                return dict(val) if isinstance(val, dict) else None
+        clip_boxes = getattr(self._widget, "clip_boxes", None)
+        if isinstance(clip_boxes, list):
+            for box in clip_boxes:
+                if isinstance(box, dict) and box.get("id") == self._layer_id:
+                    return dict(box)
+        return self._find_kepler_layer()
 
     @property
     def exists(self) -> bool:
         """Whether this layer is currently registered on the parent widget."""
-        layers = getattr(self._widget, "_layers", {})
-        if isinstance(layers, dict) and self._layer_id in layers:
+        rt = self._resource_type
+        if rt == "point_cloud":
+            mapping = getattr(self._widget, "point_clouds", None)
+            return isinstance(mapping, dict) and self._layer_id in mapping
+        if rt == "annotation":
+            mapping = getattr(self._widget, "annotations", None)
+            return isinstance(mapping, dict) and self._layer_id in mapping
+        if rt == "clip_box":
+            clip_boxes = getattr(self._widget, "clip_boxes", None)
+            return isinstance(clip_boxes, list) and any(
+                isinstance(b, dict) and b.get("id") == self._layer_id
+                for b in clip_boxes
+            )
+        if rt == "dataset":
+            mapping = getattr(self._widget, "datasets", None)
+            return isinstance(mapping, dict) and self._layer_id in mapping
+        if rt == "kepler_layer":
+            return self._find_kepler_layer(exact_only=True) is not None
+
+        for attr in (
+            "_layers",
+            "_deck_layers",
+            "point_clouds",
+            "annotations",
+            "datasets",
+        ):
+            mapping = getattr(self._widget, attr, None)
+            if isinstance(mapping, dict) and self._layer_id in mapping:
+                return True
+        clip_boxes = getattr(self._widget, "clip_boxes", None)
+        if isinstance(clip_boxes, list) and any(
+            isinstance(b, dict) and b.get("id") == self._layer_id for b in clip_boxes
+        ):
             return True
-        deck_layers = getattr(self._widget, "_deck_layers", {})
-        if isinstance(deck_layers, dict) and self._layer_id in deck_layers:
-            return True
-        return False
+        return self._find_kepler_layer() is not None
 
     def set_visibility(self, visible: bool) -> LayerHandle:
         """Show or hide this layer."""
@@ -225,6 +323,8 @@ class LayerHandle(str):
             return self
         cfg = self.config or {}
         bounds = cfg.get("bounds")
+        if not bounds and hasattr(self._widget, "_resolve_layer_bounds"):
+            bounds = self._widget._resolve_layer_bounds(self._layer_id)
         if bounds:
             self._widget.fit_bounds(bounds, padding=padding, duration=duration)
         else:
@@ -235,6 +335,24 @@ class LayerHandle(str):
 
     def remove(self) -> None:
         """Remove this layer from the map."""
+        if hasattr(self._widget, "_clear_lazy_bounds"):
+            self._widget._clear_lazy_bounds(self._layer_id)
+        rt = self._resource_type
+        if rt == "point_cloud" and hasattr(self._widget, "remove_point_cloud"):
+            self._widget.remove_point_cloud(self._layer_id)
+            return
+        if rt == "annotation" and hasattr(self._widget, "remove_annotation"):
+            self._widget.remove_annotation(self._layer_id)
+            return
+        if rt == "clip_box" and hasattr(self._widget, "_remove_clip_box"):
+            self._widget._remove_clip_box(self._layer_id)
+            return
+        if rt == "dataset" and hasattr(self._widget, "remove_data"):
+            self._widget.remove_data(self._layer_id)
+            return
+        if rt == "kepler_layer" and hasattr(self._widget, "_remove_kepler_layer"):
+            self._widget._remove_kepler_layer(self._layer_id, exact_only=True)
+            return
         if hasattr(self._widget, "remove_layer"):
             self._widget.remove_layer(self._layer_id)
         else:
@@ -263,10 +381,14 @@ class LayerHandle(str):
         return hash(self._layer_id)
 
     def __copy__(self) -> LayerHandle:
-        return type(self)(self._widget, self._layer_id)
+        return type(self)(
+            self._widget, self._layer_id, resource_type=self._resource_type
+        )
 
     def __deepcopy__(self, memo: dict[int, Any]) -> LayerHandle:
-        return type(self)(self._widget, self._layer_id)
+        return type(self)(
+            self._widget, self._layer_id, resource_type=self._resource_type
+        )
 
     def __reduce__(self) -> tuple[type[str], tuple[str]]:
         return (str, (self._layer_id,))

@@ -16,8 +16,11 @@ from .base import (
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
 from .mixins import RasterOverlayMixin
-from .utils import to_geojson
+from .namespaces import SimpleControlsNamespace
+from .typing import ControlPosition, LegendItem
+from .utils import get_bounds, to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
@@ -107,6 +110,19 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             self.set_terrain()
 
     # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> SimpleControlsNamespace:
+        """Bound accessor for layer and legend controls."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = SimpleControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    # -------------------------------------------------------------------------
     # Basemap/Imagery Methods
     # -------------------------------------------------------------------------
 
@@ -115,7 +131,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         basemap: str = "OpenStreetMap",
         attribution: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a basemap imagery layer using ``xyzservices`` or a direct tile URL.
 
         Args:
@@ -124,6 +140,9 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
                 tile URL template.
             attribution: Optional attribution override.
             **kwargs: Additional options.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the basemap.
         """
         if basemap.startswith(("http://", "https://")):
             url = basemap
@@ -141,24 +160,52 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             attribution=attribution or default_attr,
             **kwargs,
         )
+        self._layers = {
+            **self._layers,
+            basemap: {
+                "id": basemap,
+                "type": "imagery",
+                "url": url,
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, basemap)
 
     def add_imagery_layer(
         self,
         url: str,
         name: str | None = None,
         layer_type: str = "xyz",
-        alpha: float = 1.0,
+        alpha: float | None = None,
+        *,
+        opacity: float | None = None,
+        visible: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an imagery layer.
 
         Args:
             url: Imagery URL or service endpoint.
             name: Layer name.
             layer_type: Type of imagery ('xyz', 'wms', 'wmts', 'arcgis').
-            alpha: Layer opacity (0-1).
+            alpha: Legacy alias for ``opacity`` (0-1).
+            opacity: Layer opacity (0-1). Defaults to 1.0.
+            visible: Initial layer visibility.
             **kwargs: Additional options (layers, parameters for WMS, etc.).
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the imagery layer.
         """
+        if alpha is not None and opacity is not None:
+            raise ValueError("Pass either 'opacity' or 'alpha', not both")
+        resolved_alpha = (
+            float(opacity)
+            if opacity is not None
+            else (float(alpha) if alpha is not None else 1.0)
+        )
+        self._validate_opacity(
+            resolved_alpha, "opacity" if opacity is not None else "alpha"
+        )
         layer_id = name or self._next_id("imagery")
 
         self.call_js_method(
@@ -166,14 +213,25 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             url=url,
             name=layer_id,
             type=layer_type,
-            alpha=alpha,
+            alpha=resolved_alpha,
             **kwargs,
         )
 
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "imagery",
+            "opacity": resolved_alpha,
+            "visible": bool(visible),
+        }
+        if "bounds" in kwargs and kwargs["bounds"] is not None:
+            meta["bounds"] = kwargs["bounds"]
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "imagery"},
+            layer_id: meta,
         }
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return LayerHandle(self, layer_id)
 
     def remove_imagery_layer(self, name: str) -> None:
         """Remove an imagery layer.
@@ -181,11 +239,12 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         Args:
             name: Layer name to remove.
         """
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("removeImageryLayer", name)
+        self.call_js_method("removeImageryLayer", lid)
 
     def add_image_overlay(
         self,
@@ -193,7 +252,9 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         bounds: list[float] | tuple[float, float, float, float],
         name: str | None = None,
         opacity: float = 1.0,
-    ) -> str:
+        *,
+        visible: bool = True,
+    ) -> LayerHandle:
         """Overlay a single georeferenced image onto the Cesium globe.
 
         Args:
@@ -201,12 +262,14 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             bounds: Bounding box as ``[west, south, east, north]`` in degrees.
             name: Optional layer name.
             opacity: Layer opacity (0-1).
+            visible: Initial layer visibility.
 
         Returns:
-            Layer identifier string.
+            :class:`~anymap_ts.handles.LayerHandle` for the image overlay.
         """
         import math
 
+        self._validate_opacity(opacity)
         if not isinstance(bounds, (list, tuple)) or len(bounds) != 4:
             raise ValueError(
                 "bounds must be a 4-element sequence [west, south, east, north]"
@@ -226,14 +289,57 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
                 "expected west < east and south < north"
             )
         layer_id = name or self._next_id("image")
-        self.add_imagery_layer(
+        return self.add_imagery_layer(
             url=url,
             name=layer_id,
             layer_type="single_tile",
-            alpha=float(opacity),
+            opacity=float(opacity),
+            visible=visible,
             bounds=norm_bounds,
         )
-        return layer_id
+
+    def add_image_layer(
+        self,
+        url: str,
+        bounds: list[float] | tuple[float, float, float, float] | None = None,
+        *,
+        coordinates: list[list[float]] | None = None,
+        name: str | None = None,
+        opacity: float = 1.0,
+        visible: bool = True,
+    ) -> LayerHandle:
+        """Cross-backend alias for :meth:`add_image_overlay`.
+
+        Accepts either ``bounds=[west, south, east, north]`` or 4-corner
+        ``coordinates=[[w, n], [e, n], [e, s], [w, s]]``.
+        """
+        if bounds is not None and coordinates is not None:
+            raise ValueError("Pass either 'bounds' or 'coordinates', not both")
+        if bounds is None and coordinates is None:
+            raise ValueError("Either 'bounds' or 'coordinates' must be provided")
+        if coordinates is not None:
+            if len(coordinates) != 4:
+                raise ValueError(
+                    "coordinates must be a 4-corner list [[w, n], [e, n], [e, s], [w, s]]"
+                )
+            lngs = [float(pt[0]) for pt in coordinates]
+            lats = [float(pt[1]) for pt in coordinates]
+            resolved_bounds: list[float] | tuple[float, float, float, float] = [
+                min(lngs),
+                min(lats),
+                max(lngs),
+                max(lats),
+            ]
+        else:
+            assert bounds is not None
+            resolved_bounds = bounds
+        return self.add_image_overlay(
+            url=url,
+            bounds=resolved_bounds,
+            name=name,
+            opacity=opacity,
+            visible=visible,
+        )
 
     # -------------------------------------------------------------------------
     # Terrain Methods
@@ -275,8 +381,10 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         name: str | None = None,
         maximum_screen_space_error: float = 16,
         fly_to: bool = True,
+        *,
+        visible: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a 3D Tileset.
 
         Args:
@@ -284,7 +392,11 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name: Tileset name.
             maximum_screen_space_error: Maximum screen space error for LOD.
             fly_to: Whether to fly to the tileset after loading.
+            visible: Initial tileset visibility.
             **kwargs: Additional options.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the 3D tileset.
         """
         layer_id = name or self._next_id("tileset")
 
@@ -294,13 +406,15 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name=layer_id,
             maximumScreenSpaceError=maximum_screen_space_error,
             flyTo=fly_to,
+            visible=bool(visible),
             **kwargs,
         )
 
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "3dtiles"},
+            layer_id: {"id": layer_id, "type": "3dtiles", "visible": bool(visible)},
         }
+        return LayerHandle(self, layer_id)
 
     def remove_3d_tileset(self, name: str) -> None:
         """Remove a 3D Tileset.
@@ -308,11 +422,12 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         Args:
             name: Tileset name to remove.
         """
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("remove3DTileset", name)
+        self.call_js_method("remove3DTileset", lid)
 
     # -------------------------------------------------------------------------
     # GeoJSON Methods
@@ -327,8 +442,11 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         fill: str = "rgba(51, 136, 255, 0.5)",
         clamp_to_ground: bool = True,
         fly_to: bool = True,
+        *,
+        fit_bounds: bool | None = None,
+        visible: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add GeoJSON data.
 
         Args:
@@ -339,12 +457,24 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             fill: Fill color.
             clamp_to_ground: Whether to clamp features to terrain.
             fly_to: Whether to fly to the data after loading.
+            fit_bounds: Cross-backend alias for ``fly_to``.
+            visible: Initial layer visibility.
             **kwargs: Additional options.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the GeoJSON layer.
         """
         geojson = to_geojson(data)
-        if geojson.get("type") == "url":
+        resolved_fly_to = bool(fit_bounds) if fit_bounds is not None else bool(fly_to)
+        bounds = (
+            get_bounds(geojson)
+            if resolved_fly_to and isinstance(geojson, dict)
+            else None
+        )
+        if isinstance(geojson, dict) and geojson.get("type") == "url":
             # Cesium's GeoJsonDataSource.load fetches a URL string itself.
             geojson = geojson["url"]
+            bounds = None
         layer_id = name or self._next_id("geojson")
 
         self.call_js_method(
@@ -355,14 +485,25 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             strokeWidth=stroke_width,
             fill=fill,
             clampToGround=clamp_to_ground,
-            flyTo=fly_to,
+            flyTo=resolved_fly_to,
+            visible=bool(visible),
             **kwargs,
         )
 
+        meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "geojson",
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = bounds
+        elif isinstance(geojson, dict):
+            self._register_lazy_bounds(layer_id, geojson)
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "geojson"},
+            layer_id: meta,
         }
+        return LayerHandle(self, layer_id)
 
     def remove_data_source(self, name: str) -> None:
         """Remove a data source (GeoJSON, etc.).
@@ -370,11 +511,12 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         Args:
             name: Data source name to remove.
         """
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self.call_js_method("removeDataSource", name)
+        self.call_js_method("removeDataSource", lid)
 
     # -------------------------------------------------------------------------
     # Camera Methods
@@ -474,20 +616,21 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         Args:
             layer_id: Layer, tileset, data source, or entity identifier.
         """
-        meta = self._layers.get(layer_id)
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
         layer_type = meta.get("type") if isinstance(meta, dict) else None
         if layer_type is None:
             return
         if layer_type == "imagery":
-            self.remove_imagery_layer(layer_id)
+            self.remove_imagery_layer(lid)
         elif layer_type == "3dtiles":
-            self.remove_3d_tileset(layer_id)
+            self.remove_3d_tileset(lid)
         elif layer_type in ("geojson", "czml", "kml"):
-            self.remove_data_source(layer_id)
+            self.remove_data_source(lid)
         elif layer_type == "gltf" or (
             isinstance(layer_type, str) and layer_type.startswith("entity")
         ):
-            self.remove_entity(layer_id)
+            self.remove_entity(lid)
 
     def set_visibility(self, name: str, visible: bool) -> None:
         """Set layer visibility.
@@ -496,7 +639,9 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name: Layer name.
             visible: Whether layer should be visible.
         """
-        self.call_js_method("setVisibility", name, visible)
+        lid = str(name)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, name: str, opacity: float) -> None:
         """Set layer opacity (imagery layers only).
@@ -505,7 +650,10 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name: Layer name.
             opacity: Opacity value (0-1).
         """
-        self.call_js_method("setOpacity", name, opacity)
+        lid = str(name)
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     # -------------------------------------------------------------------------
     # Extended 3D GIS, CZML/KML, glTF, Terrain, Clock, Clipping, and UI Methods
@@ -519,28 +667,34 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         stroke_width: float = 2,
         fill: str = "rgba(51, 136, 255, 0.5)",
         clamp_to_ground: bool = True,
+        *,
+        fit_bounds: bool | None = None,
+        visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Parquet, DataFrame, or path)."""
         layer_id = name or self._next_id("vector")
-        self.add_geojson(
+        return self.add_geojson(
             data,
             name=layer_id,
             stroke=stroke,
             stroke_width=stroke_width,
             fill=fill,
             clamp_to_ground=clamp_to_ground,
+            fit_bounds=fit_bounds,
+            visible=visible,
             **kwargs,
         )
-        return layer_id
 
     def add_czml(
         self,
         source: str | list[dict[str, Any]],
         name: str | None = None,
         fly_to: bool = True,
+        *,
+        visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Load a CZML document or URL for time-dynamic 3D tracks and scenes."""
         layer_id = name or self._next_id("czml")
         self.call_js_method(
@@ -548,10 +702,14 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             source=source,
             name=layer_id,
             flyTo=fly_to,
+            visible=bool(visible),
             **kwargs,
         )
-        self._layers = {**self._layers, layer_id: {"id": layer_id, "type": "czml"}}
-        return layer_id
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "czml", "visible": bool(visible)},
+        }
+        return LayerHandle(self, layer_id)
 
     def add_kml(
         self,
@@ -559,8 +717,10 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         name: str | None = None,
         clamp_to_ground: bool = True,
         fly_to: bool = True,
+        *,
+        visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Load a KML or KMZ URL onto the globe."""
         layer_id = name or self._next_id("kml")
         self.call_js_method(
@@ -569,10 +729,14 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
             name=layer_id,
             clampToGround=clamp_to_ground,
             flyTo=fly_to,
+            visible=bool(visible),
             **kwargs,
         )
-        self._layers = {**self._layers, layer_id: {"id": layer_id, "type": "kml"}}
-        return layer_id
+        self._layers = {
+            **self._layers,
+            layer_id: {"id": layer_id, "type": "kml", "visible": bool(visible)},
+        }
+        return LayerHandle(self, layer_id)
 
     def add_gltf_model(
         self,
@@ -588,7 +752,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         name: str | None = None,
         fly_to: bool = False,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Place a 3D glTF/GLB model at the specified geographic position."""
         entity_id = name or self._next_id("gltf")
         self.call_js_method(
@@ -608,9 +772,9 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         )
         self._layers = {
             **self._layers,
-            entity_id: {"id": entity_id, "type": "gltf", "url": url},
+            entity_id: {"id": entity_id, "type": "gltf", "url": url, "visible": True},
         }
-        return entity_id
+        return LayerHandle(self, entity_id)
 
     def add_entity(
         self,
@@ -623,7 +787,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         color: str = "#3388ff",
         properties: dict[str, Any] | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a Cesium 3D entity (``point``, ``box``, ``cylinder``, ``ellipsoid``, ``billboard``)."""
         entity_id = name or self._next_id("entity")
         self.call_js_method(
@@ -640,16 +804,21 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         )
         self._layers = {
             **self._layers,
-            entity_id: {"id": entity_id, "type": f"entity-{entity_type}"},
+            entity_id: {
+                "id": entity_id,
+                "type": f"entity-{entity_type}",
+                "visible": True,
+            },
         }
-        return entity_id
+        return LayerHandle(self, entity_id)
 
     def remove_entity(self, name: str) -> None:
         """Remove a Cesium entity or glTF model by ID."""
-        self.call_js_method("removeEntity", name)
-        if name in self._layers:
+        lid = str(name)
+        self.call_js_method("removeEntity", lid)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
 
     def add_google_photorealistic_3d_tiles(
@@ -658,7 +827,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         ion_asset_id: int = 2275207,
         name: str = "google-3d-tiles",
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Load Google Photorealistic 3D Tiles via Google Maps API key or Cesium Ion.
 
         If ``api_key`` is omitted, checks ``GOOGLE_MAPS_API_KEY`` before falling
@@ -671,7 +840,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
         if resolved_key:
             encoded_key = quote(resolved_key, safe="")
             url = f"https://tile.googleapis.com/v1/3dtiles/root.json?key={encoded_key}"
-            self.add_3d_tileset(url=url, name=name, **kwargs)
+            handle = self.add_3d_tileset(url=url, name=name, **kwargs)
             # Redact the key in synced _layers metadata while keeping live call working
             if name in self._layers and isinstance(self._layers[name], dict):
                 safe_layer = {
@@ -679,9 +848,8 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
                     "url": "https://tile.googleapis.com/v1/3dtiles/root.json?key=REDACTED",
                 }
                 self._layers = {**self._layers, name: safe_layer}
-        else:
-            self.add_3d_tileset(url=ion_asset_id, name=name, **kwargs)
-        return name
+            return handle
+        return self.add_3d_tileset(url=ion_asset_id, name=name, **kwargs)
 
     def set_terrain_exaggeration(
         self,
@@ -735,7 +903,7 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = False,
         layers: list[str] | None = None,
     ) -> None:
@@ -764,26 +932,46 @@ class CesiumMap(RasterOverlayMixin, MapWidget):
 
     def add_legend(
         self,
-        title: str,
-        labels: list[str],
-        colors: list[str],
-        position: str = "bottom-right",
+        title: str = "Legend",
+        labels: list[str] | None = None,
+        colors: list[str] | None = None,
+        position: ControlPosition = "bottom-right",
         name: str = "legend",
+        *,
+        items: list[LegendItem] | list[dict[str, str]] | None = None,
+        legend_dict: dict[str, str] | None = None,
     ) -> str:
         """Add a legend overlay to the Cesium globe."""
-        if len(labels) != len(colors):
-            raise ValueError("labels and colors must have the same length")
-        items = [{"label": lbl, "color": col} for lbl, col in zip(labels, colors)]
+        if legend_dict is not None:
+            resolved_items: list[dict[str, str]] = [
+                {"label": str(k), "color": str(v)} for k, v in legend_dict.items()
+            ]
+        elif items is not None:
+            resolved_items = [
+                {"label": str(it["label"]), "color": str(it["color"])} for it in items
+            ]
+        else:
+            lbls = list(labels or [])
+            cols = list(colors or [])
+            if len(lbls) != len(cols):
+                raise ValueError("labels and colors must have the same length")
+            resolved_items = [
+                {"label": lbl, "color": col} for lbl, col in zip(lbls, cols)
+            ]
         self.call_js_method(
             "addLegend",
             id=name,
             title=title,
-            items=items,
+            items=resolved_items,
             position=position,
         )
         self._controls = {
             **self._controls,
-            f"legend-{name}": {"title": title, "items": items, "position": position},
+            f"legend-{name}": {
+                "title": title,
+                "items": resolved_items,
+                "position": position,
+            },
         }
         return name
 

@@ -63,6 +63,8 @@ export interface DeckMarkerItem {
   radius: number;
   popup?: string;
   tooltip?: string;
+  visible?: boolean;
+  opacity?: number;
 }
 
 export interface DeckGLLayerConfig {

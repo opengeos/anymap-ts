@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -15,11 +16,35 @@ from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
 from .basemaps import get_basemap_url
 from .handles import LayerHandle
 from .mixins import DataPipelineMixin, GLDeckOverlayMixin
+from .namespaces import DeckGLControlsNamespace, DeckGLNamespace
 from .ogc import OGCMixin
+from .options import RasterRenderOptions, resolve_alias
+from .styling import normalize_colormap_colors
+from .typing import ColormapName, ControlPosition
 from .utils import gdf_to_geojson, get_choropleth_colors, to_geojson
 
 # Path to bundled static assets
 STATIC_DIR = Path(__file__).parent / "static"
+
+_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def _hex_to_rgb(hex_color: str) -> list[int]:
+    """Convert a ``#RGB``, ``#RRGGBB``, or ``#RRGGBBAA`` hex color to ``[r, g, b]``."""
+    if not isinstance(hex_color, str):
+        raise ValueError(
+            f"Invalid hex color {hex_color!r}; expected a hex string like '#RGB' or '#RRGGBB'"
+        )
+    raw = hex_color.strip()
+    if not _HEX_COLOR_RE.fullmatch(raw):
+        raise ValueError(
+            f"Invalid hex color {hex_color!r}; expected a hex string like '#RGB' or '#RRGGBB'"
+        )
+    s = raw.lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    return [int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)]
+
 
 # Backward-compatible mapping from style aliases or Carto style URLs to XYZ basemaps
 _STYLE_TO_BASEMAP: dict[str, str] = {
@@ -168,6 +193,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
     def _remove_layer_internal(self, layer_id: str, js_method: str) -> None:
         """Remove a Deck.gl layer from ``_deck_layers`` and ``_layers``."""
+        self._clear_lazy_bounds(layer_id)
         if layer_id in self._deck_layers:
             layers = dict(self._deck_layers)
             del layers[layer_id]
@@ -292,6 +318,38 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                     )
 
     # -------------------------------------------------------------------------
+    # Bound Accessor Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def deck(self) -> DeckGLNamespace:
+        """Bound accessor for deck.gl layers (``m.deck.*``)."""
+        ns = self.__dict__.get("_deck_ns")
+        if ns is None:
+            ns = DeckGLNamespace(self)
+            self.__dict__["_deck_ns"] = ns
+        return ns  # type: ignore[no-any-return]
+
+    @property
+    def controls(self) -> DeckGLControlsNamespace:
+        """Bound accessor for controls, legends, and colorbars (``m.controls.*``)."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = DeckGLControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns  # type: ignore[no-any-return]
+
+    def _update_deck_layer_meta(self, layer_id: str, **updates: Any) -> None:
+        """Sync updated fields into ``self._deck_layers`` and ``self._layers`` if changed."""
+        lid = str(layer_id)
+        existing = self._deck_layers.get(lid)
+        if isinstance(existing, dict) and not all(
+            k in existing and existing[k] == v for k, v in updates.items()
+        ):
+            self._deck_layers = {**self._deck_layers, lid: {**existing, **updates}}
+        self._update_layer_meta(lid, **updates)
+
+    # -------------------------------------------------------------------------
     # Basemap Methods (Native DeckGL TileLayer + BitmapLayer)
     # -------------------------------------------------------------------------
 
@@ -302,7 +360,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         opacity: float = 1.0,
         name: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a raster basemap rendered natively via DeckGL TileLayer.
 
         Args:
@@ -315,6 +373,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **kwargs: Additional TileLayer options (``minZoom``, ``maxZoom``,
                 ``tileSize``).
         """
+        self._validate_opacity(opacity)
         try:
             url, default_attribution = get_basemap_url(basemap)
         except (ValueError, KeyError, AttributeError) as exc:
@@ -338,8 +397,16 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "basemap", "name": label, "url": url},
+            layer_id: {
+                "id": layer_id,
+                "type": "basemap",
+                "name": label,
+                "url": url,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def remove_basemap(self, name: str) -> None:
         """Remove a basemap layer by name or ID.
@@ -347,11 +414,12 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         Args:
             name: Basemap name or ``basemap-<name>`` layer ID.
         """
-        exact = self._layers.get(name)
-        prefixed_id = f"basemap-{name}"
+        nm = str(name)
+        exact = self._layers.get(nm)
+        prefixed_id = f"basemap-{nm}"
         prefixed = self._layers.get(prefixed_id)
         if isinstance(exact, dict) and exact.get("type") == "basemap":
-            target_id: str | None = name
+            target_id: str | None = nm
         elif isinstance(prefixed, dict) and prefixed.get("type") == "basemap":
             target_id = prefixed_id
         else:
@@ -360,7 +428,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             layers = dict(self._layers)
             del layers[target_id]
             self._layers = layers
-        self.call_js_method("removeBasemap", name)
+        self.call_js_method("removeBasemap", nm)
 
     # -------------------------------------------------------------------------
     # DeckGL Heatmap Layer
@@ -377,8 +445,10 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         threshold: float = 0.05,
         color_range: list[list[int]] | None = None,
         opacity: float = 1,
+        *,
+        colormap: ColormapName | str | list[str] | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a heatmap layer for density visualization.
 
         Args:
@@ -393,8 +463,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             opacity: Layer opacity.
             **kwargs: Additional layer props.
         """
+        if colormap is not None and color_range is not None:
+            raise ValueError("Provide either 'colormap' or 'color_range', not both")
+        if colormap is not None:
+            color_range = [
+                _hex_to_rgb(c) for c in normalize_colormap_colors(colormap, n=6)
+            ]
         layer_id = name or self._next_id("heatmap")
-        self.add_deck_heatmap_layer(
+        return self.add_deck_heatmap_layer(
             data=data,
             name=layer_id,
             get_position=get_position,
@@ -491,9 +567,19 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **kwargs,
         )
 
+        layer_meta: dict[str, Any] = {
+            "type": "GeoJsonLayer",
+            "id": layer_id,
+            "opacity": float(opacity),
+            "visible": bool(kwargs.get("visible", True)),
+        }
+        if isinstance(processed_data, dict):
+            self._register_lazy_bounds(layer_id, processed_data)
+        else:
+            self._clear_lazy_bounds(layer_id)
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "GeoJsonLayer", "id": layer_id},
+            layer_id: layer_meta,
         }
         return self.layer(layer_id)
 
@@ -502,8 +588,11 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         data: Any,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        visible: bool = True,
+        opacity: float | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add vector data (GeoJSON, GeoDataFrame, URL, or file path) as a GeoJsonLayer.
 
         Args:
@@ -512,6 +601,27 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             fit_bounds: Whether to fit viewport to vector bounds.
             **kwargs: Additional props passed to :meth:`add_geojson_layer`.
         """
+        from .explore import Encoding as ExploreEncoding
+        from .explore import Layer as ExploreLayer
+
+        call_kwargs = dict(kwargs)
+        if isinstance(data, ExploreLayer):
+            spec_layer = data
+            data = spec_layer.data
+            if name is None and spec_layer.name is not None:
+                name = spec_layer.name
+            enc = spec_layer.encoding
+            if enc is not None:
+                default_enc = ExploreEncoding()
+                if opacity is None and enc.opacity != default_enc.opacity:
+                    opacity = enc.opacity
+                if enc.extruded and "extruded" not in call_kwargs:
+                    call_kwargs["extruded"] = True
+                if enc.elevation is not None and "get_elevation" not in call_kwargs:
+                    call_kwargs["get_elevation"] = enc.elevation
+                if enc.size is not None and "get_point_radius" not in call_kwargs:
+                    call_kwargs["get_point_radius"] = enc.size
+
         layer_id = name or self._next_id("vector")
         is_local_geojson = False
         if isinstance(data, (str, Path)) and not str(data).startswith(
@@ -534,26 +644,53 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         if isinstance(geojson, dict) and geojson.get("type") == "url":
             geojson = geojson["url"]
 
-        self.add_geojson_layer(
+        if opacity is not None:
+            self._validate_opacity(opacity)
+            call_kwargs["opacity"] = opacity
+        if not visible:
+            call_kwargs["visible"] = False
+
+        handle = self.add_geojson_layer(
             data=geojson,
             name=layer_id,
             fit_bounds=fit_bounds,
-            **kwargs,
+            **call_kwargs,
         )
+        vec_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "GeoJsonLayer",
+            "visible": bool(visible),
+        }
+        if opacity is not None:
+            vec_meta["opacity"] = float(opacity)
+        deck_meta = self._deck_layers.get(layer_id)
+        if isinstance(deck_meta, dict) and "bounds" in deck_meta:
+            vec_meta["bounds"] = deck_meta["bounds"]
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "GeoJsonLayer"},
+            layer_id: vec_meta,
         }
+        return handle
 
     def add_geojson(
         self,
         data: Any,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        visible: bool = True,
+        opacity: float | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Alias for :meth:`add_vector`."""
-        self.add_vector(data, name=name, fit_bounds=fit_bounds, **kwargs)
+        return self.add_vector(
+            data,
+            name=name,
+            fit_bounds=fit_bounds,
+            visible=visible,
+            opacity=opacity,
+            **kwargs,
+        )
 
     # -------------------------------------------------------------------------
     # DeckGL Trips Layer
@@ -658,15 +795,17 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         self,
         url: str,
         name: str | None = None,
-        opacity: float = 1.0,
-        visible: bool = True,
-        debug: bool = False,
-        debug_opacity: float = 0.25,
-        max_error: float = 0.125,
-        fit_bounds: bool = True,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        debug: bool | None = None,
+        debug_opacity: float | None = None,
+        max_error: float | None = None,
+        fit_bounds: bool | None = None,
         before_id: str | None = None,
+        *,
+        options: RasterRenderOptions | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Cloud Optimized GeoTIFF (COG) layer via deck.gl-geotiff.
 
         Args:
@@ -690,7 +829,18 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             ...     opacity=0.8,
             ... )
         """
-        if before_id is not None:
+        opts = options or RasterRenderOptions()
+        eff_opacity = opts.opacity if opacity is None else opacity
+        eff_visible = opts.visible if visible is None else visible
+        eff_debug = opts.debug if debug is None else debug
+        eff_debug_opacity = (
+            opts.debug_opacity if debug_opacity is None else debug_opacity
+        )
+        eff_max_error = opts.max_error if max_error is None else max_error
+        eff_fit_bounds = opts.fit_bounds if fit_bounds is None else fit_bounds
+        eff_before_id = opts.before_id if before_id is None else before_id
+        self._validate_opacity(eff_opacity)
+        if eff_before_id is not None:
             warnings.warn(
                 "`before_id` is ignored in standalone DeckGLMap; layers render in "
                 "insertion order above basemaps.",
@@ -705,19 +855,26 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             "addCOGLayer",
             id=layer_id,
             geotiff=url,
-            opacity=opacity,
-            visible=visible,
-            debug=debug,
-            debugOpacity=debug_opacity,
-            maxError=max_error,
-            fitBounds=fit_bounds,
+            opacity=eff_opacity,
+            visible=eff_visible,
+            debug=eff_debug,
+            debugOpacity=eff_debug_opacity,
+            maxError=eff_max_error,
+            fitBounds=eff_fit_bounds,
             **kwargs,
         )
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "COGLayer", "id": layer_id, "url": url},
+            layer_id: {
+                "type": "COGLayer",
+                "id": layer_id,
+                "url": url,
+                "opacity": float(eff_opacity),
+                "visible": bool(eff_visible),
+            },
         }
+        return self.layer(layer_id)
 
     def remove_cog_layer(self, layer_id: str) -> None:
         """Remove a COG layer.
@@ -732,15 +889,17 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         url: str | None = None,
         item: Any | None = None,
         assets: list[str] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         rescale: list[float] | None = None,
         opacity: float = 1.0,
         layer_id: str | None = None,
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "",
         fit_bounds: bool = True,
+        *,
+        name: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a STAC item raster layer via TiTiler rendered in DeckGL TileLayer.
 
         Args:
@@ -758,6 +917,8 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
                 call :meth:`fit_bounds` manually if desired).
             **kwargs: Additional TileLayer options.
         """
+        if name is not None and layer_id is not None and name != layer_id:
+            raise ValueError("Provide either 'name' or 'layer_id', not both")
         if url is None and item is None:
             raise ValueError("Either 'url' or 'item' must be provided")
         if url is not None and item is not None:
@@ -798,12 +959,11 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         query_string = urlencode(tile_params, doseq=True)
         endpoint = titiler_endpoint.rstrip("/")
         tile_url = (
-            f"{endpoint}/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}"
-            f"?{query_string}"
+            f"{endpoint}/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}?{query_string}"
         )
-        layer_name = layer_id or self._next_id("stac")
+        layer_name = name or layer_id or self._next_id("stac")
 
-        self.add_tile_layer(
+        handle = self.add_tile_layer(
             tile_url,
             name=layer_name,
             opacity=opacity,
@@ -814,7 +974,9 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         if fit_bounds and item is not None:
             bbox = getattr(item, "bbox", None)
             if bbox and len(bbox) == 4:
+                self._update_deck_layer_meta(layer_name, bounds=list(bbox))
                 self.fit_bounds(list(bbox))
+        return handle
 
     # -------------------------------------------------------------------------
     # Additional DeckGL Layer Types
@@ -878,7 +1040,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
     def add_mvt_layer(
         self,
-        data: str | list[str],
+        data: str | list[str] | None = None,
         name: str | None = None,
         min_zoom: int = 0,
         max_zoom: int = 14,
@@ -892,8 +1054,10 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         visible: bool = True,
         opacity: float = 1.0,
+        *,
+        url: str | list[str] | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Mapbox Vector Tile (MVT) layer.
 
         Args:
@@ -913,12 +1077,19 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             opacity: Layer opacity (0-1).
             **kwargs: Additional MVTLayer props.
         """
+        if data is not None and url is not None and data != url:
+            raise ValueError(
+                "Conflicting MVT URL arguments: pass either 'data' or 'url'."
+            )
+        resolved_data = data if data is not None else url
+        if resolved_data is None:
+            raise ValueError("Either 'data' or 'url' must be provided")
         layer_id = name or self._next_id("mvt")
 
         self.call_js_method(
             "addMVTLayer",
             id=layer_id,
-            data=data,
+            data=resolved_data,
             minZoom=min_zoom,
             maxZoom=max_zoom,
             binary=binary,
@@ -936,20 +1107,28 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "MVTLayer", "id": layer_id},
+            layer_id: {
+                "type": "MVTLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
+        return self.layer(layer_id)
 
     def add_tile3d_layer(
         self,
-        data: str,
+        data: str | None = None,
         name: str | None = None,
         point_size: float = 1,
         pickable: bool = True,
         visible: bool = True,
         opacity: float = 1.0,
         load_options: dict | None = None,
+        *,
+        url: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a 3D Tiles layer for 3D building/terrain visualization.
 
         Args:
@@ -962,12 +1141,19 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             load_options: Loader options for tile loading.
             **kwargs: Additional Tile3DLayer props.
         """
+        if data is not None and url is not None and data != url:
+            raise ValueError(
+                "Conflicting 3D Tiles URL arguments: pass either 'data' or 'url'."
+            )
+        resolved_data = data if data is not None else url
+        if resolved_data is None:
+            raise ValueError("Either 'data' or 'url' must be provided")
         layer_id = name or self._next_id("tile3d")
 
         self.call_js_method(
             "addTile3DLayer",
             id=layer_id,
-            data=data,
+            data=resolved_data,
             pointSize=point_size,
             pickable=pickable,
             visible=visible,
@@ -978,8 +1164,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "Tile3DLayer", "id": layer_id},
+            layer_id: {
+                "type": "Tile3DLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
+        return self.layer(layer_id)
 
     def add_terrain_layer(
         self,
@@ -994,7 +1186,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         opacity: float = 1.0,
         wireframe: bool = False,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a terrain layer for 3D terrain visualization.
 
         Args:
@@ -1034,10 +1226,19 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **kwargs,
         )
 
+        meta: dict[str, Any] = {
+            "type": "TerrainLayer",
+            "id": layer_id,
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            meta["bounds"] = list(bounds)
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "TerrainLayer", "id": layer_id},
+            layer_id: meta,
         }
+        return self.layer(layer_id)
 
     def add_great_circle_layer(
         self,
@@ -1053,7 +1254,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a great circle layer for geodesic arc visualization.
 
         Args:
@@ -1091,8 +1292,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "GreatCircleLayer", "id": layer_id},
+            layer_id: {
+                "type": "GreatCircleLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_h3_hexagon_layer(
         self,
@@ -1112,7 +1319,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an H3 hexagon layer for H3 spatial index visualization.
 
         Args:
@@ -1158,8 +1365,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "H3HexagonLayer", "id": layer_id},
+            layer_id: {
+                "type": "H3HexagonLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_h3_cluster_layer(
         self,
@@ -1176,7 +1389,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an H3 cluster layer for grouped H3 cell visualization.
 
         Args:
@@ -1216,8 +1429,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "H3ClusterLayer", "id": layer_id},
+            layer_id: {
+                "type": "H3ClusterLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_s2_layer(
         self,
@@ -1236,7 +1455,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an S2 layer for S2 geometry cell visualization.
 
         Args:
@@ -1280,8 +1499,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "S2Layer", "id": layer_id},
+            layer_id: {
+                "type": "S2Layer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_quadkey_layer(
         self,
@@ -1300,7 +1525,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Quadkey layer for Bing Maps tile index visualization.
 
         Args:
@@ -1344,8 +1569,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "QuadkeyLayer", "id": layer_id},
+            layer_id: {
+                "type": "QuadkeyLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_geohash_layer(
         self,
@@ -1364,7 +1595,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 0.8,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Geohash layer for geohash cell visualization.
 
         Args:
@@ -1408,12 +1639,18 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "GeohashLayer", "id": layer_id},
+            layer_id: {
+                "type": "GeohashLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_wms_layer(
         self,
-        data: str,
+        data: str | None = None,
         name: str | None = None,
         service_type: str = "wms",
         layers: list[str] | None = None,
@@ -1421,8 +1658,10 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = False,
         visible: bool = True,
         opacity: float = 1.0,
+        *,
+        url: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a WMS layer for OGC Web Map Service visualization.
 
         Args:
@@ -1436,12 +1675,19 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             opacity: Layer opacity (0-1).
             **kwargs: Additional WMSLayer props.
         """
+        if data is not None and url is not None and data != url:
+            raise ValueError(
+                "Conflicting WMS URL arguments: pass either 'data' or 'url'."
+            )
+        resolved_data = data if data is not None else url
+        if resolved_data is None:
+            raise ValueError("Either 'data' or 'url' must be provided")
         layer_id = name or self._next_id("wms")
 
         self.call_js_method(
             "addWMSLayer",
             id=layer_id,
-            data=data,
+            data=resolved_data,
             serviceType=service_type,
             layers=layers,
             srs=srs,
@@ -1453,8 +1699,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "WMSLayer", "id": layer_id},
+            layer_id: {
+                "type": "WMSLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
+        return self.layer(layer_id)
 
     def add_simple_mesh_layer(
         self,
@@ -1472,7 +1724,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 1.0,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a simple mesh layer for 3D mesh visualization.
 
         Args:
@@ -1520,8 +1772,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "SimpleMeshLayer", "id": layer_id},
+            layer_id: {
+                "type": "SimpleMeshLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     def add_scenegraph_layer(
         self,
@@ -1539,7 +1797,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         pickable: bool = True,
         opacity: float = 1.0,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a scenegraph layer for glTF model visualization.
 
         Args:
@@ -1586,8 +1844,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
 
         self._deck_layers = {
             **self._deck_layers,
-            layer_id: {"type": "ScenegraphLayer", "id": layer_id},
+            layer_id: {
+                "type": "ScenegraphLayer",
+                "id": layer_id,
+                "opacity": float(opacity),
+                "visible": bool(kwargs.get("visible", True)),
+            },
         }
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Layer Management
@@ -1621,16 +1885,25 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         self.call_js_method("removeDeckLayer", layer_id)
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a data layer or basemap by ID."""
-        self.remove_deck_layer(layer_id)
+        """Remove a data layer, basemap, or marker by ID."""
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
+        layer_type = meta.get("type") if isinstance(meta, dict) else None
+        if layer_type == "basemap":
+            self.remove_basemap(lid)
+            return
+        if layer_type == "marker":
+            self.remove_marker(lid)
+            return
+        self.remove_deck_layer(lid)
 
     def remove_arc_layer(self, layer_id: str) -> None:
         """Remove an arc layer by ID."""
-        self.remove_deck_layer(layer_id)
+        self.remove_deck_layer(str(layer_id))
 
     def remove_point_cloud_layer(self, layer_id: str) -> None:
         """Remove a point cloud layer by ID."""
-        self.remove_deck_layer(layer_id)
+        self.remove_deck_layer(str(layer_id))
 
     def update_deck_layer(self, layer_id: str, **kwargs) -> None:
         """Update properties on an existing deck.gl layer.
@@ -1639,7 +1912,32 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             layer_id: Layer identifier to update.
             **kwargs: Updated layer properties (camelCase deck.gl prop names).
         """
-        self.call_js_method("updateDeckLayer", id=layer_id, **kwargs)
+        lid = str(layer_id)
+        if lid in self._deck_layers:
+            meta_updates: dict[str, Any] = {}
+            if "visible" in kwargs:
+                meta_updates["visible"] = bool(kwargs["visible"])
+            if "opacity" in kwargs:
+                meta_updates["opacity"] = float(kwargs["opacity"])
+            if "data" in kwargs:
+                updated_data = kwargs["data"]
+                if isinstance(updated_data, dict):
+                    self._register_lazy_bounds(lid, updated_data)
+                else:
+                    self._clear_lazy_bounds(lid)
+                existing = self._deck_layers.get(lid)
+                if isinstance(existing, dict) and "bounds" in existing:
+                    cleaned = {k: v for k, v in existing.items() if k != "bounds"}
+                    self._deck_layers = {**self._deck_layers, lid: cleaned}
+                existing_layer = self._layers.get(lid)
+                if isinstance(existing_layer, dict) and "bounds" in existing_layer:
+                    cleaned_layer = {
+                        k: v for k, v in existing_layer.items() if k != "bounds"
+                    }
+                    self._layers = {**self._layers, lid: cleaned_layer}
+            if meta_updates:
+                self._update_deck_layer_meta(lid, **meta_updates)
+        self.call_js_method("updateDeckLayer", id=lid, **kwargs)
 
     def set_deck_layer_visibility(self, layer_id: str, visible: bool) -> None:
         """Set deck.gl layer visibility.
@@ -1648,7 +1946,9 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             layer_id: Layer identifier.
             visible: Whether layer should be visible.
         """
-        self.call_js_method("setDeckLayerVisibility", layer_id, visible)
+        lid = str(layer_id)
+        self._update_deck_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setDeckLayerVisibility", lid, visible)
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Alias for :meth:`set_deck_layer_visibility`."""
@@ -1661,19 +1961,24 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             layer_id: Layer identifier.
             opacity: Opacity value between 0 and 1.
         """
-        self.call_js_method("setDeckLayerOpacity", layer_id, opacity)
+        lid = str(layer_id)
+        clamped = self._clamp_opacity(opacity)
+        self._update_deck_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setDeckLayerOpacity", lid, clamped)
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Alias for :meth:`set_deck_layer_opacity`."""
         self.set_deck_layer_opacity(layer_id, opacity)
 
     def clear_layers(self) -> None:
-        """Remove all deck.gl data layers (keeping basemaps)."""
+        """Remove all deck.gl data layers (keeping basemaps and markers)."""
         from .vector_tiles import unregister_local_vector_layer
 
         keys_to_unregister: set[str] = set()
         for lid in set(self._deck_layers) | {
-            k for k, v in self._layers.items() if v.get("type") != "basemap"
+            k
+            for k, v in self._layers.items()
+            if v.get("type") not in ("basemap", "marker")
         }:
             meta = self._layers.get(lid)
             if isinstance(meta, dict) and meta.get("server_key"):
@@ -1683,8 +1988,11 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             unregister_local_vector_layer(key)
         self._deck_layers = {}
         self._layers = {
-            k: v for k, v in self._layers.items() if v.get("type") == "basemap"
+            k: v
+            for k, v in self._layers.items()
+            if v.get("type") in ("basemap", "marker")
         }
+        self._prune_lazy_bounds()
         self.call_js_method("clearLayers")
 
     # -------------------------------------------------------------------------
@@ -1700,7 +2008,9 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         color: str | list[int] = "#3388ff",
         radius: float = 8,
         name: str | None = None,
-    ) -> str:
+        *,
+        marker_id: str | None = None,
+    ) -> LayerHandle:
         """Add an interactive marker rendered in DeckGL.
 
         Args:
@@ -1715,25 +2025,49 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         Returns:
             The marker ID.
         """
-        marker_id = name or self._next_id("marker")
+        if name is not None and marker_id is not None and name != marker_id:
+            raise ValueError("Provide either 'name' or 'marker_id', not both")
+        resolved_id = name or marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             lng,
             lat,
-            id=marker_id,
+            id=resolved_id,
             popup=popup,
             tooltip=tooltip,
             color=color,
             radius=radius,
         )
-        return marker_id
+        self._layers = {
+            **self._layers,
+            resolved_id: {
+                "id": resolved_id,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+            },
+        }
+        return self.layer(resolved_id)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            layers = dict(self._layers)
+            del layers[mid]
+            self._layers = layers
+        self.call_js_method("removeMarker", mid)
 
     def clear_markers(self) -> None:
         """Remove all markers."""
+        if any(
+            isinstance(v, dict) and v.get("type") == "marker"
+            for v in self._layers.values()
+        ):
+            self._layers = {
+                k: v
+                for k, v in self._layers.items()
+                if not (isinstance(v, dict) and v.get("type") == "marker")
+            }
         self.call_js_method("clearMarkers")
 
     # -------------------------------------------------------------------------
@@ -1893,7 +2227,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
     def add_control(
         self,
         control_type: str,
-        position: str | None = None,
+        position: ControlPosition | None = None,
         **kwargs,
     ) -> None:
         """Add a UI control to the DeckGL map.
@@ -1922,7 +2256,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
     def add_layer_control(
         self,
         layers: list[str] | None = None,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
     ) -> None:
         """Add an interactive collapsible layer control panel.
@@ -1958,8 +2292,11 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         labels: list[str] | None = None,
         colors: list[str] | None = None,
         legend_dict: dict[str, str] | None = None,
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         legend_id: str | None = None,
+        *,
+        name: str | None = None,
+        items: list[dict[str, str]] | None = None,
     ) -> str:
         """Add a categorical legend overlay.
 
@@ -1974,12 +2311,18 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         Returns:
             The legend control ID.
         """
-        cid = legend_id or self._next_id("legend")
-        items: list[dict[str, str]] = []
-        if legend_dict:
-            items = [{"label": str(k), "color": str(v)} for k, v in legend_dict.items()]
+        if name is not None and legend_id is not None and name != legend_id:
+            raise ValueError("Provide either 'name' or 'legend_id', not both")
+        cid = name or legend_id or self._next_id("legend")
+        resolved_items: list[dict[str, str]] = []
+        if items is not None:
+            resolved_items = list(items)
+        elif legend_dict:
+            resolved_items = [
+                {"label": str(k), "color": str(v)} for k, v in legend_dict.items()
+            ]
         elif labels and colors:
-            items = [
+            resolved_items = [
                 {"label": str(lbl), "color": str(col)}
                 for lbl, col in zip(labels, colors)
             ]
@@ -1988,7 +2331,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             "addLegend",
             id=cid,
             title=title,
-            items=items,
+            items=resolved_items,
             position=position,
         )
         self._controls = {
@@ -1996,7 +2339,7 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             cid: {
                 "type": "legend",
                 "title": title,
-                "items": items,
+                "items": resolved_items,
                 "position": position,
             },
         }
@@ -2009,12 +2352,15 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
     def add_colorbar(
         self,
         colors: list[str] | None = None,
-        colormap: str = "viridis",
+        colormap: ColormapName | str | None = None,
         vmin: float = 0.0,
         vmax: float = 1.0,
         label: str = "",
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         colorbar_id: str | None = None,
+        *,
+        name: str | None = None,
+        cmap: ColormapName | str | None = None,
     ) -> str:
         """Add a continuous gradient colorbar overlay.
 
@@ -2031,8 +2377,14 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         Returns:
             The colorbar control ID.
         """
-        cid = colorbar_id or self._next_id("colorbar")
-        resolved_colors = colors or get_choropleth_colors(colormap, 7)
+        cid = resolve_alias(name, colorbar_id, "name", "colorbar_id") or self._next_id(
+            "colorbar"
+        )
+        effective_cmap = (
+            resolve_alias(colormap, cmap, "colormap", "cmap", default="viridis")
+            or "viridis"
+        )
+        resolved_colors = colors or get_choropleth_colors(effective_cmap, 7)
 
         self.call_js_method(
             "addColorbar",

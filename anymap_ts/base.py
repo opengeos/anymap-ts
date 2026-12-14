@@ -472,7 +472,10 @@ class MapWidget(anywidget.AnyWidget):
         self._pending_rpcs: dict[str, asyncio.Future[Any]] = {}
         self._binary_replay_buffers: dict[int, list[bytes | memoryview]] = {}
         self._no_html_fallback_call_ids: set[int] = set()
+        self._lazy_bounds_sources: dict[str, Any] = {}
+        self._pending_lazy_bounds_id: str | None = None
         self.observe(self._handle_js_events, names=["_js_events"])
+        self.observe(self._prune_lazy_bounds, names=["_layers"])
         self.on_msg(self._on_custom_msg)
 
     @classmethod
@@ -1083,6 +1086,92 @@ class MapWidget(anywidget.AnyWidget):
     # LayerHandle & Reactive Brushing Helpers
     # -------------------------------------------------------------------------
 
+    def _update_layer_meta(self, layer_id: str, **updates: Any) -> None:
+        """Merge updated state fields into ``self._layers[layer_id]`` if changed."""
+        lid = str(layer_id)
+        existing = self._layers.get(lid)
+        if not isinstance(existing, dict):
+            return
+        if all(k in existing and existing[k] == v for k, v in updates.items()):
+            return
+        self._layers = {**self._layers, lid: {**existing, **updates}}
+
+    @staticmethod
+    def _validate_opacity(opacity: float, param_name: str = "opacity") -> float:
+        """Validate opacity value is between 0 and 1."""
+        if not 0 <= opacity <= 1:
+            raise ValueError(f"{param_name} must be between 0 and 1, got {opacity}")
+        return opacity
+
+    @staticmethod
+    def _clamp_opacity(opacity: float) -> float:
+        """Clamp an opacity value to ``[0.0, 1.0]``."""
+        return max(0.0, min(1.0, float(opacity)))
+
+    def _prune_lazy_bounds(self, change: Any = None) -> None:
+        """Drop deferred bounds sources whose layers are removed or replaced."""
+        pending_id = getattr(self, "_pending_lazy_bounds_id", None)
+        self._pending_lazy_bounds_id = None
+        if not self._lazy_bounds_sources:
+            return
+        deck_layers = getattr(self, "_deck_layers", None)
+        active = set(self._layers) | (
+            set(deck_layers) if isinstance(deck_layers, dict) else set()
+        )
+        old_layers = change.get("old") if isinstance(change, dict) else None
+        new_layers = change.get("new") if isinstance(change, dict) else None
+        for lid in list(self._lazy_bounds_sources):
+            if lid not in active:
+                self._lazy_bounds_sources.pop(lid, None)
+                continue
+            if (
+                lid != pending_id
+                and isinstance(old_layers, dict)
+                and isinstance(new_layers, dict)
+                and lid in old_layers
+                and lid in new_layers
+            ):
+                old_meta = old_layers.get(lid)
+                new_meta = new_layers.get(lid)
+                if (
+                    isinstance(old_meta, dict)
+                    and isinstance(new_meta, dict)
+                    and old_meta.get("type") != new_meta.get("type")
+                ):
+                    self._lazy_bounds_sources.pop(lid, None)
+
+    def _register_lazy_bounds(self, layer_id: str, data: Any) -> None:
+        """Store data reference for deferred bounds computation on ``handle.zoom_to()``."""
+        lid = str(layer_id)
+        self._lazy_bounds_sources[lid] = data
+        self._pending_lazy_bounds_id = lid
+
+    def _clear_lazy_bounds(self, layer_id: str) -> None:
+        """Drop any deferred bounds source for ``layer_id``."""
+        self._lazy_bounds_sources.pop(str(layer_id), None)
+
+    def _resolve_layer_bounds(self, layer_id: str) -> list[float] | None:
+        """Compute and cache bounds lazily for ``layer_id`` if a deferred source exists."""
+        lid = str(layer_id)
+        self._prune_lazy_bounds()
+        data = self._lazy_bounds_sources.pop(lid, None)
+        if data is None:
+            return None
+        from .utils import get_bounds
+
+        bounds = get_bounds(data) if isinstance(data, dict) else None
+        if bounds is not None:
+            self._update_layer_meta(lid, bounds=bounds)
+            deck_layers = getattr(self, "_deck_layers", None)
+            if isinstance(deck_layers, dict) and lid in deck_layers:
+                existing = deck_layers.get(lid)
+                if isinstance(existing, dict) and "bounds" not in existing:
+                    self._deck_layers = {
+                        **deck_layers,
+                        lid: {**existing, "bounds": bounds},
+                    }
+        return bounds
+
     def layer(self, layer_id: str) -> LayerHandle:
         """Return a fluent :class:`LayerHandle` for ``layer_id``."""
         return LayerHandle(self, layer_id)
@@ -1091,11 +1180,12 @@ class MapWidget(anywidget.AnyWidget):
     def layers(self) -> dict[str, LayerHandle]:
         """Mapping of known layer IDs to :class:`LayerHandle` instances."""
         ids: list[str] = list(self._layers.keys())
-        deck_layers = getattr(self, "_deck_layers", None)
-        if isinstance(deck_layers, dict):
-            for lid in deck_layers:
-                if lid not in ids:
-                    ids.append(lid)
+        for attr in ("_deck_layers", "point_clouds", "datasets"):
+            extra = getattr(self, attr, None)
+            if isinstance(extra, dict):
+                for lid in extra:
+                    if lid not in ids:
+                        ids.append(lid)
         return {lid: LayerHandle(self, lid) for lid in ids}
 
     def on_hover(self, handler: Callable[[dict[str, Any]], None]) -> None:

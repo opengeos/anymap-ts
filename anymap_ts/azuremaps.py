@@ -8,8 +8,16 @@ from typing import Any
 
 import traitlets
 
-from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
+from .base import (
+    MapWidget,
+    _normalize_bounds,
+    _redact_calls,
+    _redact_sensitive_mapping,
+)
 from .basemaps import get_basemap_url
+from .handles import LayerHandle
+from .namespaces import AzureControlsNamespace
+from .typing import ControlPosition
 from .utils import load_feature_collection
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -124,6 +132,19 @@ class AzureMapsMap(MapWidget):
         return load_feature_collection(data)
 
     # -------------------------------------------------------------------------
+    # Bound Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def controls(self) -> AzureControlsNamespace:
+        """Bound accessor for Azure Maps controls, layer control, and legends."""
+        ns = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = AzureControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    # -------------------------------------------------------------------------
     # Basemaps, Tiles & Overlays
     # -------------------------------------------------------------------------
 
@@ -144,8 +165,9 @@ class AzureMapsMap(MapWidget):
         tile_size: int = 256,
         visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an XYZ raster tile layer on top of the Azure Maps base style."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tile")
         self.call_js_method(
             "addTileLayer",
@@ -159,9 +181,14 @@ class AzureMapsMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "tile", "visible": bool(visible)},
+            layer_id: {
+                "id": layer_id,
+                "type": "tile",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_basemap(
         self,
@@ -170,7 +197,7 @@ class AzureMapsMap(MapWidget):
         name: str | None = None,
         opacity: float = 1.0,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle | str:
         """Apply a built-in Azure Maps style or add an xyzservices XYZ basemap layer."""
         normalized = str(basemap).strip().lower()
         if normalized in AZURE_MAPS_STYLES:
@@ -200,8 +227,9 @@ class AzureMapsMap(MapWidget):
         popup: bool = True,
         visible: bool = True,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a GeoJSON layer (polygons, lines, and points) via ``atlas.source.DataSource``."""
+        self._validate_opacity(fill_opacity, "fill_opacity")
         fc = self._load_fc(data)
         layer_id = name or self._next_id("geojson")
         self.call_js_method(
@@ -219,13 +247,16 @@ class AzureMapsMap(MapWidget):
             popup=bool(popup),
             visible=bool(visible),
         )
+        self._register_lazy_bounds(layer_id, fc)
         self._layers = {
             **self._layers,
             layer_id: {"id": layer_id, "type": "geojson", "visible": bool(visible)},
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
-    def add_vector(self, data: Any, name: str | None = None, **kwargs: Any) -> str:
+    def add_vector(
+        self, data: Any, name: str | None = None, **kwargs: Any
+    ) -> LayerHandle:
         """Add vector data (GeoDataFrame, GeoJSON, Shapefile, GeoPackage, etc.)."""
         return self.add_geojson(data, name=name, **kwargs)
 
@@ -239,8 +270,9 @@ class AzureMapsMap(MapWidget):
         intensity: float = 1.0,
         weight_property: str | None = None,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a GPU-accelerated ``HeatMapLayer`` from GeoJSON or point dicts."""
+        self._validate_opacity(opacity)
         if isinstance(data, list):
             features = []
             for row in data:
@@ -282,9 +314,14 @@ class AzureMapsMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "heatmap", "visible": bool(visible)},
+            layer_id: {
+                "id": layer_id,
+                "type": "heatmap",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     def add_marker(
         self,
@@ -297,10 +334,14 @@ class AzureMapsMap(MapWidget):
         draggable: bool = False,
         marker_id: str | None = None,
         tooltip: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs: Any,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an ``atlas.HtmlMarker`` with an optional popup."""
-        mid = marker_id or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        mid = name or marker_id or self._next_id("marker")
         self.call_js_method(
             "addMarker",
             id=mid,
@@ -312,11 +353,25 @@ class AzureMapsMap(MapWidget):
             text=text,
             draggable=bool(draggable),
         )
-        return mid
+        self._layers = {
+            **self._layers,
+            mid: {
+                "id": mid,
+                "type": "marker",
+                "lngLat": [float(lng), float(lat)],
+                "visible": True,
+            },
+        }
+        return LayerHandle(self, mid)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
-        self.call_js_method("removeMarker", marker_id)
+        mid = str(marker_id)
+        if mid in self._layers:
+            updated = dict(self._layers)
+            del updated[mid]
+            self._layers = updated
+        self.call_js_method("removeMarker", mid)
 
     def set_traffic(
         self,
@@ -338,11 +393,12 @@ class AzureMapsMap(MapWidget):
         opacity: float = 0.75,
         name: str | None = None,
         visible: bool = True,
-    ) -> str:
+    ) -> LayerHandle:
         """Add an Azure Maps Weather tile overlay (``"radar"`` or ``"infrared"``).
 
         Requires a valid ``AZURE_MAPS_KEY``.
         """
+        self._validate_opacity(opacity)
         layer_id = name or f"weather-{layer}"
         self.call_js_method(
             "addWeather",
@@ -353,9 +409,14 @@ class AzureMapsMap(MapWidget):
         )
         self._layers = {
             **self._layers,
-            layer_id: {"id": layer_id, "type": "weather", "visible": bool(visible)},
+            layer_id: {
+                "id": layer_id,
+                "type": "weather",
+                "opacity": float(opacity),
+                "visible": bool(visible),
+            },
         }
-        return layer_id
+        return LayerHandle(self, layer_id)
 
     # -------------------------------------------------------------------------
     # Navigation, Controls & Layer Management
@@ -393,16 +454,16 @@ class AzureMapsMap(MapWidget):
         padding: int = 50,
         duration: int = 1000,
     ) -> None:
-        """Fit the map camera to ``[west, south, east, north]`` bounds."""
+        """Fit the map camera to ``[west, south, east, north]`` or ``[[w, s], [e, n]]`` bounds."""
         del duration
         self.call_js_method(
-            "fitBounds", bounds=[float(v) for v in bounds], padding=int(padding)
+            "fitBounds", bounds=_normalize_bounds(bounds), padding=int(padding)
         )
 
     def add_control(
         self,
         control_type: str = "zoom",
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         **kwargs: Any,
     ) -> None:
         """Add a native Azure Maps control (zoom, compass, pitch, style, scale, fullscreen)."""
@@ -419,7 +480,7 @@ class AzureMapsMap(MapWidget):
 
     def add_layer_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = False,
         layers: list[str] | None = None,
     ) -> None:
@@ -454,22 +515,25 @@ class AzureMapsMap(MapWidget):
         colors: list[str] | None = None,
         *,
         legend_dict: dict[str, str] | None = None,
-        position: str = "bottom-right",
+        items: list[dict[str, str]] | None = None,
+        position: ControlPosition = "bottom-right",
         name: str = "legend",
         **kwargs: Any,
     ) -> None:
         """Add a floating swatch legend overlay."""
         if legend_dict is not None:
-            items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+            resolved_items = [{"label": k, "color": v} for k, v in legend_dict.items()]
+        elif items is not None:
+            resolved_items = list(items)
         else:
             lbls = list(labels or [])
             cols = list(colors or [])
-            items = [
+            resolved_items = [
                 {"label": lbl, "color": cols[i] if i < len(cols) else "#0078d4"}
                 for i, lbl in enumerate(lbls)
             ]
         self.call_js_method(
-            "addLegend", id=name, title=title, items=items, position=position
+            "addLegend", id=name, title=title, items=resolved_items, position=position
         )
         self._controls = {
             **self._controls,
@@ -478,22 +542,28 @@ class AzureMapsMap(MapWidget):
 
     def set_visibility(self, layer_id: str, visible: bool) -> None:
         """Show or hide a named layer."""
-        self.call_js_method("setVisibility", layer_id, bool(visible))
-        if layer_id in self._layers:
-            updated = dict(self._layers)
-            updated[layer_id] = {**updated[layer_id], "visible": bool(visible)}
-            self._layers = updated
+        lid = str(layer_id)
+        self._update_layer_meta(lid, visible=bool(visible))
+        self.call_js_method("setVisibility", lid, bool(visible))
 
     def set_opacity(self, layer_id: str, opacity: float) -> None:
         """Adjust opacity (0.0 to 1.0) for a named layer."""
-        self.call_js_method("setOpacity", layer_id, float(opacity))
+        lid = str(layer_id)
+        clamped = self._clamp_opacity(opacity)
+        self._update_layer_meta(lid, opacity=clamped)
+        self.call_js_method("setOpacity", lid, clamped)
 
     def remove_layer(self, layer_id: str) -> None:
-        """Remove a named layer and its underlying data source."""
-        self.call_js_method("removeLayer", layer_id)
-        if layer_id in self._layers:
+        """Remove a named layer or marker and its underlying data source."""
+        lid = str(layer_id)
+        meta = self._layers.get(lid)
+        if isinstance(meta, dict) and meta.get("type") == "marker":
+            self.remove_marker(lid)
+            return
+        self.call_js_method("removeLayer", lid)
+        if lid in self._layers:
             updated = dict(self._layers)
-            del updated[layer_id]
+            del updated[lid]
             self._layers = updated
 
     # -------------------------------------------------------------------------

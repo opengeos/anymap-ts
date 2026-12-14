@@ -22,6 +22,7 @@ from .base import (
     _redact_sensitive_mapping,
     _redact_url_secrets,
 )
+from .handles import LayerHandle
 from .utils import gdf_to_geojson
 
 # Path to bundled static assets
@@ -217,12 +218,15 @@ class KeplerGLMap(MapWidget):
         self,
         data: Any,
         name: str | None = None,
-    ) -> None:
+    ) -> LayerHandle:
         """Add data to the map.
 
         Args:
             data: Data to add (DataFrame, GeoDataFrame, records, dict, or file path).
             name: Dataset name/label.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the added dataset.
         """
         dataset_id = name or f"data_{uuid.uuid4().hex[:8]}"
         processed_data = self._process_data(data)
@@ -237,6 +241,7 @@ class KeplerGLMap(MapWidget):
                 "data": processed_data,
             },
         }
+        return LayerHandle(self, dataset_id, resource_type="dataset")
 
     @staticmethod
     def _to_json_value(val: Any) -> Any:
@@ -391,9 +396,10 @@ class KeplerGLMap(MapWidget):
         Args:
             name: Dataset name to remove.
         """
-        if name in self.datasets:
+        did = str(name)
+        if did in self.datasets:
             datasets = dict(self.datasets)
-            del datasets[name]
+            del datasets[did]
             self.datasets = datasets
 
     # -------------------------------------------------------------------------
@@ -497,24 +503,56 @@ class KeplerGLMap(MapWidget):
         label: str | None = None,
         color: list[int] | None = None,
         vis_config: dict | None = None,
+        *,
+        name: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a layer to the visualization.
 
         Args:
             layer_type: Layer type ('point', 'arc', 'line', 'hexagon', 'heatmap', etc.).
             data_id: Dataset ID for the layer.
             columns: Column mapping (e.g., {'lat': 'latitude', 'lng': 'longitude'}).
-            label: Layer label.
+            label: Layer label (legacy alias for ``name``).
             color: Layer color as [r, g, b].
             vis_config: Visual configuration.
+            name: Canonical layer label/name.
             **kwargs: Additional layer options.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` for the added layer.
         """
+        if name is not None and label is not None:
+            raise ValueError("Pass either 'name' or 'label', not both")
+        explicit_label = name if name is not None else label
+        resolved_label = explicit_label or f"{layer_type}_layer"
+
+        # Ensure each visualization layer has a unique ID separate from its display label.
+        inner_cfg = self.config.get("config", self.config)
+        existing_vis = (
+            inner_cfg.get("visState", {}) if isinstance(inner_cfg, dict) else {}
+        )
+        existing_ids = {
+            lyr.get("id")
+            for lyr in (
+                existing_vis.get("layers", []) if isinstance(existing_vis, dict) else []
+            )
+            if isinstance(lyr, dict) and lyr.get("id")
+        } | set(self.datasets.keys())
+        if explicit_label is not None and explicit_label not in existing_ids:
+            layer_id = explicit_label
+        else:
+            prefix = explicit_label or f"{layer_type}_layer"
+            layer_id = self._next_id(prefix, sep="_")
+            while layer_id in existing_ids:
+                layer_id = self._next_id(prefix, sep="_")
+
         layer_config: dict[str, Any] = {
+            "id": layer_id,
             "type": layer_type,
             "config": {
-                "dataId": data_id,
-                "label": label or f"{layer_type}_layer",
+                "dataId": str(data_id),
+                "label": resolved_label,
                 "columns": columns,
                 "isVisible": True,
             },
@@ -527,6 +565,47 @@ class KeplerGLMap(MapWidget):
         layer_config["config"].update(kwargs)
 
         self._append_vis_item("layers", layer_config)
+        return LayerHandle(self, layer_id, resource_type="kepler_layer")
+
+    def _remove_kepler_layer(self, layer_id: str, *, exact_only: bool = False) -> None:
+        """Remove a single visualization layer from ``config.visState.layers``."""
+        lid = str(layer_id)
+        wrapped = "config" in self.config
+        config = dict(self.config.get("config", self.config))
+        vis = dict(config.get("visState", {}))
+        existing_layers = list(vis.get("layers", []))
+        # Prefer exact ID match so removing one layer never deletes others sharing a label.
+        has_id_match = any(
+            isinstance(lyr, dict) and lyr.get("id") == lid for lyr in existing_layers
+        )
+        if has_id_match or exact_only:
+            remaining = [
+                lyr
+                for lyr in existing_layers
+                if not (isinstance(lyr, dict) and lyr.get("id") == lid)
+            ]
+        else:
+            remaining = [
+                lyr
+                for lyr in existing_layers
+                if not (
+                    isinstance(lyr, dict)
+                    and isinstance(lyr.get("config"), dict)
+                    and lyr["config"].get("label") == lid
+                )
+            ]
+        if len(remaining) != len(existing_layers):
+            vis["layers"] = remaining
+            config["visState"] = vis
+            self.config = {**self.config, "config": config} if wrapped else config
+
+    def remove_layer(self, layer_id: str) -> None:
+        """Remove a dataset or visualization layer by ID/label."""
+        lid = str(layer_id)
+        if lid in self.datasets:
+            self.remove_data(lid)
+            return
+        self._remove_kepler_layer(lid)
 
     # -------------------------------------------------------------------------
     # View Methods

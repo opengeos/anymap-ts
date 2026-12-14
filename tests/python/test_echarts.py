@@ -69,7 +69,7 @@ def test_echarts_init_layers_and_controls():
     m.add_legend(title="Legend", legend_dict={"High": "#38bdf8"})
     m.set_option({"animationDuration": 400})
 
-    assert set(m._layers.keys()) == {chor, flows, hubs, pts, heat}
+    assert set(m._layers.keys()) == {chor, flows, hubs, pts, heat, mid}
     assert "layer-control" in m._controls
     assert "toolbox" in m._controls
 
@@ -78,6 +78,7 @@ def test_echarts_init_layers_and_controls():
     m.remove_layer(heat)
     assert heat not in m._layers
     m.remove_marker(mid)
+    assert mid not in m._layers
 
     methods = [c["method"] for c in m._js_calls]
     assert "addChoropleth" in methods

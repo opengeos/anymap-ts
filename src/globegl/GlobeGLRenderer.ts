@@ -385,7 +385,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const entries = this.collectVisible('points');
     const combined = [
       ...entries.flatMap((e) => e.items),
-      ...Array.from(this.markers.values()),
+      ...Array.from(this.markers.values()).filter((m) => m.visible !== false),
     ];
     this.map
       .pointsData(combined)
@@ -1066,6 +1066,7 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
       radius: finiteOr(kwargs.radius, 0.5),
       color: String(kwargs.color || '#ef4444'),
       label: String(kwargs.popup || kwargs.title || ''),
+      visible: kwargs.visible !== false,
     });
     this.syncPoints();
   }
@@ -1080,14 +1081,21 @@ export class GlobeGLRenderer extends BaseMapRenderer<GlobeInstance> {
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     const visible = Boolean(args[1] ?? kwargs.visible ?? true);
     const entry = this.trackedLayers.get(id);
-    if (!entry) return;
-    entry.visible = visible;
-    for (const cid of entry.companionIds || []) {
-      const comp = this.trackedLayers.get(cid);
-      if (comp) comp.visible = visible;
+    if (entry) {
+      entry.visible = visible;
+      for (const cid of entry.companionIds || []) {
+        const comp = this.trackedLayers.get(cid);
+        if (comp) comp.visible = visible;
+      }
+      this.syncAllDataLayers();
+      this.refreshLayerControl();
+      return;
     }
-    this.syncAllDataLayers();
-    this.refreshLayerControl();
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.visible = visible;
+      this.syncPoints();
+    }
   }
 
   private handleRemoveLayer(args: unknown[], kwargs: Record<string, unknown>): void {

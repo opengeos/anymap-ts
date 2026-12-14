@@ -820,21 +820,27 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
   // =========================================================================
 
   private rebuildMarkersLayer(): void {
-    if (this.markers.size === 0) {
+    const visibleMarkers = Array.from(this.markers.values()).filter(
+      (m) => m.visible !== false
+    );
+    if (visibleMarkers.length === 0) {
       this.markersLayer = null;
       return;
     }
     this.markersLayer = new ScatterplotLayer<DeckMarkerItem>({
       id: MARKERS_LAYER_ID,
-      data: Array.from(this.markers.values()),
+      data: visibleMarkers,
       pickable: true,
       stroked: true,
       filled: true,
       radiusUnits: 'pixels',
       getPosition: (d) => d.coordinates,
       getRadius: (d) => d.radius,
-      getFillColor: (d) => d.color,
-      getLineColor: [255, 255, 255, 255],
+      getFillColor: (d) => {
+        const op = d.opacity ?? 1;
+        return [d.color[0], d.color[1], d.color[2], Math.round(d.color[3] * op)];
+      },
+      getLineColor: (d) => [255, 255, 255, Math.round(255 * (d.opacity ?? 1))],
       lineWidthMinPixels: 2,
     });
   }
@@ -1404,12 +1410,24 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       this.layerEntries.get(id) ||
       this.basemapEntries.get(id) ||
       this.basemapEntries.get(`basemap-${id}`);
-    if (!entry) return;
+    if (entry) {
+      entry.visible = Boolean(visible);
+      entry.kwargs = { ...entry.kwargs, visible: entry.visible };
+      entry.layer = entry.layer.clone({ visible: entry.visible });
+      this.renderLayers();
+      return;
+    }
 
-    entry.visible = Boolean(visible);
-    entry.kwargs = { ...entry.kwargs, visible: entry.visible };
-    entry.layer = entry.layer.clone({ visible: entry.visible });
-    this.renderLayers();
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.visible = Boolean(visible);
+      if (!marker.visible && this.activePopupMarkerId === id) {
+        this.activePopupMarkerId = null;
+        this.ui?.hidePopup();
+      }
+      this.rebuildMarkersLayer();
+      this.renderLayers();
+    }
   }
 
   private handleSetLayerOpacity(args: unknown[], kwargs: Record<string, unknown>): void {
@@ -1422,12 +1440,20 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       this.layerEntries.get(id) ||
       this.basemapEntries.get(id) ||
       this.basemapEntries.get(`basemap-${id}`);
-    if (!entry) return;
+    if (entry) {
+      entry.opacity = clamped;
+      entry.kwargs = { ...entry.kwargs, opacity: clamped };
+      entry.layer = entry.layer.clone({ opacity: clamped });
+      this.renderLayers();
+      return;
+    }
 
-    entry.opacity = clamped;
-    entry.kwargs = { ...entry.kwargs, opacity: clamped };
-    entry.layer = entry.layer.clone({ opacity: clamped });
-    this.renderLayers();
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.opacity = clamped;
+      this.rebuildMarkersLayer();
+      this.renderLayers();
+    }
   }
 
   private handleClearLayers(_args: unknown[], _kwargs: Record<string, unknown>): void {
@@ -1457,6 +1483,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       radius,
       popup: kwargs.popup as string | undefined,
       tooltip: kwargs.tooltip as string | undefined,
+      visible: kwargs.visible !== false,
     });
     this.rebuildMarkersLayer();
     this.renderLayers();

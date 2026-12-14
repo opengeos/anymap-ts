@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import warnings
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -12,11 +13,13 @@ import traitlets
 from .adapters import is_xarray_dataarray
 from .base import (
     MapWidget,
+    _normalize_bounds,
     _redact_calls,
     _redact_sensitive_mapping,
     _redact_url_secrets,
 )
 from .basemaps import get_basemap_url
+from .handles import LayerHandle, VideoLayerHandle
 from .mixins import (
     AnimationMixin,
     DataPipelineMixin,
@@ -25,7 +28,21 @@ from .mixins import (
     GLLayersMixin,
     LidarMixin,
 )
+from .namespaces import (
+    AnimationNamespace,
+    DeckNamespace,
+    DrawNamespace,
+    LidarNamespace,
+    MapboxControlsNamespace,
+)
 from .ogc import OGCMixin
+from .options import ControlGridOptions, RasterRenderOptions, resolve_alias
+from .styling import (
+    normalize_colormap_colors,
+    normalize_colormap_stops,
+    resolve_vector_style,
+)
+from .typing import ClassificationMethod, ColormapName, ControlPosition, LayerType
 from .utils import (
     fetch_geojson,
     get_bounds,
@@ -167,6 +184,55 @@ class MapboxMap(
                     control_name, **(config if isinstance(config, dict) else {})
                 )
 
+    # -------------------------------------------------------------------------
+    # Bound Accessor Namespaces
+    # -------------------------------------------------------------------------
+
+    @property
+    def deck(self) -> DeckNamespace:
+        """Bound accessor for deck.gl overlay layers (``m.deck.*``)."""
+        ns: DeckNamespace | None = self.__dict__.get("_deck_ns")
+        if ns is None:
+            ns = DeckNamespace(self)
+            self.__dict__["_deck_ns"] = ns
+        return ns
+
+    @property
+    def controls(self) -> MapboxControlsNamespace:
+        """Bound accessor for map controls, legends, and UI panels (``m.controls.*``)."""
+        ns: MapboxControlsNamespace | None = self.__dict__.get("_controls_ns")
+        if ns is None:
+            ns = MapboxControlsNamespace(self)
+            self.__dict__["_controls_ns"] = ns
+        return ns
+
+    @property
+    def draw(self) -> DrawNamespace:
+        """Bound accessor for drawing controls and drawn features (``m.draw.*``)."""
+        ns: DrawNamespace | None = self.__dict__.get("_draw_ns")
+        if ns is None:
+            ns = DrawNamespace(self)
+            self.__dict__["_draw_ns"] = ns
+        return ns
+
+    @property
+    def lidar(self) -> LidarNamespace:
+        """Bound accessor for LiDAR point cloud layers and controls (``m.lidar.*``)."""
+        ns: LidarNamespace | None = self.__dict__.get("_lidar_ns")
+        if ns is None:
+            ns = LidarNamespace(self)
+            self.__dict__["_lidar_ns"] = ns
+        return ns
+
+    @property
+    def animation(self) -> AnimationNamespace:
+        """Bound accessor for route animations (``m.animation.*``)."""
+        ns: AnimationNamespace | None = self.__dict__.get("_animation_ns")
+        if ns is None:
+            ns = AnimationNamespace(self)
+            self.__dict__["_animation_ns"] = ns
+        return ns
+
     def set_access_token(self, token: str) -> None:
         """Set the Mapbox access token.
 
@@ -174,10 +240,6 @@ class MapboxMap(
             token: Mapbox access token.
         """
         self.access_token = token
-
-    # -------------------------------------------------------------------------
-    # Layer Dict Helpers
-    # -------------------------------------------------------------------------
 
     # -------------------------------------------------------------------------
     # Basemap Methods
@@ -188,7 +250,7 @@ class MapboxMap(
         basemap: str = "mapbox://styles/mapbox/streets-v12",
         attribution: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle | None:
         """Add a basemap layer.
 
         For Mapbox styles, use the style URL format:
@@ -205,11 +267,15 @@ class MapboxMap(
             basemap: Mapbox style URL or XYZ tile URL.
             attribution: Custom attribution text.
             **kwargs: Additional options.
+
+        Returns:
+            :class:`~anymap_ts.handles.LayerHandle` when an XYZ basemap layer is
+            added, or ``None`` when switching the map style to a ``mapbox://`` URL.
         """
         # If it's a Mapbox style URL, set it as the map style
         if basemap.startswith("mapbox://"):
             self.style = basemap
-            return
+            return None
 
         # Otherwise, treat as XYZ tile URL
         try:
@@ -218,6 +284,7 @@ class MapboxMap(
             url = basemap
             default_attribution = ""
 
+        layer_id = f"basemap-{basemap}"
         self.call_js_method(
             "addBasemap",
             url,
@@ -226,6 +293,16 @@ class MapboxMap(
             **kwargs,
         )
 
+        self._layers = {
+            **self._layers,
+            layer_id: {
+                "id": layer_id,
+                "type": "basemap",
+                "name": basemap,
+                "url": url,
+                "visible": True,
+            },
+        }
         # Track in layer dict
         basemaps = self._layer_dict.get("Basemaps", [])
         if basemap not in basemaps:
@@ -233,32 +310,188 @@ class MapboxMap(
                 **self._layer_dict,
                 "Basemaps": basemaps + [basemap],
             }
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Vector Data Methods
     # -------------------------------------------------------------------------
 
+    def _apply_vector_interactivity(
+        self,
+        layer_id: str,
+        tooltip: bool | list[str] | str | None,
+        popup: bool | list[str] | str | None,
+        hover: bool,
+        *,
+        layer_type: str | None = None,
+    ) -> None:
+        """Attach optional declarative tooltip, popup, and hover highlight to a layer."""
+        if tooltip:
+            if isinstance(tooltip, str):
+                if "{" in tooltip:
+                    self.add_tooltip(layer_id, template=tooltip)
+                else:
+                    self.add_tooltip(layer_id, properties=[tooltip])
+            elif isinstance(tooltip, list):
+                self.add_tooltip(layer_id, properties=tooltip)
+            else:
+                self.add_tooltip(layer_id)
+        if popup:
+            if isinstance(popup, str):
+                if "{" in popup:
+                    self.add_popup(layer_id, template=popup)
+                else:
+                    self.add_popup(layer_id, properties=[popup])
+            elif isinstance(popup, list):
+                self.add_popup(layer_id, properties=popup)
+            else:
+                self.add_popup(layer_id)
+        if hover:
+            if layer_type == "line":
+                self.add_hover_effect(
+                    layer_id,
+                    highlight_color="#ffd166",
+                    highlight_outline_width=4,
+                )
+            else:
+                self.add_hover_effect(
+                    layer_id,
+                    highlight_color="#ffd166",
+                    highlight_opacity=0.85,
+                )
+
+    @staticmethod
+    def _ensure_feature_ids(geojson: dict[str, Any]) -> dict[str, Any]:
+        """Return GeoJSON with missing feature IDs populated without overwriting supplied IDs."""
+        gtype = geojson.get("type")
+        if gtype == "Feature":
+            if geojson.get("id") is None:
+                return {**geojson, "id": 0}
+            return geojson
+        if gtype != "FeatureCollection":
+            return geojson
+        features = geojson.get("features")
+        if not isinstance(features, list):
+            return geojson
+        if not any(isinstance(f, dict) and f.get("id") is None for f in features):
+            return geojson
+        used_ids = {
+            f.get("id")
+            for f in features
+            if isinstance(f, dict) and f.get("id") is not None
+        }
+        next_id = 0
+        updated: list[Any] = []
+        for feat in features:
+            if isinstance(feat, dict) and feat.get("id") is None:
+                while next_id in used_ids:
+                    next_id += 1
+                updated.append({**feat, "id": next_id})
+                used_ids.add(next_id)
+                next_id += 1
+            else:
+                updated.append(feat)
+        return {**geojson, "features": updated}
+
     def add_vector(
         self,
         data: Any,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        before_id: str | None = None,
+        opacity: float | None = None,
+        visible: bool = True,
+        encoding: Any | None = None,
+        color: str | None = None,
+        colormap: ColormapName | str | None = None,
+        classification: ClassificationMethod | None = None,
+        k: int | None = None,
+        legend: bool = False,
+        legend_title: str | None = None,
+        tooltip: bool | list[str] | str | None = None,
+        popup: bool | list[str] | str | None = None,
+        hover: bool = False,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add vector data to the map.
 
-        Supports GeoJSON, GeoDataFrame, or file paths to vector formats.
+        Supports GeoJSON, GeoDataFrame, file paths, or a declarative
+        :class:`~anymap_ts.explore.Layer` specification. Accepts either a raw
+        Mapbox ``paint`` dict or declarative styling shorthands (``color``,
+        ``encoding``, ``colormap``, ``classification``, ``k``, ``opacity``,
+        ``tooltip``, ``popup``, ``hover``, ``legend``).
 
         Args:
-            data: GeoJSON dict, GeoDataFrame, or path to vector file.
+            data: GeoJSON dict, GeoDataFrame, URL, local file path, or
+                :class:`~anymap_ts.explore.Layer`.
             layer_type: Mapbox layer type ('circle', 'line', 'fill', 'symbol').
             paint: Mapbox paint properties.
             name: Layer name.
             fit_bounds: Whether to fit map to data bounds.
+            before_id: Optional existing layer ID to insert this layer before.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            encoding: Optional :class:`~anymap_ts.explore.Encoding` specification.
+            color: Property name (graduated/categorical) or flat CSS color string.
+            colormap: Colormap/palette name for data-driven ``color`` styling.
+            classification: Break method for numeric columns (default ``'quantile'``).
+            k: Number of classes for numeric classification (default 5).
+            legend: Whether to automatically add a legend for data-driven styling.
+            legend_title: Optional title for the auto-generated legend.
+            tooltip: ``True`` (all properties), list of property names, single
+                property name string, or format template containing ``'{'``.
+            popup: Same accepted formats as ``tooltip``.
+            hover: Whether to attach a hover highlight effect.
             **kwargs: Additional layer options.
         """
+        from .explore import Encoding as ExploreEncoding
+        from .explore import Layer as ExploreLayer
+
+        if isinstance(data, ExploreLayer):
+            spec_layer = data
+            data = spec_layer.data
+            if name is None and spec_layer.name is not None:
+                name = spec_layer.name
+            if paint is None and spec_layer.paint is not None:
+                paint = dict(spec_layer.paint)
+            if encoding is None:
+                encoding = spec_layer.encoding
+            if tooltip is None and spec_layer.tooltip is not False:
+                tooltip = spec_layer.tooltip
+            if popup is None and spec_layer.popup is not False:
+                popup = spec_layer.popup
+
+        if isinstance(encoding, ExploreEncoding):
+            default_enc = ExploreEncoding()
+            if color is None and encoding.color is not None:
+                color = encoding.color
+            if colormap is None and (
+                encoding.color is not None or encoding.cmap != default_enc.cmap
+            ):
+                colormap = encoding.cmap
+            if opacity is None and encoding.opacity != default_enc.opacity:
+                opacity = encoding.opacity
+            if k is None and (
+                encoding.color is not None or encoding.k != default_enc.k
+            ):
+                k = encoding.k
+            if classification is None and encoding.scheme:
+                normalized_scheme = (
+                    "quantile" if encoding.scheme == "quantiles" else encoding.scheme
+                )
+                classification = normalized_scheme  # type: ignore[assignment]
+
+        resolved_classification: ClassificationMethod = (
+            classification if classification is not None else "quantile"
+        )
+        resolved_k: int = k if k is not None else 5
+
+        if opacity is not None:
+            self._validate_opacity(opacity)
+
         geojson = to_geojson(data)
 
         layer_id = name or self._next_id("vector")
@@ -268,50 +501,105 @@ class MapboxMap(
             url = geojson["url"]
             geojson = fetch_geojson(url)
 
-        # Infer layer type if not specified
-        if layer_type is None:
-            layer_type = infer_layer_type(geojson)
+        if hover:
+            geojson = self._ensure_feature_ids(geojson)
 
-        # Get default paint if not provided
-        if paint is None:
-            paint = get_default_paint(layer_type)
+        # Infer layer type if not specified
+        resolved_layer_type: str = (
+            layer_type if layer_type is not None else infer_layer_type(geojson)
+        )
+
+        # Resolve declarative styling or fall back to default paint
+        legend_items: list[dict[str, str]] = []
+        if color is not None or opacity is not None:
+            paint, legend_items = resolve_vector_style(
+                geojson,
+                resolved_layer_type,
+                paint=paint,
+                color=color,
+                colormap=colormap,
+                classification=resolved_classification,
+                k=resolved_k,
+                opacity=opacity,
+            )
+        elif paint is None:
+            paint = get_default_paint(resolved_layer_type)
 
         # Get bounds (use geojson dict, not original data which may be a URL)
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        # Call JavaScript
-        self.call_js_method(
-            "addGeoJSON",
+        js_kwargs: dict[str, Any] = dict(
             data=geojson,
             name=layer_id,
-            layerType=layer_type,
+            layerType=resolved_layer_type,
             paint=paint,
             fitBounds=fit_bounds,
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("addGeoJSON", **js_kwargs)
 
         # Track layer
+        layer_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": resolved_layer_type,
+            "source": f"{layer_id}-source",
+            "paint": paint,
+        }
+        if bounds is not None:
+            layer_meta["bounds"] = bounds
+        if opacity is not None:
+            layer_meta["opacity"] = float(opacity)
+        if not visible:
+            layer_meta["visible"] = False
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": layer_type,
-                "source": f"{layer_id}-source",
-                "paint": paint,
-            },
+            layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
+
+        if not visible:
+            self.set_visibility(layer_id, False)
+
+        self._apply_vector_interactivity(
+            layer_id, tooltip, popup, hover, layer_type=resolved_layer_type
+        )
+
+        if legend and legend_items:
+            self.add_legend(
+                title=legend_title or (color if isinstance(color, str) else layer_id),
+                labels=[item["label"] for item in legend_items],
+                colors=[item["color"] for item in legend_items],
+            )
+
+        return self.layer(layer_id)
 
     def add_geojson(
         self,
         data: str | dict,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict | None = None,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        before_id: str | None = None,
+        opacity: float | None = None,
+        visible: bool = True,
+        encoding: Any | None = None,
+        color: str | None = None,
+        colormap: ColormapName | str | None = None,
+        classification: ClassificationMethod | None = None,
+        k: int | None = None,
+        legend: bool = False,
+        legend_title: str | None = None,
+        tooltip: bool | list[str] | str | None = None,
+        popup: bool | list[str] | str | None = None,
+        hover: bool = False,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add GeoJSON data to the map.
 
         Args:
@@ -322,12 +610,25 @@ class MapboxMap(
             fit_bounds: Whether to fit map to data bounds.
             **kwargs: Additional layer options.
         """
-        self.add_vector(
+        return self.add_vector(
             data,
             layer_type=layer_type,
             paint=paint,
             name=name,
             fit_bounds=fit_bounds,
+            before_id=before_id,
+            opacity=opacity,
+            visible=visible,
+            encoding=encoding,
+            color=color,
+            colormap=colormap,
+            classification=classification,
+            k=k,
+            legend=legend,
+            legend_title=legend_title,
+            tooltip=tooltip,
+            popup=popup,
+            hover=hover,
             **kwargs,
         )
 
@@ -342,8 +643,12 @@ class MapboxMap(
         attribution: str = "",
         min_zoom: int = 0,
         max_zoom: int = 22,
+        *,
+        opacity: float = 1.0,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add an XYZ tile layer.
 
         Args:
@@ -352,19 +657,26 @@ class MapboxMap(
             attribution: Attribution text.
             min_zoom: Minimum zoom level.
             max_zoom: Maximum zoom level.
+            opacity: Layer opacity in ``[0, 1]``.
+            visible: Initial layer visibility.
+            before_id: Optional existing layer ID to insert this layer before.
             **kwargs: Additional options.
         """
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("tiles")
 
-        self.call_js_method(
-            "addTileLayer",
-            url,
+        js_kwargs: dict[str, Any] = dict(
             name=layer_id,
             attribution=attribution,
             minZoom=min_zoom,
             maxZoom=max_zoom,
+            opacity=opacity,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("addTileLayer", url, **js_kwargs)
 
         # Track layer
         self._layers = {
@@ -373,9 +685,14 @@ class MapboxMap(
                 "id": layer_id,
                 "type": "raster",
                 "source": f"{layer_id}-source",
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return self.layer(layer_id)
 
     def add_raster(
         self,
@@ -383,16 +700,16 @@ class MapboxMap(
         name: str | None = None,
         attribution: str = "",
         indexes: list[int] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         vmin: float | None = None,
         vmax: float | None = None,
         nodata: float | None = None,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a raster layer from a local file or xarray DataArray."""
         if is_xarray_dataarray(source):
-            self.add_xarray(
+            return self.add_xarray(
                 source,
                 name=name,
                 colormap=colormap or "viridis",
@@ -403,7 +720,6 @@ class MapboxMap(
                 fit_bounds=fit_bounds,
                 **kwargs,
             )
-            return
         try:
             from localtileserver import TileClient
         except ImportError:
@@ -429,7 +745,7 @@ class MapboxMap(
 
         layer_name = name or Path(source).stem
 
-        self.add_tile_layer(
+        handle = self.add_tile_layer(
             tile_url,
             name=layer_name,
             attribution=attribution,
@@ -439,23 +755,32 @@ class MapboxMap(
         if fit_bounds:
             bounds = client.bounds()
             if bounds:
-                self.fit_bounds([bounds[0], bounds[1], bounds[2], bounds[3]])
+                norm_bounds = [bounds[0], bounds[1], bounds[2], bounds[3]]
+                self._update_layer_meta(layer_name, bounds=norm_bounds)
+                self.fit_bounds(norm_bounds)
+        return handle
 
     def add_stac_layer(
         self,
         url: str | None = None,
         item: Any | None = None,
         assets: list[str] | None = None,
-        colormap: str | None = None,
+        colormap: ColormapName | str | None = None,
         rescale: list[float] | None = None,
         opacity: float = 1.0,
         layer_id: str | None = None,
         titiler_endpoint: str = "https://titiler.xyz",
         attribution: str = "STAC",
         fit_bounds: bool = True,
+        *,
+        name: str | None = None,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a STAC (SpatioTemporal Asset Catalog) layer to the map."""
+        if name is not None and layer_id is not None and name != layer_id:
+            raise ValueError("Provide either 'name' or 'layer_id', not both")
         if url is None and item is None:
             raise ValueError("Either 'url' or 'item' must be provided")
 
@@ -501,13 +826,15 @@ class MapboxMap(
             f"/stac/tiles/WebMercatorQuad/{{z}}/{{x}}/{{y}}?{query_string}"
         )
 
-        layer_name = layer_id or self._next_id("stac")
+        layer_name = name or layer_id or self._next_id("stac")
 
-        self.add_tile_layer(
+        handle = self.add_tile_layer(
             url=tile_url,
             name=layer_name,
             attribution=attribution,
             opacity=opacity,
+            visible=visible,
+            before_id=before_id,
             **kwargs,
         )
 
@@ -526,9 +853,11 @@ class MapboxMap(
             try:
                 bbox = item.bbox
                 if bbox and len(bbox) == 4:
+                    self._update_layer_meta(layer_name, bounds=list(bbox))
                     self.fit_bounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]])
             except Exception:
                 pass
+        return handle
 
     # -------------------------------------------------------------------------
     # COG Layer (deck.gl)
@@ -540,12 +869,15 @@ class MapboxMap(
         weight_property: str | None = None,
         radius: int = 20,
         intensity: float = 1.0,
-        colormap: list | None = None,
+        colormap: ColormapName | str | list[Any] | None = None,
         opacity: float = 0.8,
         name: str | None = None,
         fit_bounds: bool = True,
+        *,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a heatmap layer to the map."""
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("heatmap")
@@ -557,7 +889,7 @@ class MapboxMap(
             geojson = fetch_geojson(url)
 
         if colormap is None:
-            colormap = [
+            stops: list[list[Any]] = [
                 [0, "rgba(33,102,172,0)"],
                 [0.2, "rgb(103,169,207)"],
                 [0.4, "rgb(209,229,240)"],
@@ -565,6 +897,8 @@ class MapboxMap(
                 [0.8, "rgb(239,138,98)"],
                 [1, "rgb(178,24,43)"],
             ]
+        else:
+            stops = normalize_colormap_stops(colormap)
 
         paint: dict[str, Any] = {
             "heatmap-radius": radius,
@@ -577,7 +911,7 @@ class MapboxMap(
             ],
         }
 
-        for stop, color in colormap:
+        for stop, color in stops:
             paint["heatmap-color"].extend([stop, color])
 
         if weight_property:
@@ -585,8 +919,7 @@ class MapboxMap(
 
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        self.call_js_method(
-            "addGeoJSON",
+        js_kwargs: dict[str, Any] = dict(
             data=geojson,
             name=layer_id,
             layerType="heatmap",
@@ -595,31 +928,45 @@ class MapboxMap(
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
 
+        self.call_js_method("addGeoJSON", **js_kwargs)
+
+        layer_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "heatmap",
+            "source": f"{layer_id}-source",
+            "paint": paint,
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            layer_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "heatmap",
-                "source": f"{layer_id}-source",
-                "paint": paint,
-            },
+            layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Heatmap")
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return self.layer(layer_id)
 
     def add_cog_layer(
         self,
         url: str,
         name: str | None = None,
-        opacity: float = 1.0,
-        visible: bool = True,
-        debug: bool = False,
-        debug_opacity: float = 0.25,
-        max_error: float = 0.125,
-        fit_bounds: bool = True,
+        opacity: float | None = None,
+        visible: bool | None = None,
+        debug: bool | None = None,
+        debug_opacity: float | None = None,
+        max_error: float | None = None,
+        fit_bounds: bool | None = None,
         before_id: str | None = None,
+        *,
+        options: RasterRenderOptions | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Cloud Optimized GeoTIFF (COG) layer using deck.gl-raster.
 
         This method renders COG files directly in the browser using GPU-accelerated
@@ -647,19 +994,30 @@ class MapboxMap(
             ...     opacity=0.8
             ... )
         """
+        opts = options or RasterRenderOptions()
+        eff_opacity = opts.opacity if opacity is None else opacity
+        eff_visible = opts.visible if visible is None else visible
+        eff_debug = opts.debug if debug is None else debug
+        eff_debug_opacity = (
+            opts.debug_opacity if debug_opacity is None else debug_opacity
+        )
+        eff_max_error = opts.max_error if max_error is None else max_error
+        eff_fit_bounds = opts.fit_bounds if fit_bounds is None else fit_bounds
+        eff_before_id = opts.before_id if before_id is None else before_id
+        self._validate_opacity(eff_opacity)
         layer_id = name or self._next_id("cog")
 
         self.call_js_method(
             "addCOGLayer",
             id=layer_id,
             geotiff=url,
-            opacity=opacity,
-            visible=visible,
-            debug=debug,
-            debugOpacity=debug_opacity,
-            maxError=max_error,
-            fitBounds=fit_bounds,
-            beforeId=before_id,
+            opacity=eff_opacity,
+            visible=eff_visible,
+            debug=eff_debug,
+            debugOpacity=eff_debug_opacity,
+            maxError=eff_max_error,
+            fitBounds=eff_fit_bounds,
+            beforeId=eff_before_id,
             **kwargs,
         )
 
@@ -669,20 +1027,23 @@ class MapboxMap(
                 "id": layer_id,
                 "type": "cog",
                 "url": url,
+                "opacity": float(eff_opacity),
+                "visible": bool(eff_visible),
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return self.layer(layer_id)
 
     def remove_cog_layer(self, layer_id: str) -> None:
         """Remove a COG layer."""
-        self._remove_layer_internal(layer_id, "removeCOGLayer")
+        self._remove_layer_internal(str(layer_id), "removeCOGLayer")
 
     def add_zarr_layer(
         self,
         url: str,
         variable: str,
         name: str | None = None,
-        colormap: list[str] | None = None,
+        colormap: ColormapName | str | list[str] | None = None,
         clim: tuple[float, float] | None = None,
         opacity: float = 1.0,
         selector: dict[str, Any] | None = None,
@@ -692,17 +1053,25 @@ class MapboxMap(
         spatial_dimensions: dict[str, str] | None = None,
         zarr_version: int | None = None,
         bounds: list[float] | None = None,
+        *,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a Zarr dataset layer for visualizing multidimensional array data."""
+        self._validate_opacity(opacity)
         layer_id = name or self._next_id("zarr")
+        resolved_cmap = (
+            normalize_colormap_colors(colormap, n=8)
+            if colormap is not None
+            else ["#000000", "#ffffff"]
+        )
 
-        self.call_js_method(
-            "addZarrLayer",
+        js_kwargs: dict[str, Any] = dict(
             id=layer_id,
             source=url,
             variable=variable,
-            colormap=colormap or ["#000000", "#ffffff"],
+            colormap=resolved_cmap,
             clim=list(clim) if clim else [0, 100],
             opacity=opacity,
             selector=selector or {},
@@ -714,40 +1083,54 @@ class MapboxMap(
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
 
+        self.call_js_method("addZarrLayer", **js_kwargs)
+
+        layer_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "zarr",
+            "url": url,
+            "variable": variable,
+            "opacity": float(opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            layer_meta["bounds"] = list(bounds)
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "zarr",
-                "url": url,
-                "variable": variable,
-            },
+            layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return self.layer(layer_id)
 
     def remove_zarr_layer(self, layer_id: str) -> None:
         """Remove a Zarr layer."""
-        self._remove_layer_internal(layer_id, "removeZarrLayer")
+        self._remove_layer_internal(str(layer_id), "removeZarrLayer")
 
     def update_zarr_layer(
         self,
         layer_id: str,
         selector: dict[str, Any] | None = None,
         clim: tuple[float, float] | None = None,
-        colormap: list[str] | None = None,
+        colormap: ColormapName | str | list[str] | None = None,
         opacity: float | None = None,
     ) -> None:
         """Update a Zarr layer's properties dynamically."""
-        update_kwargs: dict[str, Any] = {"id": layer_id}
+        update_kwargs: dict[str, Any] = {"id": str(layer_id)}
         if selector is not None:
             update_kwargs["selector"] = selector
         if clim is not None:
             update_kwargs["clim"] = list(clim)
         if colormap is not None:
-            update_kwargs["colormap"] = colormap
+            update_kwargs["colormap"] = normalize_colormap_colors(colormap, n=8)
         if opacity is not None:
+            self._validate_opacity(opacity)
             update_kwargs["opacity"] = opacity
+            self._update_layer_meta(str(layer_id), opacity=float(opacity))
         self.call_js_method("updateZarrLayer", **update_kwargs)
 
     def add_pmtiles_layer(
@@ -761,8 +1144,11 @@ class MapboxMap(
         source_type: str = "vector",
         prefix: str = "",
         popup: bool | list[str] | str | None = None,
+        *,
+        name: str | None = None,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a PMTiles layer for efficient vector or raster tile serving.
 
         When no style is provided for vector PMTiles, the method automatically
@@ -789,7 +1175,10 @@ class MapboxMap(
                 (no popup).
             **kwargs: Additional layer options.
         """
-        layer_id = layer_id or self._next_id("pmtiles")
+        if name is not None and layer_id is not None and name != layer_id:
+            raise ValueError("Provide either 'name' or 'layer_id', not both")
+        self._validate_opacity(opacity)
+        resolved_id = name or layer_id or self._next_id("pmtiles")
 
         popup_config: dict[str, Any] | None = None
         if popup is True or popup == "all":
@@ -799,10 +1188,9 @@ class MapboxMap(
         elif isinstance(popup, str):
             popup_config = {"enabled": True, "template": popup}
 
-        self.call_js_method(
-            "addPMTilesLayer",
+        js_kwargs: dict[str, Any] = dict(
             url=url,
-            id=layer_id,
+            id=resolved_id,
             style=style or {},
             opacity=opacity,
             visible=visible,
@@ -810,30 +1198,37 @@ class MapboxMap(
             sourceType=source_type,
             prefix=prefix,
             popup=popup_config,
-            name=layer_id,
+            name=resolved_id,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("addPMTilesLayer", **js_kwargs)
 
         # Listen for auto-discovered styles from JS
         if style is None and source_type == "vector":
 
             def _on_discovered(data: dict[str, Any]) -> None:
-                discovered_id = data.get("layerId", layer_id)
+                discovered_id = data.get("layerId", resolved_id)
                 self._pmtiles_styles[discovered_id] = data.get("subLayers", [])
 
             self.on_map_event("pmtiles_layers_discovered", _on_discovered)
 
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
+            resolved_id: {
+                "id": resolved_id,
                 "type": "pmtiles",
                 "url": url,
                 "source_type": source_type,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
         category = "Vector" if source_type == "vector" else "Raster"
-        self._add_to_layer_dict(layer_id, category)
+        self._add_to_layer_dict(resolved_id, category)
+        return self.layer(resolved_id)
 
     @property
     def pmtiles_styles(self) -> dict[str, list[dict[str, Any]]]:
@@ -850,20 +1245,9 @@ class MapboxMap(
 
     def remove_pmtiles_layer(self, layer_id: str) -> None:
         """Remove a PMTiles layer."""
-        self._remove_layer_internal(layer_id, "removePMTilesLayer")
-        self._pmtiles_styles.pop(layer_id, None)
-
-    # -------------------------------------------------------------------------
-    # Arc Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # PointCloud Layer (deck.gl)
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # LiDAR Layers (maplibre-gl-lidar)
-    # -------------------------------------------------------------------------
+        lid = str(layer_id)
+        self._remove_layer_internal(lid, "removePMTilesLayer")
+        self._pmtiles_styles.pop(lid, None)
 
     # -------------------------------------------------------------------------
     # Terrain Methods (Mapbox-specific)
@@ -897,13 +1281,13 @@ class MapboxMap(
     def add_layer(
         self,
         layer_id: str,
-        layer_type: str,
+        layer_type: LayerType | str,
         source: str | dict,
         paint: dict | None = None,
         layout: dict | None = None,
         before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a generic layer to the map.
 
         Args:
@@ -935,6 +1319,7 @@ class MapboxMap(
         self.call_js_method("addLayer", beforeId=before_id, **layer_config)
         lt = layer_config.get("type", "")
         self._add_to_layer_dict(layer_id, "Raster" if lt == "raster" else "Vector")
+        return self.layer(layer_id)
 
     # -------------------------------------------------------------------------
     # Controls
@@ -971,51 +1356,76 @@ class MapboxMap(
 
     def add_control_grid(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         default_controls: list[str] | None = None,
         exclude: list[str] | None = None,
         rows: int | None = None,
         columns: int | None = None,
-        collapsed: bool = True,
-        collapsible: bool = True,
-        title: str = "",
-        show_row_column_controls: bool = True,
-        gap: int = 2,
+        collapsed: bool | None = None,
+        collapsible: bool | None = None,
+        title: str | None = None,
+        show_row_column_controls: bool | None = None,
+        gap: int | None = None,
         basemap_style_url: str | None = None,
         exclude_layers: list[str] | None = None,
+        *,
+        options: ControlGridOptions | None = None,
         **kwargs,
     ) -> None:
         """Add a ControlGrid with all default tools or a custom subset."""
+        opts = options or ControlGridOptions()
+        eff_default_controls = (
+            opts.default_controls if default_controls is None else default_controls
+        )
+        eff_exclude = opts.exclude if exclude is None else exclude
+        eff_rows = opts.rows if rows is None else rows
+        eff_columns = opts.columns if columns is None else columns
+        eff_collapsed = opts.collapsed if collapsed is None else collapsed
+        eff_collapsible = opts.collapsible if collapsible is None else collapsible
+        eff_title = opts.title if title is None else title
+        eff_show_rc = (
+            opts.show_row_column_controls
+            if show_row_column_controls is None
+            else show_row_column_controls
+        )
+        eff_gap = opts.gap if gap is None else gap
+        eff_basemap_style_url = (
+            opts.basemap_style_url if basemap_style_url is None else basemap_style_url
+        )
+        eff_exclude_layers = (
+            opts.exclude_layers if exclude_layers is None else exclude_layers
+        )
+
         js_kwargs: dict[str, Any] = {
             "position": position,
-            "collapsed": collapsed,
-            "collapsible": collapsible,
-            "showRowColumnControls": show_row_column_controls,
-            "gap": gap,
+            "collapsed": eff_collapsed,
+            "collapsible": eff_collapsible,
+            "showRowColumnControls": eff_show_rc,
+            "gap": eff_gap,
             **kwargs,
         }
-        if default_controls is not None:
-            js_kwargs["defaultControls"] = default_controls
-        if exclude is not None:
-            js_kwargs["exclude"] = exclude
-        if rows is not None:
-            js_kwargs["rows"] = rows
-        if columns is not None:
-            js_kwargs["columns"] = columns
-        if title:
-            js_kwargs["title"] = title
-        if basemap_style_url is not None:
-            js_kwargs["basemapStyleUrl"] = basemap_style_url
-        if exclude_layers is not None:
-            js_kwargs["excludeLayers"] = exclude_layers
+        if eff_default_controls is not None:
+            js_kwargs["defaultControls"] = eff_default_controls
+        if eff_exclude is not None:
+            js_kwargs["exclude"] = eff_exclude
+        if eff_rows is not None:
+            js_kwargs["rows"] = eff_rows
+        if eff_columns is not None:
+            js_kwargs["columns"] = eff_columns
+        if eff_title:
+            js_kwargs["title"] = eff_title
+        if eff_basemap_style_url is not None:
+            js_kwargs["basemapStyleUrl"] = eff_basemap_style_url
+        if eff_exclude_layers is not None:
+            js_kwargs["excludeLayers"] = eff_exclude_layers
 
         self.call_js_method("addControlGrid", **js_kwargs)
         self._controls = {
             **self._controls,
             "control-grid": {
                 "position": position,
-                "collapsed": collapsed,
-                "collapsible": collapsible,
+                "collapsed": eff_collapsed,
+                "collapsible": eff_collapsible,
             },
         }
 
@@ -1024,12 +1434,16 @@ class MapboxMap(
         title: str,
         labels: list[str],
         colors: list[str],
-        position: str = "bottom-right",
+        position: ControlPosition = "bottom-right",
         opacity: float = 1.0,
         legend_id: str | None = None,
+        *,
+        name: str | None = None,
         **kwargs,
     ) -> None:
         """Add a floating legend control to the map."""
+        if name is not None and legend_id is not None and name != legend_id:
+            raise ValueError("Provide either 'name' or 'legend_id', not both")
         if len(labels) != len(colors):
             raise ValueError("Number of labels must match number of colors")
 
@@ -1041,7 +1455,7 @@ class MapboxMap(
                     f"Color at index {i} must be a hex color string (e.g., '#ff0000')"
                 )
 
-        legend_id = legend_id or self._next_id("legend")
+        resolved_id = name or legend_id or self._next_id("legend")
 
         legend_items = [
             {"label": label, "color": color} for label, color in zip(labels, colors)
@@ -1049,7 +1463,7 @@ class MapboxMap(
 
         self.call_js_method(
             "addLegend",
-            id=legend_id,
+            id=resolved_id,
             title=title,
             items=legend_items,
             position=position,
@@ -1059,7 +1473,7 @@ class MapboxMap(
 
         self._controls = {
             **self._controls,
-            legend_id: {
+            resolved_id: {
                 "type": "legend",
                 "title": title,
                 "labels": labels,
@@ -1116,46 +1530,64 @@ class MapboxMap(
         self,
         url: str,
         name: str | None = None,
-        layer_type: str | None = None,
+        layer_type: LayerType | None = None,
         paint: dict | None = None,
         fit_bounds: bool = True,
+        *,
+        opacity: float | None = None,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a FlatGeobuf layer from a URL."""
+        if opacity is not None:
+            self._validate_opacity(opacity)
         layer_id = name or self._next_id("flatgeobuf")
 
-        self.call_js_method(
-            "addFlatGeobuf",
+        js_kwargs: dict[str, Any] = dict(
             url=url,
             name=layer_id,
             layerType=layer_type,
             paint=paint,
             fitBounds=fit_bounds,
+            visible=bool(visible),
             **kwargs,
         )
+        if opacity is not None:
+            js_kwargs["opacity"] = float(opacity)
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
 
+        self.call_js_method("addFlatGeobuf", **js_kwargs)
+
+        layer_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "flatgeobuf",
+            "url": url,
+            "visible": bool(visible),
+        }
+        if opacity is not None:
+            layer_meta["opacity"] = float(opacity)
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "flatgeobuf",
-                "url": url,
-            },
+            layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
+        return self.layer(layer_id)
 
     def remove_flatgeobuf(self, name: str) -> None:
         """Remove a FlatGeobuf layer from the map."""
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self._remove_from_layer_dict(name)
-        self.call_js_method("removeFlatGeobuf", name=name)
+        self._remove_from_layer_dict(lid)
+        self.call_js_method("removeFlatGeobuf", name=lid)
 
     def add_draw_control(
         self,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         draw_modes: list[str] | None = None,
         edit_modes: list[str] | None = None,
         collapsed: bool = False,
@@ -1199,7 +1631,19 @@ class MapboxMap(
         }
 
     def get_draw_data(self) -> dict:
-        """Get the current drawn features as GeoJSON."""
+        """Get the current drawn features as GeoJSON (deprecated).
+
+        Deprecated:
+            Use ``m.draw_data`` for non-blocking cached state or
+            ``await m.get_draw_data_async()`` for a fresh frontend RPC.
+        """
+        warnings.warn(
+            "get_draw_data() uses blocking time.sleep() and is deprecated; "
+            "use m.draw_data for cached state or `await m.get_draw_data_async()` "
+            "for a fresh frontend RPC.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._call_js_method_ephemeral("getDrawData")
         import time
 
@@ -1235,7 +1679,7 @@ class MapboxMap(
                 "Install with: pip install anymap-ts[vector]"
             )
 
-        data = self.get_draw_data()
+        data = self.draw_data
         if not data.get("features"):
             print("No features to save")
             return
@@ -1271,7 +1715,7 @@ class MapboxMap(
         zoom_on_click: bool = True,
         fit_bounds: bool = True,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a clustered point layer."""
         layer_id = name or self._next_id("cluster")
 
@@ -1313,27 +1757,30 @@ class MapboxMap(
             **kwargs,
         )
 
+        layer_meta: dict[str, Any] = {
+            "id": layer_id,
+            "type": "cluster",
+            "source": f"{layer_id}-source",
+        }
+        if bounds is not None:
+            layer_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "cluster",
-                "source": f"{layer_id}-source",
-            },
+            layer_id: layer_meta,
         }
         self._add_to_layer_dict(layer_id, "Vector")
-        return layer_id
+        return self.layer(layer_id)
 
     def remove_cluster_layer(self, layer_id: str) -> None:
         """Remove a cluster layer."""
-        self._remove_layer_internal(layer_id, "removeClusterLayer")
+        self._remove_layer_internal(str(layer_id), "removeClusterLayer")
 
     def add_choropleth(
         self,
         data: Any,
         column: str,
-        cmap: str = "viridis",
-        classification: str = "quantile",
+        cmap: ColormapName | str | None = None,
+        classification: ClassificationMethod = "quantile",
         k: int = 5,
         breaks: list[float] | None = None,
         fill_opacity: float = 0.7,
@@ -1344,8 +1791,14 @@ class MapboxMap(
         hover: bool = True,
         layer_id: str | None = None,
         fit_bounds: bool = True,
+        *,
+        name: str | None = None,
+        colormap: ColormapName | str | None = None,
+        opacity: float | None = None,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a choropleth (thematic) map layer."""
         from .utils import (
             build_step_expression,
@@ -1353,7 +1806,15 @@ class MapboxMap(
             get_choropleth_colors,
         )
 
-        layer_name = layer_id or self._next_id("choropleth")
+        layer_name = resolve_alias(name, layer_id, "name", "layer_id") or self._next_id(
+            "choropleth"
+        )
+        effective_cmap = (
+            resolve_alias(colormap, cmap, "colormap", "cmap", default="viridis")
+            or "viridis"
+        )
+        effective_opacity = opacity if opacity is not None else fill_opacity
+        self._validate_opacity(effective_opacity)
 
         geojson = to_geojson(data)
 
@@ -1382,19 +1843,18 @@ class MapboxMap(
         )
         computed_breaks = compute_breaks(values, classification, effective_k, breaks)
 
-        colors = get_choropleth_colors(cmap, len(computed_breaks) - 1)
+        colors = get_choropleth_colors(effective_cmap, len(computed_breaks) - 1)
 
         step_expr = build_step_expression(column, computed_breaks, colors)
 
         bounds = get_bounds(geojson) if fit_bounds else None
 
-        self.call_js_method(
-            "addChoropleth",
+        js_kwargs: dict[str, Any] = dict(
             data=geojson,
             name=layer_name,
             column=column,
             stepExpression=step_expr,
-            fillOpacity=fill_opacity,
+            fillOpacity=effective_opacity,
             lineColor=line_color,
             lineWidth=line_width,
             hover=hover,
@@ -1402,17 +1862,29 @@ class MapboxMap(
             bounds=bounds,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
 
+        self.call_js_method("addChoropleth", **js_kwargs)
+
+        layer_meta: dict[str, Any] = {
+            "id": layer_name,
+            "type": "choropleth",
+            "source": f"{layer_name}-source",
+            "column": column,
+            "opacity": float(effective_opacity),
+            "visible": bool(visible),
+        }
+        if bounds is not None:
+            layer_meta["bounds"] = bounds
         self._layers = {
             **self._layers,
-            layer_name: {
-                "id": layer_name,
-                "type": "choropleth",
-                "source": f"{layer_name}-source",
-                "column": column,
-            },
+            layer_name: layer_meta,
         }
         self._add_to_layer_dict(layer_name, "Vector")
+
+        if not visible:
+            self.set_visibility(layer_name, False)
 
         if legend:
             title = legend_title or column
@@ -1428,6 +1900,7 @@ class MapboxMap(
                 colors=colors,
                 position="bottom-right",
             )
+        return self.layer(layer_name)
 
     def add_3d_buildings(
         self,
@@ -1438,13 +1911,17 @@ class MapboxMap(
         height_property: str = "render_height",
         base_property: str = "render_min_height",
         layer_id: str | None = None,
+        *,
+        name: str | None = None,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add 3D building extrusions from vector tiles."""
-        layer_name = layer_id or "3d-buildings"
+        if name is not None and layer_id is not None and name != layer_id:
+            raise ValueError("Provide either 'name' or 'layer_id', not both")
+        layer_name = name or layer_id or "3d-buildings"
 
-        self.call_js_method(
-            "add3DBuildings",
+        js_kwargs: dict[str, Any] = dict(
             source=source,
             minZoom=min_zoom,
             fillExtrusionColor=fill_extrusion_color,
@@ -1454,15 +1931,21 @@ class MapboxMap(
             layerId=layer_name,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("add3DBuildings", **js_kwargs)
 
         self._layers = {
             **self._layers,
             layer_name: {
                 "id": layer_name,
                 "type": "fill-extrusion",
+                "opacity": float(fill_extrusion_opacity),
             },
         }
         self._add_to_layer_dict(layer_name, "Vector")
+        return self.layer(layer_name)
 
     def set_fog(
         self,
@@ -1491,29 +1974,55 @@ class MapboxMap(
     def add_image_layer(
         self,
         url: str,
-        coordinates: list[list[float]],
+        coordinates: list[list[float]] | None = None,
         name: str | None = None,
         opacity: float = 1.0,
+        *,
+        bounds: list[float] | tuple[float, float, float, float] | None = None,
+        visible: bool = True,
+        before_id: str | None = None,
         **kwargs,
-    ) -> None:
+    ) -> LayerHandle:
         """Add a georeferenced image overlay."""
         self._validate_opacity(opacity)
+        if coordinates is not None and bounds is not None:
+            raise ValueError("Provide either 'coordinates' or 'bounds', not both")
+        if coordinates is None:
+            if bounds is None:
+                raise ValueError("Either 'coordinates' or 'bounds' must be provided")
+            norm = _normalize_bounds(bounds)
+            w, s, e, n = float(norm[0]), float(norm[1]), float(norm[2]), float(norm[3])
+            resolved_coords = [[w, n], [e, n], [e, s], [w, s]]
+            resolved_bounds: list[float] = [w, s, e, n]
+        else:
+            if len(coordinates) != 4:
+                raise ValueError(
+                    "coordinates must have exactly 4 corner points "
+                    "[top-left, top-right, bottom-right, bottom-left]"
+                )
+            resolved_coords = coordinates
+            lngs = [pt[0] for pt in coordinates]
+            lats = [pt[1] for pt in coordinates]
+            resolved_bounds = [
+                float(min(lngs)),
+                float(min(lats)),
+                float(max(lngs)),
+                float(max(lats)),
+            ]
+
         layer_id = name or self._next_id("image")
 
-        if len(coordinates) != 4:
-            raise ValueError(
-                "coordinates must have exactly 4 corner points "
-                "[top-left, top-right, bottom-right, bottom-left]"
-            )
-
-        self.call_js_method(
-            "addImageLayer",
+        js_kwargs: dict[str, Any] = dict(
             id=layer_id,
             url=url,
-            coordinates=coordinates,
+            coordinates=resolved_coords,
             opacity=opacity,
             **kwargs,
         )
+        if before_id is not None:
+            js_kwargs["beforeId"] = str(before_id)
+
+        self.call_js_method("addImageLayer", **js_kwargs)
 
         self._layers = {
             **self._layers,
@@ -1521,10 +2030,16 @@ class MapboxMap(
                 "id": layer_id,
                 "type": "image",
                 "url": url,
-                "coordinates": coordinates,
+                "coordinates": resolved_coords,
+                "bounds": resolved_bounds,
+                "opacity": float(opacity),
+                "visible": bool(visible),
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        if not visible:
+            self.set_visibility(layer_id, False)
+        return self.layer(layer_id)
 
     def add_video_layer(
         self,
@@ -1533,7 +2048,7 @@ class MapboxMap(
         name: str | None = None,
         opacity: float = 1.0,
         **kwargs,
-    ) -> None:
+    ) -> VideoLayerHandle:
         """Add a georeferenced video overlay on the map."""
         self._validate_opacity(opacity)
         layer_id = name or self._next_id("video")
@@ -1559,30 +2074,33 @@ class MapboxMap(
                 "id": layer_id,
                 "type": "video",
                 "source": f"{layer_id}-source",
+                "opacity": float(opacity),
             },
         }
         self._add_to_layer_dict(layer_id, "Raster")
+        return VideoLayerHandle(self, layer_id)
 
     def remove_video_layer(self, name: str) -> None:
         """Remove a video layer from the map."""
-        if name in self._layers:
+        lid = str(name)
+        if lid in self._layers:
             layers = dict(self._layers)
-            del layers[name]
+            del layers[lid]
             self._layers = layers
-        self._remove_from_layer_dict(name)
-        self.call_js_method("removeVideoLayer", id=name)
+        self._remove_from_layer_dict(lid)
+        self.call_js_method("removeVideoLayer", id=lid)
 
     def play_video(self, name: str) -> None:
         """Start playing a video layer."""
-        self.call_js_method("playVideo", id=name)
+        self.call_js_method("playVideo", id=str(name))
 
     def pause_video(self, name: str) -> None:
         """Pause a video layer."""
-        self.call_js_method("pauseVideo", id=name)
+        self.call_js_method("pauseVideo", id=str(name))
 
     def seek_video(self, name: str, time: float) -> None:
         """Seek to a specific time in a video layer."""
-        self.call_js_method("seekVideo", id=name, time=time)
+        self.call_js_method("seekVideo", id=str(name), time=time)
 
     def add_image(self, name: str, url: str) -> None:
         """Load a custom icon image for use in symbol layers."""
@@ -1605,17 +2123,21 @@ class MapboxMap(
         tooltip_max_width: str = "240px",
         name: str | None = None,
         allow_html: bool = False,
+        *,
+        marker_id: str | None = None,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Add a single marker to the map."""
-        marker_id = name or self._next_id("marker")
+        if name is not None and marker_id is not None:
+            raise ValueError("Pass either 'name' or 'marker_id', not both")
+        resolved_id = name or marker_id or self._next_id("marker")
         allow_html_flag = kwargs.pop("allowHtml", allow_html)
 
         self.call_js_method(
             "addMarker",
             lng,
             lat,
-            id=marker_id,
+            id=resolved_id,
             popup=popup,
             tooltip=tooltip,
             color=color,
@@ -1629,14 +2151,14 @@ class MapboxMap(
 
         self._layers = {
             **self._layers,
-            marker_id: {
-                "id": marker_id,
+            resolved_id: {
+                "id": resolved_id,
                 "type": "marker",
                 "lngLat": [lng, lat],
             },
         }
-        self._add_to_layer_dict(marker_id, "Markers")
-        return marker_id
+        self._add_to_layer_dict(resolved_id, "Markers")
+        return self.layer(resolved_id)
 
     def add_markers(
         self,
@@ -1653,7 +2175,7 @@ class MapboxMap(
         name: str | None = None,
         allow_html: bool = False,
         **kwargs,
-    ) -> str:
+    ) -> LayerHandle:
         """Add multiple markers from data."""
         layer_id = name or self._next_id("markers")
         markers = []
@@ -1745,11 +2267,11 @@ class MapboxMap(
             },
         }
         self._add_to_layer_dict(layer_id, "Markers")
-        return layer_id
+        return self.layer(layer_id)
 
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker from the map."""
-        self._remove_layer_internal(marker_id, "removeMarker")
+        self._remove_layer_internal(str(marker_id), "removeMarker")
 
     # -------------------------------------------------------------------------
     # HTML Export
@@ -1800,7 +2322,7 @@ class MapboxMap(
     def add_layer_control(
         self,
         layers: list[str] | None = None,
-        position: str = "top-right",
+        position: ControlPosition = "top-right",
         collapsed: bool = True,
     ) -> None:
         """Add an interactive layer control panel.
