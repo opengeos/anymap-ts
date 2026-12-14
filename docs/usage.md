@@ -248,7 +248,7 @@ m
 
 ## Fluent LayerHandle API & Bound Namespaces
 
-Every `add_*` method across all sixteen backends returns a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle` / `StreamLayerHandle`) that subclasses `str` for backwards compatibility while supporting fluent chaining, metadata inspection, lazy `zoom_to()`, and unified removal:
+Layer-creating `add_*` methods across all sixteen backends return a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle`, all `str` subclasses) or `StreamLayerHandle` (plain class, not a `str`), except style-switching basemaps (such as `GoogleMapsMap.add_basemap("satellite")`, which return `None`, or built-in style switches returning a plain `str`). `LayerHandle` supports fluent chaining, metadata inspection, lazy `zoom_to()`, and unified removal:
 
 ```python
 from anymap_ts import ControlGridOptions, Map, RasterRenderOptions
@@ -273,10 +273,10 @@ handle.zoom_to()
 
 # Bound namespaces organize controls, overlays, drawing, LiDAR, and animation
 m.controls.add_layer_control(collapsed=False)
-m.controls.add_control_grid(
+m.controls.add_grid(
     options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1)
 )
-m.draw.add_control()
+m.draw.enable()
 m.add_cog_layer(
     "https://example.com/dem.tif",
     name="dem",

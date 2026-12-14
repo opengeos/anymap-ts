@@ -4,9 +4,9 @@ Every mapping backend in `anymap-ts` follows a consistent Python ergonomics laye
 
 ## Fluent Layer Handles (`LayerHandle`)
 
-Every `add_*` layer method returns a `LayerHandle` (or specialized subclass `VideoLayerHandle`, `AnimationHandle`, `StreamLayerHandle`).
+Layer-creating `add_*` methods return a `LayerHandle` (or `VideoLayerHandle` / `AnimationHandle`, all `str` subclasses) or `StreamLayerHandle` (a plain object, not a `str`). Methods that switch a map's built-in base style instead of adding a tracked layer are exceptions: for example, `GoogleMapsMap.add_basemap("satellite")`, `MapboxMap.add_basemap("mapbox://...")`, and `GeoLibreMap.add_basemap("...style.json")` return `None`, while built-in style switches on `ArcGISMap`, `AzureMapsMap`, and `RustGISMap` (and registration-only `EChartsMap.add_svg_map()` calls without `values`) return a plain `str`. Control-adding methods such as `add_control_grid()` return `None`.
 
-Because `LayerHandle` subclasses `str`, it compares equal to its string layer ID, serializes cleanly to JSON, and works anywhere a plain `layer_id` string is accepted, while enabling fluent chaining and live metadata inspection:
+Because `LayerHandle`, `VideoLayerHandle`, and `AnimationHandle` subclass `str`, they compare equal to their string layer ID, serialize cleanly to JSON, and work anywhere a plain `layer_id` string is accepted, while enabling fluent chaining and live metadata inspection:
 
 ```python
 from anymap_ts import MapLibreMap
@@ -44,9 +44,9 @@ m.layer("parcels").hide()
 
 ### Specialized Handles
 
-- **`VideoLayerHandle`** (MapLibre, Mapbox, Leaflet): adds `.play()`, `.pause()`, and `.seek(seconds)` on top of `LayerHandle`.
-- **`AnimationHandle`** (MapLibre, Mapbox): adds `.pause()`, `.resume()`, `.set_speed(multiplier)`, and `.stop()` for animated route markers.
-- **`StreamLayerHandle`** (MapLibre): adds `.push(record)`, `.pause()`, `.resume()`, and `.clear()` for real-time streaming layers.
+- **`VideoLayerHandle`** (MapLibre, Mapbox, Leaflet; `str` subclass): adds `.play()`, `.pause()`, and `.seek(seconds)` on top of `LayerHandle`.
+- **`AnimationHandle`** (MapLibre, Mapbox; `str` subclass): adds `.pause()`, `.resume()`, `.set_speed(multiplier)`, and `.stop()` for animated route markers.
+- **`StreamLayerHandle`** (MapLibre; plain class, not a `str`): provides `.push(record)`, `.stream_async(...)`, `.clear()`, `.to_feature_collection()`, `.trails_feature_collection()`, `.show()`, `.hide()`, `.set_opacity()`, and `.remove()` for real-time streaming layers.
 
 ### Unified Layer Removal
 
@@ -61,11 +61,12 @@ from anymap_ts import DeckGLMap, MapboxMap
 
 # Mapbox / MapLibre: full namespace suite
 m = MapboxMap(center=[-122.4, 37.8], zoom=11)
-m.controls.add_navigation()
+m.controls.add("navigation")
 m.controls.add_layer_control(collapsed=False)
 m.deck.add_scatterplot(data=points, name="pts", get_radius=80)
-m.draw.add_control()
-m.animation.animate_route(route_geojson, name="trip", speed=2.0)
+m.draw.enable()
+anim = m.animation.along_route(route_geojson, name="trip", duration=20000)
+m.animation.set_speed(anim, 2.0)
 
 # Standalone DeckGL: controls + extended deck namespace
 d = DeckGLMap(center=[-122.4, 37.8], zoom=10)
@@ -86,9 +87,9 @@ d.deck.update(h, opacity=0.6)
 | `CesiumMap` | Yes (`SimpleControlsNamespace`) | No | No | No | No |
 | `GoogleMapsMap` | Yes (`SimpleControlsNamespace`) | No | No | No | No |
 | `ArcGISMap` | Yes (`ArcGISControlsNamespace`) | No | No | No | No |
-| `D3GeoMap` | Yes (`LegendControlsNamespace`) | No | No | No | No |
+| `D3GeoMap` | Yes (`SimpleControlsNamespace`) | No | No | No | No |
 | `GlobeGLMap` | Yes (`LegendControlsNamespace`) | No | No | No | No |
-| `AzureMapsMap` | Yes (`LegendControlsNamespace`) | No | No | No | No |
+| `AzureMapsMap` | Yes (`AzureControlsNamespace`) | No | No | No | No |
 | `EChartsMap` | Yes (`EChartsControlsNamespace`) | No | No | No | No |
 | `KeplerGLMap`, `PotreeViewer`, `GeoLibreMap`, `RustGISMap` | Built-in app UI | No | No | No | No |
 
@@ -154,26 +155,26 @@ grid_opts = ControlGridOptions(
     rows=1,
     gap=4,
 )
-m.controls.add_control_grid(position="top-right", options=grid_opts)
+m.controls.add_grid(position="top-right", options=grid_opts)
 ```
 
 Explicit keyword arguments always override fields on `options` when both are provided.
 
 ## Standardized Parameters & Opacity Policy
 
-Across all sixteen backends, canonical parameter names are standardized while legacy aliases remain accepted (passing conflicting canonical + legacy aliases raises `ValueError`):
+Across the sixteen backends, canonical parameter names are standardized while legacy aliases remain accepted on the APIs that support them (passing conflicting canonical + legacy aliases raises `ValueError`):
 
-| Canonical Parameter | Legacy Aliases Accepted |
+| Canonical Parameter | Legacy Aliases (Scoped by API) |
 |---|---|
 | `name` | `layer_id`, `marker_id`, `legend_id`, `colorbar_id`, `annotation_id`, `box_id`, `label` |
-| `colormap` | `cmap`, `gradient`, `ramp` |
-| `opacity` | `alpha`, `fill_opacity` |
-| `fit_bounds` | `fly_to` (Cesium) |
+| `colormap` | `cmap` (choropleths/colorbars), `gradient` (Potree point clouds; note Leaflet heatmap `gradient` takes a `{stop: color}` dict), `ramp` (RustGIS heatmaps) |
+| `opacity` | `alpha` (Cesium imagery), `fill_opacity` (choropleth layers; note `GoogleMapsMap.add_polygon()` accepts `opacity` and `fill_opacity` separately) |
+| `fit_bounds` | `fly_to` (Cesium GeoJSON) |
 | `bounds` | `coordinates` (GL image/video layers) |
 
 **Opacity behavior:**
 
-- `add_*` methods validate `opacity` in `[0.0, 1.0]` at creation time and raise `ValueError` for out-of-range values.
+- `add_*` methods validate `opacity` in `[0.0, 1.0]` at creation time and raise `ValueError` for out-of-range values (with the backwards-compatible exception of `RustGISMap.add_tile_layer()`, which clamps opacity to `[0.0, 1.0]`).
 - `set_opacity()` on GL backends (`MapLibreMap`, `MapboxMap`) validates `[0.0, 1.0]`, while non-GL backends (`CesiumMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `GoogleMapsMap`, `ArcGISMap`, `AzureMapsMap`, `D3GeoMap`, `EChartsMap`, `GeoLibreMap`, `RustGISMap`, `PotreeViewer`) clamp dynamic updates to `[0.0, 1.0]` for backwards compatibility.
 
 ## Async RPC Queries (MapLibre & Mapbox)

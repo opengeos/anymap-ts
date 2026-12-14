@@ -19,7 +19,7 @@
 
 ## Features
 
-- **Fluent `LayerHandle` API & bound namespaces across all 16 backends**: Every `add_*` method returns a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`), paired with `m.layers`, unified `remove_layer()`, bound namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`), and typed `RasterRenderOptions` / `ControlGridOptions`
+- **Fluent `LayerHandle` API & bound namespaces**: Layer-creating `add_*` methods return a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`; style-switching basemaps such as `GoogleMapsMap.add_basemap("satellite")` return `None` or a plain `str`), paired with `m.layers`, unified `remove_layer()`, bound namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`), and typed `RasterRenderOptions` / `ControlGridOptions`
 - **Sixteen unified mapping engines** behind a consistent Python `anywidget` API (`MapLibreMap`, `MapboxMap`, `LeafletMap`, `OpenLayersMap`, `DeckGLMap`, `CesiumMap`, `KeplerGLMap`, `PotreeViewer`, `GeoLibreMap`, `GoogleMapsMap`, `RustGISMap`, `ArcGISMap`, `D3GeoMap`, `GlobeGLMap`, `AzureMapsMap`, `EChartsMap`)
 - **One-line `explore()` and declarative `MapSpec` grammar** accepting GeoDataFrames, pandas/Polars DataFrames, PyArrow Tables, DuckDB relations, xarray DataArrays, GeoJSON, and lists of coordinate dicts
 - **Full-geometry zero-copy GeoArrow binary transport** (`add_geoarrow` for Points, LineStrings, and extruded Polygons/MultiPolygons) plus local spatial vector tiling (`add_local_vector_tiles` or opt-in `add_vector(..., auto_vector_tile=True)` for datasets exceeding 50 MB)
@@ -71,10 +71,20 @@ m = anymap_ts.explore(
     tooltip=["name", "pop"],
 )
 
-# Fluent LayerHandle & bound namespaces (works across all 16 backends)
+# Fluent LayerHandle & bound namespaces
+places = {
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [-122.4194, 37.7749]},
+            "properties": {"name": "San Francisco", "value": 870000},
+        }
+    ],
+}
 m2 = Map(center=[-122.4, 37.8], zoom=10)
 m2.add_basemap("CartoDB.Positron")
-layer = m2.add_vector(gdf, name="parcels", color="value", colormap="viridis", hover=True)
+layer = m2.add_vector(places, name="places", color="value", colormap="viridis", hover=True)
 layer.set_opacity(0.8).zoom_to()
 m2.controls.add_layer_control(collapsed=False)
 m2

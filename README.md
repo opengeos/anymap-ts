@@ -18,7 +18,7 @@ A comprehensive Python and TypeScript interactive mapping library built on [anyw
 
 ## Key Capabilities
 
-- **Fluent `LayerHandle` API & bound namespaces across all 16 backends**: Every `add_*` method returns a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`), paired with `m.layers`, unified `remove_layer()`, and organized namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`).
+- **Fluent `LayerHandle` API & bound namespaces**: Layer-creating `add_*` methods return a chainable `LayerHandle` (`str` subclass with `.set_opacity()`, `.hide()`, `.show()`, `.zoom_to()`, `.remove()`, `.exists`, and `.config`, except style-switching basemaps that switch the base style rather than adding a layer), paired with `m.layers`, unified `remove_layer()`, and organized namespaces (`m.controls`, `m.deck`, `m.draw`, `m.lidar`, `m.animation`) on backends that expose them.
 - **One-line `explore()` and declarative styling**: Explore any GeoDataFrame, pandas/Polars DataFrame, PyArrow Table, DuckDB relation, xarray DataArray, GeoJSON dict, or list of coordinate dicts in one call, or style layers declaratively with `MapSpec` / `Layer` / `Encoding`, `color=` / `colormap=` / `tooltip=` / `popup=` / `hover=True`, and typed `RasterRenderOptions` / `ControlGridOptions`.
 - **Sixteen unified mapping engines**: Switch seamlessly between MapLibre, Mapbox, Leaflet, OpenLayers, standalone DeckGL, Cesium, KeplerGL, Potree, GeoLibre, Google Maps, RustGIS, ArcGIS, D3-Geo, Globe.gl, Azure Maps, and Apache ECharts behind a shared `MapWidget` protocol (`recommend_backend()`).
 - **Zero-copy GeoArrow binary transport & local vector tiling**: Stream Points, LineStrings, and extruded Polygons/MultiPolygons directly over binary anywidget comm buffers (`add_geoarrow()`) with zero JSON round-tripping, and tile oversized local datasets (> 50 MB) via `add_local_vector_tiles()` or opt-in `add_vector(..., auto_vector_tile=True)`.
@@ -84,10 +84,22 @@ m = anymap_ts.explore(cities, column="pop", cmap="viridis", tooltip=["name", "po
 m
 ```
 
-### Fluent Handles, Namespaces & Declarative Styling (All 16 Backends)
+### Fluent Handles, Namespaces & Declarative Styling
 
 ```python
 from anymap_ts import ControlGridOptions, Map, RasterRenderOptions
+
+cities_geojson = {
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [c["lng"], c["lat"]]},
+            "properties": {"name": c["name"], "pop": c["pop"]},
+        }
+        for c in cities
+    ],
+}
 
 m = Map(center=[-122.4, 37.8], zoom=10)
 m.add_basemap("CartoDB.Positron")
@@ -95,7 +107,7 @@ m.add_basemap("CartoDB.Positron")
 # Declarative styling + interactivity returns a chainable LayerHandle
 cities_layer = (
     m.add_vector(
-        cities,
+        cities_geojson,
         name="cities",
         color="pop",
         colormap="viridis",
@@ -108,8 +120,8 @@ cities_layer = (
 
 # Organized namespaces for controls, deck.gl overlays, drawing, LiDAR, and animation
 m.controls.add_layer_control(collapsed=False)
-m.controls.add_control_grid(options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1))
-m.draw.add_control()
+m.controls.add_grid(options=ControlGridOptions(default_controls=["navigation", "fullscreen"], rows=1))
+m.draw.enable()
 m.add_cog_layer("https://example.com/dem.tif", name="dem", options=RasterRenderOptions(colormap="terrain", opacity=0.7))
 
 # Inspect live state, zoom lazily, or remove directly from the handle
@@ -133,7 +145,10 @@ h = m.add_geoarrow(
     radius=8.0,
     tooltip_properties=["name", "pop"],
 )
-hm = m.deck.add_heatmap(cities, name="density", colormap="viridis")
+heatmap_points = [
+    {"coordinates": [c["lng"], c["lat"]], "weight": c["pop"]} for c in cities
+]
+hm = m.deck.add_heatmap(heatmap_points, name="density", colormap="viridis")
 m.deck.update(hm, opacity=0.6)
 m.controls.add_layer_control()
 m
