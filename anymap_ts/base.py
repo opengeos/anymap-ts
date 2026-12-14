@@ -473,6 +473,7 @@ class MapWidget(anywidget.AnyWidget):
         self._binary_replay_buffers: dict[int, list[bytes | memoryview]] = {}
         self._no_html_fallback_call_ids: set[int] = set()
         self._lazy_bounds_sources: dict[str, Any] = {}
+        self._pending_lazy_bounds_id: str | None = None
         self.observe(self._handle_js_events, names=["_js_events"])
         self.observe(self._prune_lazy_bounds, names=["_layers"])
         self.on_msg(self._on_custom_msg)
@@ -1107,21 +1108,43 @@ class MapWidget(anywidget.AnyWidget):
         """Clamp an opacity value to ``[0.0, 1.0]``."""
         return max(0.0, min(1.0, float(opacity)))
 
-    def _prune_lazy_bounds(self, _change: Any = None) -> None:
-        """Drop deferred bounds sources whose layers are no longer registered."""
+    def _prune_lazy_bounds(self, change: Any = None) -> None:
+        """Drop deferred bounds sources whose layers are removed or replaced."""
+        pending_id = getattr(self, "_pending_lazy_bounds_id", None)
+        self._pending_lazy_bounds_id = None
         if not self._lazy_bounds_sources:
             return
         deck_layers = getattr(self, "_deck_layers", None)
         active = set(self._layers) | (
             set(deck_layers) if isinstance(deck_layers, dict) else set()
         )
-        for stale_id in list(self._lazy_bounds_sources):
-            if stale_id not in active:
-                self._lazy_bounds_sources.pop(stale_id, None)
+        old_layers = change.get("old") if isinstance(change, dict) else None
+        new_layers = change.get("new") if isinstance(change, dict) else None
+        for lid in list(self._lazy_bounds_sources):
+            if lid not in active:
+                self._lazy_bounds_sources.pop(lid, None)
+                continue
+            if (
+                lid != pending_id
+                and isinstance(old_layers, dict)
+                and isinstance(new_layers, dict)
+                and lid in old_layers
+                and lid in new_layers
+            ):
+                old_meta = old_layers.get(lid)
+                new_meta = new_layers.get(lid)
+                if (
+                    isinstance(old_meta, dict)
+                    and isinstance(new_meta, dict)
+                    and old_meta.get("type") != new_meta.get("type")
+                ):
+                    self._lazy_bounds_sources.pop(lid, None)
 
     def _register_lazy_bounds(self, layer_id: str, data: Any) -> None:
         """Store data reference for deferred bounds computation on ``handle.zoom_to()``."""
-        self._lazy_bounds_sources[str(layer_id)] = data
+        lid = str(layer_id)
+        self._lazy_bounds_sources[lid] = data
+        self._pending_lazy_bounds_id = lid
 
     def _clear_lazy_bounds(self, layer_id: str) -> None:
         """Drop any deferred bounds source for ``layer_id``."""

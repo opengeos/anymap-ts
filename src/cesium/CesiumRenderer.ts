@@ -640,6 +640,14 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
       return;
     }
 
+    if (
+      this.pendingAsyncOps.has(`tileset:${name}`) ||
+      this.pendingAsyncOps.has(`geojson:${name}`) ||
+      this.pendingAsyncOps.has(`datasource:${name}`)
+    ) {
+      this.pendingVisibility.set(name, visible);
+    }
+
     const tileset = this.tilesets.get(name);
     if (tileset) {
       tileset.show = visible;
@@ -658,15 +666,6 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     if (entity) {
       entity.show = visible;
       this.refreshLayerControl();
-      return;
-    }
-
-    if (
-      this.pendingAsyncOps.has(`tileset:${name}`) ||
-      this.pendingAsyncOps.has(`geojson:${name}`) ||
-      this.pendingAsyncOps.has(`datasource:${name}`)
-    ) {
-      this.pendingVisibility.set(name, visible);
     }
   }
 

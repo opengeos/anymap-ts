@@ -222,16 +222,22 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
             **kwargs,
         )
 
-        self._layers = {
-            **self._layers,
-            layer_id: {
-                "id": layer_id,
-                "type": "basemap",
-                "name": basemap,
-                "url": url,
-                "visible": True,
-            },
+        updated_layers = {
+            k: (
+                {**v, "visible": False}
+                if isinstance(v, dict) and v.get("type") == "basemap" and k != layer_id
+                else v
+            )
+            for k, v in self._layers.items()
         }
+        updated_layers[layer_id] = {
+            "id": layer_id,
+            "type": "basemap",
+            "name": basemap,
+            "url": url,
+            "visible": True,
+        }
+        self._layers = updated_layers
         basemaps = self._layer_dict.get("Basemaps", [])
         if basemap not in basemaps:
             self._layer_dict = {

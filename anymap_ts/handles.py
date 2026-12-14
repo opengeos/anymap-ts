@@ -48,8 +48,8 @@ class LayerHandle(str):
         """The parent map widget."""
         return self._widget
 
-    def _find_kepler_layer(self) -> dict[str, Any] | None:
-        """Locate a Kepler.gl visState layer matching this handle's ID or label."""
+    def _find_kepler_layer(self, *, exact_only: bool = False) -> dict[str, Any] | None:
+        """Locate a Kepler.gl visState layer matching this handle's ID (or label)."""
         kepler_cfg = getattr(self._widget, "config", None)
         if not isinstance(kepler_cfg, dict):
             return None
@@ -62,6 +62,8 @@ class LayerHandle(str):
         for lyr in vis["layers"]:
             if isinstance(lyr, dict) and lyr.get("id") == self._layer_id:
                 return dict(lyr)
+        if exact_only:
+            return None
         for lyr in vis["layers"]:
             if (
                 isinstance(lyr, dict)
@@ -101,7 +103,7 @@ class LayerHandle(str):
                 return dict(val) if isinstance(val, dict) else None
             return None
         if rt == "kepler_layer":
-            return self._find_kepler_layer()
+            return self._find_kepler_layer(exact_only=True)
 
         for attr in (
             "_layers",
@@ -141,7 +143,7 @@ class LayerHandle(str):
             mapping = getattr(self._widget, "datasets", None)
             return isinstance(mapping, dict) and self._layer_id in mapping
         if rt == "kepler_layer":
-            return self._find_kepler_layer() is not None
+            return self._find_kepler_layer(exact_only=True) is not None
 
         for attr in (
             "_layers",
@@ -349,7 +351,7 @@ class LayerHandle(str):
             self._widget.remove_data(self._layer_id)
             return
         if rt == "kepler_layer" and hasattr(self._widget, "_remove_kepler_layer"):
-            self._widget._remove_kepler_layer(self._layer_id)
+            self._widget._remove_kepler_layer(self._layer_id, exact_only=True)
             return
         if hasattr(self._widget, "remove_layer"):
             self._widget.remove_layer(self._layer_id)

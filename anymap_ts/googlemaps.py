@@ -408,7 +408,8 @@ class GoogleMapsMap(RasterOverlayMixin, MapWidget):
     def remove_marker(self, marker_id: str) -> None:
         """Remove a marker by ID."""
         mid = str(marker_id)
-        if mid in self._layers:
+        meta = self._layers.get(mid)
+        if isinstance(meta, dict) and meta.get("type") == "marker":
             layers = dict(self._layers)
             del layers[mid]
             self._layers = layers

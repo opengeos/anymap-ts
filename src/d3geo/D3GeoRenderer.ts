@@ -183,6 +183,7 @@ interface MarkerRecord {
   radius: number;
   label: string;
   visible: boolean;
+  opacity?: number;
 }
 
 /**
@@ -593,6 +594,9 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
         c.setAttribute('fill', sanitizeCssColor(m.color));
         c.setAttribute('stroke', '#ffffff');
         c.setAttribute('stroke-width', '1.5');
+        if (m.opacity !== undefined && m.opacity < 1) {
+          c.setAttribute('opacity', String(m.opacity));
+        }
         if (m.label) {
           c.addEventListener('mousemove', (e) => this.showTooltip(e, m.label));
           c.addEventListener('mouseleave', () => this.hideTooltip());
@@ -1050,6 +1054,12 @@ export class D3GeoRenderer extends BaseMapRenderer<SVGSVGElement> {
     if (lyr) {
       lyr.opacity = opacity;
       this.refreshLayerControl();
+      this.redraw();
+      return;
+    }
+    const marker = this.markers.get(id);
+    if (marker) {
+      marker.opacity = opacity;
       this.redraw();
     }
   }

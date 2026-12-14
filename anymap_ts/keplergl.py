@@ -567,7 +567,7 @@ class KeplerGLMap(MapWidget):
         self._append_vis_item("layers", layer_config)
         return LayerHandle(self, layer_id, resource_type="kepler_layer")
 
-    def _remove_kepler_layer(self, layer_id: str) -> None:
+    def _remove_kepler_layer(self, layer_id: str, *, exact_only: bool = False) -> None:
         """Remove a single visualization layer from ``config.visState.layers``."""
         lid = str(layer_id)
         wrapped = "config" in self.config
@@ -578,7 +578,7 @@ class KeplerGLMap(MapWidget):
         has_id_match = any(
             isinstance(lyr, dict) and lyr.get("id") == lid for lyr in existing_layers
         )
-        if has_id_match:
+        if has_id_match or exact_only:
             remaining = [
                 lyr
                 for lyr in existing_layers

@@ -1059,13 +1059,21 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     if (!this.map) return;
     const id = String(args[0] ?? kwargs.id ?? kwargs.name ?? '');
     const padding = Number(kwargs.padding ?? 50);
+    const rawDuration = kwargs.duration;
+    const duration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+        ? rawDuration / 1000
+        : undefined;
     const layer = this.layersMap.get(id) as
       | (L.Layer & { getBounds?: () => L.LatLngBounds })
       | undefined;
     if (layer && typeof layer.getBounds === 'function') {
       const bounds = layer.getBounds();
       if (bounds && bounds.isValid()) {
-        this.map.fitBounds(bounds, { padding: [padding, padding] });
+        this.map.fitBounds(bounds, {
+          padding: [padding, padding],
+          ...(duration !== undefined ? { duration } : {}),
+        });
       }
     }
   }

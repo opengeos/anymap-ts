@@ -2963,9 +2963,18 @@ export class MapboxRenderer extends BaseGLRenderer<MapboxMap> {
     if (!resolvedSourceId) {
       return { type: 'FeatureCollection', features: [] };
     }
+    const layer = this.map.getLayer(sourceId) as
+      | ({ 'source-layer'?: string; sourceLayer?: string } & Record<string, unknown>)
+      | undefined;
+    const sourceLayer =
+      (typeof layer?.['source-layer'] === 'string' && layer['source-layer']) ||
+      (typeof layer?.sourceLayer === 'string' && layer.sourceLayer) ||
+      undefined;
     let features: GeoJSON.Feature[] = [];
     try {
-      features = this.map.querySourceFeatures(resolvedSourceId);
+      features = sourceLayer
+        ? this.map.querySourceFeatures(resolvedSourceId, { sourceLayer })
+        : this.map.querySourceFeatures(resolvedSourceId);
     } catch {
       features = [];
     }

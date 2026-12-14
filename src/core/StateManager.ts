@@ -33,6 +33,9 @@ export class StateManager {
   ): void {
     const extra = config as unknown as Record<string, unknown>;
     const layout = extra.layout as Record<string, unknown> | undefined;
+    const isUserTarget = Boolean(
+      beforeId && beforeId !== layerId && this.layers.has(beforeId),
+    );
     const layerState: LayerState = {
       ...extra,
       id: (extra.id as string) || layerId,
@@ -42,9 +45,11 @@ export class StateManager {
       layout,
       visible: extra.visible !== false && layout?.visibility !== 'none',
       opacity: typeof extra.opacity === 'number' ? extra.opacity : 1,
-      ...(beforeId ? { beforeId } : {}),
+      // Only persist beforeId for external base-style layers; user-layer stack order
+      // is already encoded by this.layers Map insertion order.
+      ...(beforeId && !isUserTarget ? { beforeId } : {}),
     };
-    if (beforeId && beforeId !== layerId && this.layers.has(beforeId)) {
+    if (isUserTarget && beforeId) {
       const reordered = new Map<string, LayerState>();
       for (const [existingId, existingState] of this.layers.entries()) {
         if (existingId === layerId) continue;

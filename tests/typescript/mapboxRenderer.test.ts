@@ -168,6 +168,19 @@ describe('MapboxRenderer RPCs, beforeId, stack restoration, and control grid', (
     expect(sourceFeatures).toHaveLength(1);
     expect(sourceFeatures[0].id).toBe(7);
     expect(sourceFeatures[0].properties.city).toBe('San Francisco');
+
+    // Vector-tile layer with source-layer forwards { sourceLayer } to querySourceFeatures
+    mockMap.addSource('roads-source', { type: 'vector' });
+    mockMap.addLayer({
+      id: 'roads',
+      type: 'line',
+      source: 'roads-source',
+      'source-layer': 'transportation',
+    });
+    await rpcHandlers.get('rpcGetLayerData')!([], { layerId: 'roads' });
+    expect(mockMap.querySourceFeatures).toHaveBeenCalledWith('roads-source', {
+      sourceLayer: 'transportation',
+    });
   });
 
   it('returns expected shapes from rpcQueryRenderedFeatures, rpcGetVisibleFeatures, and rpcGetDrawData', async () => {

@@ -575,6 +575,8 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         }
         if isinstance(processed_data, dict):
             self._register_lazy_bounds(layer_id, processed_data)
+        else:
+            self._clear_lazy_bounds(layer_id)
         self._deck_layers = {
             **self._deck_layers,
             layer_id: layer_meta,
@@ -1911,13 +1913,30 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
             **kwargs: Updated layer properties (camelCase deck.gl prop names).
         """
         lid = str(layer_id)
-        meta_updates: dict[str, Any] = {}
-        if "visible" in kwargs:
-            meta_updates["visible"] = bool(kwargs["visible"])
-        if "opacity" in kwargs:
-            meta_updates["opacity"] = float(kwargs["opacity"])
-        if meta_updates:
-            self._update_deck_layer_meta(lid, **meta_updates)
+        if lid in self._deck_layers:
+            meta_updates: dict[str, Any] = {}
+            if "visible" in kwargs:
+                meta_updates["visible"] = bool(kwargs["visible"])
+            if "opacity" in kwargs:
+                meta_updates["opacity"] = float(kwargs["opacity"])
+            if "data" in kwargs:
+                updated_data = kwargs["data"]
+                if isinstance(updated_data, dict):
+                    self._register_lazy_bounds(lid, updated_data)
+                else:
+                    self._clear_lazy_bounds(lid)
+                existing = self._deck_layers.get(lid)
+                if isinstance(existing, dict) and "bounds" in existing:
+                    cleaned = {k: v for k, v in existing.items() if k != "bounds"}
+                    self._deck_layers = {**self._deck_layers, lid: cleaned}
+                existing_layer = self._layers.get(lid)
+                if isinstance(existing_layer, dict) and "bounds" in existing_layer:
+                    cleaned_layer = {
+                        k: v for k, v in existing_layer.items() if k != "bounds"
+                    }
+                    self._layers = {**self._layers, lid: cleaned_layer}
+            if meta_updates:
+                self._update_deck_layer_meta(lid, **meta_updates)
         self.call_js_method("updateDeckLayer", id=lid, **kwargs)
 
     def set_deck_layer_visibility(self, layer_id: str, visible: bool) -> None:

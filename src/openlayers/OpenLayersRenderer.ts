@@ -1049,6 +1049,10 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const marker = this.markersMap.get(layerId);
     if (marker) {
       marker.setVisible(visible);
+      const res = this.markerResourcesMap.get(layerId);
+      if (res?.modify) {
+        res.modify.setActive(visible);
+      }
     }
   }
 
