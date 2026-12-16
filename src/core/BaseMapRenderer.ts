@@ -14,14 +14,30 @@ import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
 export const DEFAULT_TILE_REFERRER_POLICY: ReferrerPolicy =
   'strict-origin-when-cross-origin';
 
+const VALID_REFERRER_POLICIES: ReadonlySet<string> = new Set([
+  'no-referrer',
+  'no-referrer-when-downgrade',
+  'origin',
+  'origin-when-cross-origin',
+  'same-origin',
+  'strict-origin',
+  'strict-origin-when-cross-origin',
+  'unsafe-url',
+]);
+
 /**
  * Resolve a caller-provided referrer policy string with fallback to
- * {@link DEFAULT_TILE_REFERRER_POLICY}.
+ * {@link DEFAULT_TILE_REFERRER_POLICY}. Unknown values fall back to the default
+ * so `fetch()` (DeckGL) never throws a TypeError on typos.
  */
 export function resolveTileReferrerPolicy(value: unknown): ReferrerPolicy {
-  return typeof value === 'string' && value.trim()
-    ? (value.trim() as ReferrerPolicy)
-    : DEFAULT_TILE_REFERRER_POLICY;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (VALID_REFERRER_POLICIES.has(normalized)) {
+      return normalized as ReferrerPolicy;
+    }
+  }
+  return DEFAULT_TILE_REFERRER_POLICY;
 }
 import { createIndoorControl, type IndoorControlHandle } from './indoorControl';
 import { createSunControl, type SunControlHandle } from './sunControl';

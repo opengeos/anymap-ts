@@ -422,6 +422,11 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
         if (settled) return;
         settled = true;
         delete targetScript.dataset.loading;
+        if (removeOnError) {
+          targetScript.remove();
+        } else {
+          targetScript.dataset.loaded = '1';
+        }
         // Restore host AMD globals immediately so a stalled CDN fetch never leaves
         // Colab/RequireJS broken. Keeping `prevDefine` restored also ensures Dojo's
         // `if (!w.define)` guard will not overwrite host globals if the script later arrives.
