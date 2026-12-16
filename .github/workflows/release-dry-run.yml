@@ -16,7 +16,9 @@ on:
       - "pyproject.toml"
       - "anymap_ts/_version.py"
       - "scripts/build.mjs"
+      - "scripts/check_bundle_size.mjs"
       - "scripts/check_release_sync.py"
+      - "scripts/isolateMaplibreRegistry.mjs"
       - ".github/workflows/publish.yml"
       - ".github/workflows/pypi.yml"
       - ".github/workflows/release-dry-run.yml"
@@ -232,14 +234,15 @@ jobs:
           REGISTRY_STATUS: ${{ steps.pypi-check.outputs.registry_status }}
         run: |
           set -euo pipefail
-          python -m venv /tmp/pypi-dry-run-venv
-          /tmp/pypi-dry-run-venv/bin/pip install --upgrade pip
-          /tmp/pypi-dry-run-venv/bin/pip install --no-cache-dir dist/*.whl
+          VENV_DIR="${RUNNER_TEMP}/pypi-dry-run-venv"
+          python -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --upgrade pip
+          "${VENV_DIR}/bin/pip" install --no-cache-dir dist/*.whl
 
-          # Run from /tmp to guarantee we import the installed wheel rather than the source tree
+          # Run from RUNNER_TEMP to guarantee we import the installed wheel rather than the source tree
           REPO_DIR="${PWD}"
-          cd /tmp
-          /tmp/pypi-dry-run-venv/bin/python - "${REPO_DIR}" "${EXPECTED_VERSION}" <<'PY'
+          cd "${RUNNER_TEMP}"
+          "${VENV_DIR}/bin/python" - "${REPO_DIR}" "${EXPECTED_VERSION}" <<'PY'
           import sys
           import tomllib
           from pathlib import Path
@@ -275,8 +278,8 @@ jobs:
           print(f"Verified wheel install: anymap_ts {anymap_ts.__version__} ({len(ensured)} ensured assets)")
           PY
 
-          /tmp/pypi-dry-run-venv/bin/anymap-ts --help > /dev/null
-          /tmp/pypi-dry-run-venv/bin/anymap-ts-mcp --help > /dev/null
+          "${VENV_DIR}/bin/anymap-ts" --help > /dev/null
+          "${VENV_DIR}/bin/anymap-ts-mcp" --help > /dev/null
           cd "${REPO_DIR}"
 
           {
