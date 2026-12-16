@@ -1,0 +1,304 @@
+name: Release dry run
+
+on:
+  workflow_dispatch:
+    inputs:
+      fail_if_version_exists:
+        description: "Fail if the current version is already published on PyPI or npm"
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "package.json"
+      - "pyproject.toml"
+      - "anymap_ts/_version.py"
+      - "scripts/build.mjs"
+      - "scripts/check_bundle_size.mjs"
+      - "scripts/check_release_sync.py"
+      - "scripts/isolateMaplibreRegistry.mjs"
+      - ".github/workflows/publish.yml"
+      - ".github/workflows/pypi.yml"
+      - ".github/workflows/release-dry-run.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  npm-dry-run:
+    name: npm release dry run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Check release sync
+        run: python scripts/check_release_sync.py
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run TypeScript typecheck, lint, and tests
+        run: |
+          npm run typecheck
+          npx eslint src/ --quiet
+          npm test
+
+      - name: Build npm artifacts
+        run: |
+          npm run build:all
+          node scripts/check_bundle_size.mjs
+
+      - name: Check npm version availability and run publish dry run
+        env:
+          FAIL_IF_VERSION_EXISTS: ${{ inputs.fail_if_version_exists == true }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="$(node -p "require('./package.json').name")"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+
+          STATUS_CODE="$(node -e "
+            const url = 'https://registry.npmjs.org/' + encodeURIComponent(process.argv[1]) + '/' + encodeURIComponent(process.argv[2]);
+            fetch(url).then((res) => {
+              console.log(res.status);
+            }).catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          " "${PKG_NAME}" "${PKG_VERSION}")"
+
+          if [ "${STATUS_CODE}" = "200" ]; then
+            REGISTRY_STATUS="already published"
+            if [ "${FAIL_IF_VERSION_EXISTS}" = "true" ]; then
+              echo "::error::${PKG_NAME}@${PKG_VERSION} is already published on npm."
+              exit 1
+            fi
+            echo "::warning::${PKG_NAME}@${PKG_VERSION} is already published on npm; skipping npm publish --dry-run and validating tarball with npm pack."
+          elif [ "${STATUS_CODE}" = "404" ]; then
+            REGISTRY_STATUS="available (not yet published)"
+            npm publish --dry-run --access public
+          else
+            echo "::error::Unexpected HTTP status ${STATUS_CODE} when querying npm registry for ${PKG_NAME}@${PKG_VERSION}."
+            exit 1
+          fi
+
+          mkdir -p dist-npm
+          TARBALL_NAME="$(npm pack --pack-destination dist-npm | tail -n 1)"
+          TARBALL_PATH="dist-npm/${TARBALL_NAME}"
+
+          python - "${TARBALL_PATH}" <<'PY'
+          import sys
+          import tarfile
+          import tomllib
+          from pathlib import Path
+
+          tarball = Path(sys.argv[1])
+          assert tarball.is_file() and tarball.stat().st_size > 0, f"Missing tarball: {tarball}"
+
+          with tarfile.open(tarball, "r:gz") as tf:
+              members = set(tf.getnames())
+
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          ensured = pyproject["tool"]["hatch"]["build"]["hooks"]["jupyter-builder"]["ensured-targets"]
+          required = [
+              "package/package.json",
+              "package/README.md",
+              "package/LICENSE",
+              "package/src/index.ts",
+              "package/anymap_ts/static/cdn/maplibre.js",
+              *[f"package/{target}" for target in ensured],
+          ]
+          missing = [item for item in required if item not in members]
+          if missing:
+              raise SystemExit(f"npm tarball missing required files: {missing}")
+
+          print(f"Verified npm tarball {tarball.name}: {len(members)} files, {tarball.stat().st_size / (1024 * 1024):.2f} MiB")
+          PY
+
+          TARBALL_SIZE="$(du -h "${TARBALL_PATH}" | cut -f1)"
+          {
+            echo "### npm release dry run"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Package | \`${PKG_NAME}\` |"
+            echo "| Version | \`${PKG_VERSION}\` |"
+            echo "| Registry status | ${REGISTRY_STATUS} |"
+            echo "| Tarball | \`${TARBALL_NAME}\` (${TARBALL_SIZE}) |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload npm tarball artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-dry-run-tarball
+          path: dist-npm/*.tgz
+          retention-days: 7
+
+  pypi-dry-run:
+    name: PyPI release dry run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Check release sync
+        run: python scripts/check_release_sync.py
+
+      - name: Check PyPI version availability
+        id: pypi-check
+        env:
+          FAIL_IF_VERSION_EXISTS: ${{ inputs.fail_if_version_exists == true }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          text = Path("anymap_ts/_version.py").read_text(encoding="utf-8")
+          match = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
+          if not match:
+              raise SystemExit("Could not parse __version__ from anymap_ts/_version.py")
+          version = match.group(1)
+
+          url = f"https://pypi.org/pypi/anymap-ts/{version}/json"
+          fail_if_exists = os.environ.get("FAIL_IF_VERSION_EXISTS") == "true"
+
+          try:
+              with urllib.request.urlopen(url, timeout=30) as resp:
+                  status = resp.status
+          except urllib.error.HTTPError as exc:
+              status = exc.code
+
+          if status == 200:
+              registry_status = "already published"
+              if fail_if_exists:
+                  print(f"::error::anymap-ts {version} is already published on PyPI.")
+                  sys.exit(1)
+              print(f"::warning::anymap-ts {version} is already published on PyPI.")
+          elif status == 404:
+              registry_status = "available (not yet published)"
+              print(f"anymap-ts {version} is not yet published on PyPI.")
+          else:
+              print(f"::error::Unexpected HTTP status {status} when querying PyPI for anymap-ts {version}.")
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"registry_status={registry_status}\n")
+          PY
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install setuptools wheel twine build
+          npm install --legacy-peer-deps
+
+      - name: Build sdist and wheel
+        env:
+          NPM_CONFIG_LEGACY_PEER_DEPS: "true"
+        run: python -m build
+
+      - name: Validate distributions with twine
+        run: twine check --strict dist/*
+
+      - name: Verify wheel installation and contents
+        env:
+          EXPECTED_VERSION: ${{ steps.pypi-check.outputs.version }}
+          REGISTRY_STATUS: ${{ steps.pypi-check.outputs.registry_status }}
+        run: |
+          set -euo pipefail
+          VENV_DIR="${RUNNER_TEMP}/pypi-dry-run-venv"
+          python -m venv "${VENV_DIR}"
+          "${VENV_DIR}/bin/pip" install --upgrade pip
+          "${VENV_DIR}/bin/pip" install --no-cache-dir dist/*.whl
+
+          # Run from RUNNER_TEMP to guarantee we import the installed wheel rather than the source tree
+          REPO_DIR="${PWD}"
+          cd "${RUNNER_TEMP}"
+          "${VENV_DIR}/bin/python" - "${REPO_DIR}" "${EXPECTED_VERSION}" <<'PY'
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          import anymap_ts
+          from anymap_ts import Map
+
+          repo_dir = Path(sys.argv[1])
+          expected_version = sys.argv[2]
+
+          assert anymap_ts.__version__ == expected_version, (
+              f"Expected version {expected_version!r}, got {anymap_ts.__version__!r}"
+          )
+          pkg_dir = Path(anymap_ts.__file__).resolve().parent
+          assert not str(pkg_dir).startswith(str(repo_dir)), (
+              f"Imported from repo checkout instead of installed wheel: {pkg_dir}"
+          )
+
+          pyproject = tomllib.loads((repo_dir / "pyproject.toml").read_text(encoding="utf-8"))
+          ensured = pyproject["tool"]["hatch"]["build"]["hooks"]["jupyter-builder"]["ensured-targets"]
+          missing = []
+          for target in ensured:
+              rel = Path(target).relative_to("anymap_ts")
+              if not (pkg_dir / rel).is_file():
+                  missing.append(target)
+          if not (pkg_dir / "static" / "cdn" / "maplibre.js").is_file():
+              missing.append("anymap_ts/static/cdn/maplibre.js")
+          if missing:
+              raise SystemExit(f"Installed wheel missing static assets: {missing}")
+
+          m = Map()
+          assert m is not None
+          print(f"Verified wheel install: anymap_ts {anymap_ts.__version__} ({len(ensured)} ensured assets)")
+          PY
+
+          "${VENV_DIR}/bin/anymap-ts" --help > /dev/null
+          "${VENV_DIR}/bin/anymap-ts-mcp" --help > /dev/null
+          cd "${REPO_DIR}"
+
+          {
+            echo "### PyPI release dry run"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Package | \`anymap-ts\` |"
+            echo "| Version | \`${EXPECTED_VERSION}\` |"
+            echo "| Registry status | ${REGISTRY_STATUS} |"
+            for artifact in dist/*; do
+              size="$(du -h "${artifact}" | cut -f1)"
+              echo "| Artifact | \`$(basename "${artifact}")\` (${size}) |"
+            done
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload PyPI distribution artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: pypi-dry-run-dist
+          path: dist/*
+          retention-days: 7
