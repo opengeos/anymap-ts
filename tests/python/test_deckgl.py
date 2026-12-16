@@ -59,11 +59,20 @@ class TestDeckGLInit:
         assert "navigation" in m._controls
         assert "attribution" in m._controls
 
-    def test_legacy_style_alias_maps_to_basemap(self):
-        m = DeckGLMap(style="dark-matter", controls={})
+    def test_legacy_style_alias_maps_to_basemap(self, monkeypatch):
+        monkeypatch.delenv("CARTO_API_KEY", raising=False)
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            m = DeckGLMap(style="dark-matter", controls={})
         basemap_calls = [c for c in m._js_calls if c["method"] == "addBasemap"]
         assert len(basemap_calls) == 1
-        assert "cartocdn.com/dark_all" in basemap_calls[0]["args"][0]
+        assert "World_Dark_Gray_Base" in basemap_calls[0]["args"][0]
+
+        monkeypatch.setenv("CARTO_API_KEY", "demo-key")
+        m_key = DeckGLMap(style="dark-matter", controls={})
+        key_calls = [c for c in m_key._js_calls if c["method"] == "addBasemap"]
+        assert len(key_calls) == 1
+        assert "cartocdn.com/dark_all" in key_calls[0]["args"][0]
+        assert "key=demo-key" in key_calls[0]["args"][0]
 
     def test_standalone_api_methods_present(self):
         m = DeckGLMap(controls={})

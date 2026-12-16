@@ -116,7 +116,9 @@ describe('LeafletRenderer and anywidget render', () => {
 
     expect(L.tileLayer).toHaveBeenCalledWith(
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-      expect.any(Object),
+      expect.objectContaining({
+        referrerPolicy: 'strict-origin-when-cross-origin',
+      }),
     );
     expect(L.geoJSON).toHaveBeenCalled();
     expect(L.marker).toHaveBeenCalledWith([37.8, -122.4], expect.any(Object));

@@ -154,7 +154,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     }
 
     const isScene = Boolean(this.model.get('scene'));
-    const basemap = String(this.model.get('basemap') || 'osm');
+    const basemap = String(this.model.get('basemap') || 'topo-vector');
     const ground = String(this.model.get('ground') || (isScene ? 'world-elevation' : ''));
     const webmapId = String(this.model.get('webmap_id') || '').trim();
     const center = (this.model.get('center') as [number, number]) || [0, 0];
@@ -260,7 +260,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
     super.setupModelListeners();
     const onBasemap = (): void => {
       if (!this.esriMap) return;
-      const bm = String(this.model.get('basemap') || 'osm');
+      const bm = String(this.model.get('basemap') || 'topo-vector');
       this.esriMap.basemap = bm;
     };
     this.model.on('change:basemap', onBasemap);
@@ -371,7 +371,7 @@ export class ArcGISRenderer extends BaseMapRenderer<ArcGISViewInstance> {
 
   private handleSetBasemap(args: unknown[], kwargs: Record<string, unknown>): void {
     if (!this.esriMap) return;
-    const bm = String(args[0] ?? kwargs.basemap ?? 'osm').trim();
+    const bm = String(args[0] ?? kwargs.basemap ?? 'topo-vector').trim();
     if (bm) this.esriMap.basemap = bm;
   }
 

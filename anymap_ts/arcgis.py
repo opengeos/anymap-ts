@@ -91,7 +91,7 @@ class ArcGISMap(MapWidget):
     _css = STATIC_DIR / "arcgis.css"
 
     api_key = traitlets.Unicode("").tag(sync=True)
-    basemap = traitlets.Unicode("osm").tag(sync=True)
+    basemap = traitlets.Unicode("topo-vector").tag(sync=True)
     scene = traitlets.Bool(False).tag(sync=True)
     ground = traitlets.Unicode("").tag(sync=True)
     theme = traitlets.Unicode("light").tag(sync=True)
@@ -108,7 +108,7 @@ class ArcGISMap(MapWidget):
         width: str = "100%",
         height: str = "600px",
         *,
-        basemap: str = "osm",
+        basemap: str = "topo-vector",
         scene: bool = False,
         ground: str | None = None,
         theme: str = "light",
@@ -192,7 +192,9 @@ class ArcGISMap(MapWidget):
             kwargs["heading"] = self.heading
         self.call_js_method("flyTo", float(lng), float(lat), **kwargs)
 
-    def add_basemap(self, basemap: str = "osm", **kwargs: Any) -> LayerHandle | str:
+    def add_basemap(
+        self, basemap: str = "topo-vector", **kwargs: Any
+    ) -> LayerHandle | str:
         """Set a built-in ArcGIS basemap or add an ``xyzservices`` tile layer."""
         norm = basemap.strip().lower()
         if norm in ARCGIS_PUBLIC_BASEMAPS or norm.startswith("arcgis/"):

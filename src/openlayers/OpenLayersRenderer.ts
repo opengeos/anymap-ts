@@ -390,10 +390,15 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       this.map.removeLayer(existingBasemap);
     }
 
+    const referrerPolicy =
+      (kwargs.referrerPolicy as ReferrerPolicy | undefined) ||
+      'strict-origin-when-cross-origin';
+
     const layer = new TileLayer({
       source: new XYZ({
         url: url,
         attributions: attribution ? [attribution] : undefined,
+        referrerPolicy,
       }),
       zIndex: 0,
     });
@@ -416,12 +421,17 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const minZoom = kwargs.minZoom as number ?? 0;
     const maxZoom = kwargs.maxZoom as number ?? 22;
 
+    const referrerPolicy =
+      (kwargs.referrerPolicy as ReferrerPolicy | undefined) ||
+      'strict-origin-when-cross-origin';
+
     const layer = new TileLayer({
       source: new XYZ({
         url: url,
         attributions: attribution ? [attribution] : undefined,
         minZoom: minZoom,
         maxZoom: maxZoom,
+        referrerPolicy,
       }),
       opacity: opacity,
     });

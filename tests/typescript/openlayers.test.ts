@@ -131,7 +131,11 @@ vi.mock('ol/layer/Graticule', () => ({
   }),
 }));
 vi.mock('ol/layer/Group', () => ({ default: vi.fn(function () {}) }));
-vi.mock('ol/source/XYZ', () => ({ default: vi.fn(function () {}) }));
+vi.mock('ol/source/XYZ', () => ({
+  default: vi.fn(function (opts?: any) {
+    return { ...opts };
+  }),
+}));
 vi.mock('ol/source/OSM', () => ({ default: vi.fn(function () {}) }));
 vi.mock('ol/source/TileWMS', () => ({ default: vi.fn(function () {}) }));
 vi.mock('ol/source/ImageWMS', () => ({ default: vi.fn(function () {}) }));
@@ -302,6 +306,12 @@ describe('OpenLayersRenderer', () => {
     model.trigger('change:_js_calls');
 
     expect(mockInsertAt).toHaveBeenCalledTimes(1);
+    expect(mockInsertAt.mock.calls[0][1].source).toEqual(
+      expect.objectContaining({
+        url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        referrerPolicy: 'strict-origin-when-cross-origin',
+      }),
+    );
     expect(mockOlMap.addLayer).toHaveBeenCalledTimes(2);
     expect(mockView.animate).toHaveBeenCalledWith(
       expect.objectContaining({ center: [-74.0, 40.7], zoom: 11 }),

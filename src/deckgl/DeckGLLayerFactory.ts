@@ -353,6 +353,11 @@ export function createBasemapTileLayer(
     opacity: options.opacity ?? 1,
     visible: options.visible !== false,
     pickable: false,
+    loadOptions: {
+      fetch: {
+        referrerPolicy: 'strict-origin-when-cross-origin',
+      },
+    },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     renderSubLayers: (props: any) => {
       const { boundingBox } = props.tile;

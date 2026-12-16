@@ -268,7 +268,7 @@ class MapSpec:
     """Declarative, JSON-serializable map specification."""
 
     layers: list[Layer] = field(default_factory=list)
-    basemap: str | None = "CartoDB.Positron"
+    basemap: str | None = "Esri.WorldTopoMap"
     backend: str = "auto"
     center: list[float] | tuple[float, float] | None = None
     zoom: float | None = None
@@ -298,7 +298,7 @@ class MapSpec:
         """Reconstruct a MapSpec from a dictionary."""
         return cls(
             layers=[Layer.from_dict(item) for item in (spec.get("layers") or [])],
-            basemap=spec.get("basemap", "CartoDB.Positron"),
+            basemap=spec.get("basemap", "Esri.WorldTopoMap"),
             backend=str(spec.get("backend", "auto")),
             center=list(spec["center"]) if spec.get("center") is not None else None,
             zoom=spec.get("zoom"),
@@ -594,7 +594,7 @@ def explore(
     k: int = 5,
     tooltip: bool | list[str] = True,
     popup: bool | list[str] = True,
-    basemap: str | None = "CartoDB.Positron",
+    basemap: str | None = "Esri.WorldTopoMap",
     backend: str = "auto",
     name: str = "data",
     opacity: float = 0.85,
@@ -620,7 +620,7 @@ def explore(
         k: Number of classes when classifying numeric values.
         tooltip: Show hover tooltips (``True`` for auto columns, list of column names, or ``False``).
         popup: Enable click popups (``True``, list of column names, or ``False``).
-        basemap: Basemap name (default ``"CartoDB.Positron"``; pass ``None`` for blank canvas).
+        basemap: Basemap name (default ``"Esri.WorldTopoMap"``; pass ``None`` for blank canvas).
         backend: ``"auto"``, ``"maplibre"``, ``"deckgl"``, ``"leaflet"``, ``"openlayers"``,
             ``"mapbox"``, or ``"cesium"``.
         name: Layer name.

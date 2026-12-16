@@ -167,7 +167,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const height = this.zoomToHeight(zoom);
 
     // Disable default Ion imagery (which fails in VS Code webviews due to CORS)
-    // and add OpenStreetMap as the default base layer instead.
+    // and add key-free Esri World Imagery (which also works under Colab's
+    // Referrer-Policy: no-referrer, unlike tile.openstreetmap.org).
     this.viewer = new Cesium.Viewer(container, {
       baseLayerPicker: false,
       geocoder: false,
@@ -184,11 +185,11 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     });
     this.map = this.viewer;
 
-    const osmProvider = new Cesium.UrlTemplateImageryProvider({
-      url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    const defaultImageryProvider = new Cesium.UrlTemplateImageryProvider({
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       maximumLevel: 19,
     });
-    this.viewer.imageryLayers.addImageryProvider(osmProvider);
+    this.viewer.imageryLayers.addImageryProvider(defaultImageryProvider);
 
     this.viewer.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(center[0], center[1], height),

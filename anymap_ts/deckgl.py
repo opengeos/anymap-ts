@@ -51,11 +51,16 @@ _STYLE_TO_BASEMAP: dict[str, str] = {
     "dark-matter": "CartoDB.DarkMatter",
     "dark_matter": "CartoDB.DarkMatter",
     "darkmatter": "CartoDB.DarkMatter",
+    "dark-gray": "Esri.WorldDarkGrayBase",
+    "dark_gray": "Esri.WorldDarkGrayBase",
     "positron": "CartoDB.Positron",
+    "light-gray": "Esri.WorldGrayCanvas",
+    "light_gray": "Esri.WorldGrayCanvas",
     "voyager": "CartoDB.Voyager",
     "osm": "OpenStreetMap",
     "openstreetmap": "OpenStreetMap",
     "satellite": "Esri.WorldImagery",
+    "topo": "Esri.WorldTopoMap",
 }
 
 

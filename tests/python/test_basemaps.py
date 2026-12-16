@@ -25,10 +25,33 @@ class TestGetBasemapUrl:
         url, _ = get_basemap_url("OSM")
         assert url  # Should resolve to a valid URL
 
-    def test_nested_provider(self):
-        """Should handle dot notation."""
-        url, _ = get_basemap_url("CartoDB.Positron")
-        assert url
+    def test_nested_provider(self, monkeypatch):
+        """Should handle dot notation and fall back gracefully for CARTO without API key."""
+        monkeypatch.delenv("CARTO_API_KEY", raising=False)
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            url, _ = get_basemap_url("CartoDB.Positron")
+        assert "World_Light_Gray_Base" in url
+
+    def test_carto_dark_matter_fallback_and_api_key(self, monkeypatch):
+        """CartoDB.DarkMatter falls back to Esri dark gray without key and uses CARTO with key."""
+        monkeypatch.delenv("CARTO_API_KEY", raising=False)
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            fallback_url, fallback_attr = get_basemap_url("CartoDB.DarkMatter")
+        assert "World_Dark_Gray_Base" in fallback_url
+        assert "Esri" in fallback_attr
+
+        monkeypatch.setenv("CARTO_API_KEY", "test-carto-key")
+        carto_url, _ = get_basemap_url("CartoDB.DarkMatter")
+        assert "basemaps.cartocdn.com/dark_all" in carto_url
+        assert "key=test-carto-key" in carto_url
+
+    def test_esri_dark_gray_base(self):
+        """Built-in Esri.WorldDarkGrayBase and DarkGray shortcut resolve without API key."""
+        url1, attr1 = get_basemap_url("Esri.WorldDarkGrayBase")
+        url2, _ = get_basemap_url("DarkGray")
+        assert "World_Dark_Gray_Base" in url1
+        assert url1 == url2
+        assert "Esri" in attr1
 
     def test_unknown_basemap(self):
         """Should raise error for unknown basemap."""

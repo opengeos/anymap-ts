@@ -288,6 +288,66 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
     }
   });
 
+  it('stashes pre-existing foreign window.define (e.g. Google Colab) so Dojo installs require, then bridges define', async () => {
+    const colabDefine = vi.fn();
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.define = colabDefine;
+    delete g.require;
+    try {
+      const promise = loadArcGIS({ version: '4.32', theme: 'light' });
+      const script = document.head.querySelector<HTMLScriptElement>('script[data-anymap-arcgis-sdk="1"]');
+      expect(script).not.toBeNull();
+      // Foreign `define` must be cleared before Esri's init.js executes so Dojo runs `if (!w.define)`
+      expect(g.define).toBeUndefined();
+
+      // Simulate Dojo init.js installing its own define & require
+      const dojoDefine = Object.assign(vi.fn(), { amd: { vendor: 'dojotoolkit.org' } });
+      const dojoRequire = vi.fn((_deps: string[], cb: (...mods: unknown[]) => void) => {
+        cb(...Array(20).fill({}));
+      });
+      g.define = dojoDefine;
+      g.require = dojoRequire;
+      script?.dispatchEvent(new Event('load'));
+
+      const loaded = await promise;
+      expect(dojoRequire).toHaveBeenCalledTimes(1);
+      expect(loaded).toBeDefined();
+
+      // Bridged `define` routes non-Jupyter inline calls to Dojo and `@jupyter-widgets/*` to Colab
+      const bridgedDefine = g.define as (...args: unknown[]) => unknown;
+      expect(typeof bridgedDefine).toBe('function');
+      bridgedDefine(['./Basemap'], () => ({}));
+      expect(dojoDefine).toHaveBeenCalledTimes(1);
+      expect(colabDefine).not.toHaveBeenCalled();
+
+      bridgedDefine(['@jupyter-widgets/base'], () => ({}));
+      expect(colabDefine).toHaveBeenCalledTimes(1);
+
+      script?.remove();
+    } finally {
+      delete g.define;
+      delete g.require;
+    }
+  });
+
+  it('restores foreign window.define if the ArcGIS script fails to load', async () => {
+    const colabDefine = vi.fn();
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.define = colabDefine;
+    delete g.require;
+    try {
+      const promise = loadArcGIS({ version: '4.32', theme: 'light' });
+      const script = document.head.querySelector<HTMLScriptElement>('script[data-anymap-arcgis-sdk="1"]');
+      expect(g.define).toBeUndefined();
+      script?.dispatchEvent(new Event('error'));
+      await expect(promise).rejects.toThrow(/Could not load ArcGIS Maps SDK/);
+      expect(g.define).toBe(colabDefine);
+    } finally {
+      delete g.define;
+      delete g.require;
+    }
+  });
+
   it('converts Web Mercator wkid 102100 extents to WGS84 degrees and renders custom swatch legends', async () => {
     const deg = extentToLngLatBounds({
       xmin: -13627665.27,
