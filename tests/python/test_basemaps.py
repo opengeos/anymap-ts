@@ -5,6 +5,7 @@ import pytest
 from anymap_ts.basemaps import (
     BASEMAP_SHORTCUTS,
     MAPLIBRE_STYLES,
+    get_basemap_max_zoom,
     get_basemap_names,
     get_basemap_url,
     get_maplibre_style,
@@ -25,10 +26,51 @@ class TestGetBasemapUrl:
         url, _ = get_basemap_url("OSM")
         assert url  # Should resolve to a valid URL
 
-    def test_nested_provider(self):
-        """Should handle dot notation."""
-        url, _ = get_basemap_url("CartoDB.Positron")
-        assert url
+    def test_nested_provider(self, monkeypatch):
+        """Should handle dot notation and fall back gracefully for CARTO without API key."""
+        monkeypatch.delenv("CARTO_API_KEY", raising=False)
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            url, _ = get_basemap_url("CartoDB.Positron")
+        assert "World_Light_Gray_Base" in url
+
+    def test_carto_dark_matter_fallback_and_api_key(self, monkeypatch):
+        """CartoDB.DarkMatter falls back to Esri dark gray without key and uses CARTO with key."""
+        monkeypatch.delenv("CARTO_API_KEY", raising=False)
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            fallback_url, fallback_attr = get_basemap_url("CartoDB.DarkMatter")
+        assert "World_Dark_Gray_Base" in fallback_url
+        assert "Esri" in fallback_attr
+
+        monkeypatch.setenv("CARTO_API_KEY", "test&key#1")
+        carto_url, _ = get_basemap_url("CartoDB.DarkMatter")
+        assert "basemaps.cartocdn.com/dark_all" in carto_url
+        assert "key=test%26key%231" in carto_url
+
+    def test_esri_dark_gray_base(self):
+        """Built-in Esri.WorldDarkGrayBase and DarkGray shortcut resolve without API key."""
+        url1, attr1 = get_basemap_url("Esri.WorldDarkGrayBase")
+        url2, _ = get_basemap_url("DarkGray")
+        assert "World_Dark_Gray_Base" in url1
+        assert url1 == url2
+        assert "Esri" in attr1
+        assert get_basemap_max_zoom("Esri.WorldDarkGrayBase") == 16
+        assert get_basemap_max_zoom("Esri.WorldGrayCanvas") == 16
+
+    def test_carto_only_labels_fallback_uses_transparent_reference_layers(
+        self, monkeypatch
+    ):
+        """OnlyLabels CARTO variants fall back to transparent Esri reference layers."""
+        monkeypatch.delenv("CARTO_API_KEY", raising=False)
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            pos_url, _ = get_basemap_url("CartoDB.PositronOnlyLabels")
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            voy_url, _ = get_basemap_url("CartoDB.VoyagerOnlyLabels")
+        with pytest.warns(UserWarning, match="CARTO_API_KEY"):
+            dark_url, _ = get_basemap_url("CartoDB.DarkMatterOnlyLabels")
+        assert "World_Light_Gray_Reference" in pos_url
+        assert "World_Light_Gray_Reference" in voy_url
+        assert "World_Dark_Gray_Reference" in dark_url
+        assert get_basemap_max_zoom("CartoDB.DarkMatter") == 16
 
     def test_unknown_basemap(self):
         """Should raise error for unknown basemap."""

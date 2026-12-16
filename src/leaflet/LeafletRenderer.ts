@@ -12,7 +12,11 @@ type Marker = L.Marker;
 type Popup = L.Popup;
 type GeoJSON = L.GeoJSON;
 type Control = L.Control;
-import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  BaseMapRenderer,
+  DEFAULT_TILE_REFERRER_POLICY,
+  resolveTileReferrerPolicy,
+} from '../core/BaseMapRenderer';
 import {
   AnymapLayerControl,
   type LayerControlEntry,
@@ -25,6 +29,10 @@ import { escapeHtml, renderSafeHtml, sanitizeCssColor } from '../utils/html';
 import type { MapWidgetModel } from '../types/anywidget';
 import type { ControlPosition } from '../types/leaflet';
 import type { Feature, FeatureCollection } from 'geojson';
+
+function resolveReferrerPolicy(value: unknown): L.ReferrerPolicy {
+  return resolveTileReferrerPolicy(value) as L.ReferrerPolicy;
+}
 
 /**
  * Leaflet map renderer.
@@ -275,8 +283,15 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const minZoom = (kwargs.minZoom as number) || 0;
     const maxZoom = (kwargs.maxZoom as number) || 22;
     const opacity = (kwargs.opacity as number) ?? 1;
+    const referrerPolicy = resolveReferrerPolicy(kwargs.referrerPolicy);
 
-    const tileLayer = L.tileLayer(url, { attribution, minZoom, maxZoom, opacity });
+    const tileLayer = L.tileLayer(url, {
+      attribution,
+      minZoom,
+      maxZoom,
+      opacity,
+      referrerPolicy,
+    });
     tileLayer.addTo(this.map);
     this.layersMap.set(name, tileLayer);
     this.registerLayerMeta(name, 'raster', 'Tile', undefined, opacity);
@@ -313,6 +328,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       styles,
       version,
       uppercase,
+      referrerPolicy: resolveReferrerPolicy(kwargs.referrerPolicy),
     };
 
     if (crs) {
@@ -354,7 +370,18 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       }
     });
 
-    const tileLayer = L.tileLayer(url, { attribution, maxZoom: 22 });
+    const referrerPolicy = resolveReferrerPolicy(kwargs.referrerPolicy);
+    const rawMaxNativeZoom = kwargs.maxNativeZoom ?? kwargs.max_native_zoom;
+    const maxNativeZoom =
+      typeof rawMaxNativeZoom === 'number' && Number.isFinite(rawMaxNativeZoom)
+        ? rawMaxNativeZoom
+        : undefined;
+    const tileLayer = L.tileLayer(url, {
+      attribution,
+      maxZoom: 22,
+      ...(maxNativeZoom !== undefined ? { maxNativeZoom } : {}),
+      referrerPolicy,
+    });
     tileLayer.addTo(this.map);
     tileLayer.bringToBack();
     this.layersMap.set(basemapId, tileLayer);
@@ -1737,7 +1764,9 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
             dragging: false,
             scrollWheelZoom: false,
           });
-          L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(mini);
+          L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            referrerPolicy: DEFAULT_TILE_REFERRER_POLICY as L.ReferrerPolicy,
+          }).addTo(mini);
           const syncMini = () => {
             mini.setView(mainMap.getCenter(), Math.max(0, mainMap.getZoom() + zoomOffset), { animate: false });
           };

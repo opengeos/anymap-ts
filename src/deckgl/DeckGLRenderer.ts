@@ -951,6 +951,7 @@ export class DeckGLRenderer extends BaseMapRenderer<Deck<View>> {
       minZoom: (kwargs.minZoom as number) ?? 0,
       maxZoom: (kwargs.maxZoom as number) ?? 19,
       tileSize: (kwargs.tileSize as number) ?? 256,
+      referrerPolicy: kwargs.referrerPolicy as ReferrerPolicy | undefined,
     });
 
     this.basemapEntries.set(id, {

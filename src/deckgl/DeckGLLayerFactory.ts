@@ -6,6 +6,7 @@
  */
 
 import { COORDINATE_SYSTEM, type CoordinateSystem, type Layer } from '@deck.gl/core';
+import { resolveTileReferrerPolicy } from '../core/BaseMapRenderer';
 import {
   ArcLayer,
   BitmapLayer,
@@ -340,9 +341,11 @@ export function createBasemapTileLayer(
     maxZoom?: number;
     tileSize?: number;
     maxRequests?: number;
+    referrerPolicy?: ReferrerPolicy;
   } = {},
 ): Layer {
   const expanded = expandTileUrls(url);
+  const referrerPolicy = resolveTileReferrerPolicy(options.referrerPolicy);
   return new TileLayer({
     id,
     data: expanded,
@@ -353,6 +356,15 @@ export function createBasemapTileLayer(
     opacity: options.opacity ?? 1,
     visible: options.visible !== false,
     pickable: false,
+    // Place fetch options under `core.fetch` so deck.gl merges the tile AbortSignal
+    // instead of top-level `fetch` shadowing `core.fetch`.
+    loadOptions: {
+      core: {
+        fetch: {
+          referrerPolicy,
+        },
+      },
+    },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     renderSubLayers: (props: any) => {
       const { boundingBox } = props.tile;

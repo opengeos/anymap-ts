@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import pathlib
 import re
 
@@ -98,6 +99,36 @@ def test_all_docs_notebooks_are_discovered_and_in_nav() -> None:
 
     assert not undiscovered, f"Notebooks missed by convert_notebooks.py: {undiscovered}"
     assert not not_in_nav, f"Notebooks missing from zensical.toml nav: {not_in_nav}"
+
+
+COLAB_BADGE_LINK_RE = re.compile(
+    r"\[!\[[^\]]*\]\(https://colab\.research\.google\.com/assets/colab-badge\.svg\)\]\(([^)\s]+)\)"
+)
+
+
+def test_all_docs_notebooks_have_colab_badges() -> None:
+    """Every docs example notebook must include a Colab badge pointing to itself."""
+    missing: list[str] = []
+    for nb_path in sorted(DOCS_DIR.rglob("*.ipynb")):
+        if ".ipynb_checkpoints" in nb_path.parts:
+            continue
+        rel = nb_path.relative_to(REPO_ROOT).as_posix()
+        expected_url = f"https://colab.research.google.com/github/opengeos/anymap-ts/blob/main/{rel}"
+        data = json.loads(nb_path.read_text(encoding="utf-8"))
+        matched = False
+        for cell in data.get("cells", []):
+            if cell.get("cell_type") != "markdown":
+                continue
+            src = "".join(cell.get("source", []))
+            if any(
+                m.group(1) == expected_url for m in COLAB_BADGE_LINK_RE.finditer(src)
+            ):
+                matched = True
+                break
+        if not matched:
+            missing.append(rel)
+
+    assert not missing, f"Notebooks missing matching Colab badge: {missing}"
 
 
 def test_relative_links_in_handwritten_docs_resolve() -> None:

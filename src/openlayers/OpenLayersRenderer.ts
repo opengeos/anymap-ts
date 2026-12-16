@@ -42,7 +42,10 @@ import { click } from 'ol/events/condition';
 import { unByKey } from 'ol/Observable';
 import type { EventsKey } from 'ol/events';
 
-import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  BaseMapRenderer,
+  resolveTileReferrerPolicy,
+} from '../core/BaseMapRenderer';
 import {
   AnymapLayerControl,
   type LayerControlEntry,
@@ -390,10 +393,19 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
       this.map.removeLayer(existingBasemap);
     }
 
+    const referrerPolicy = resolveTileReferrerPolicy(kwargs.referrerPolicy);
+    const rawMaxZoom = kwargs.maxZoom ?? kwargs.max_zoom;
+    const maxZoom =
+      typeof rawMaxZoom === 'number' && Number.isFinite(rawMaxZoom)
+        ? rawMaxZoom
+        : undefined;
+
     const layer = new TileLayer({
       source: new XYZ({
         url: url,
         attributions: attribution ? [attribution] : undefined,
+        ...(maxZoom !== undefined ? { maxZoom } : {}),
+        referrerPolicy,
       }),
       zIndex: 0,
     });
@@ -416,12 +428,15 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const minZoom = kwargs.minZoom as number ?? 0;
     const maxZoom = kwargs.maxZoom as number ?? 22;
 
+    const referrerPolicy = resolveTileReferrerPolicy(kwargs.referrerPolicy);
+
     const layer = new TileLayer({
       source: new XYZ({
         url: url,
         attributions: attribution ? [attribution] : undefined,
         minZoom: minZoom,
         maxZoom: maxZoom,
+        referrerPolicy,
       }),
       opacity: opacity,
     });
