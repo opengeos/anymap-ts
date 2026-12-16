@@ -18,6 +18,17 @@ CUSTOM_BASEMAPS: dict[str, tuple[str, str]] = {
         "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
         "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ",
     ),
+    "Esri.WorldLightGrayReference": (
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ",
+    ),
+}
+
+# Native maximum tile zoom for built-in custom providers
+CUSTOM_BASEMAP_MAX_ZOOMS: dict[str, int] = {
+    "Esri.WorldDarkGrayBase": 16,
+    "Esri.WorldDarkGrayReference": 16,
+    "Esri.WorldLightGrayReference": 16,
 }
 
 # Key-free fallbacks when CARTO raster basemaps are requested without CARTO_API_KEY
@@ -27,10 +38,60 @@ _CARTO_RASTER_FALLBACKS: dict[str, str] = {
     "CartoDB.DarkMatterOnlyLabels": "Esri.WorldDarkGrayReference",
     "CartoDB.Positron": "Esri.WorldGrayCanvas",
     "CartoDB.PositronNoLabels": "Esri.WorldGrayCanvas",
+    "CartoDB.PositronOnlyLabels": "Esri.WorldLightGrayReference",
     "CartoDB.Voyager": "Esri.WorldStreetMap",
     "CartoDB.VoyagerLabelsUnder": "Esri.WorldStreetMap",
     "CartoDB.VoyagerNoLabels": "Esri.WorldStreetMap",
+    "CartoDB.VoyagerOnlyLabels": "Esri.WorldLightGrayReference",
 }
+
+
+def _carto_fallback_name(resolved_name: str) -> str:
+    """Choose the matching key-free Esri fallback for a CARTO raster basemap."""
+    if resolved_name in _CARTO_RASTER_FALLBACKS:
+        return _CARTO_RASTER_FALLBACKS[resolved_name]
+    lower = resolved_name.lower()
+    if "onlylabels" in lower:
+        return (
+            "Esri.WorldDarkGrayReference"
+            if "dark" in lower
+            else "Esri.WorldLightGrayReference"
+        )
+    if "dark" in lower:
+        return "Esri.WorldDarkGrayBase"
+    return "Esri.WorldGrayCanvas"
+
+
+def _warn_and_resolve_carto_fallback(resolved_name: str) -> tuple[str, str]:
+    """Warn once and return the key-free Esri fallback URL and attribution."""
+    fallback_name = _carto_fallback_name(resolved_name)
+    warnings.warn(
+        f"CARTO raster basemap {resolved_name!r} now requires a CARTO API key "
+        f"(https://carto.com/basemaps/apikey). Set the CARTO_API_KEY environment "
+        f"variable to use CARTO raster tiles; falling back to {fallback_name!r}.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return get_basemap_url(fallback_name)
+
+
+def _lookup_xyz_provider(resolved_name: str):
+    """Look up a tile provider in ``xyzservices.providers`` by dotted name."""
+    parts = resolved_name.split(".")
+    provider = xyz
+    for part in parts:
+        if not part or part.startswith("_"):
+            raise ValueError(f"Unknown basemap: {resolved_name}")
+        provider = getattr(provider, part, None)
+        if provider is None:
+            raise ValueError(f"Unknown basemap: {resolved_name}")
+
+    build_url = getattr(provider, "build_url", None)
+    if not callable(build_url):
+        raise ValueError(
+            f"Unknown basemap: {resolved_name!r} is a provider group, not a tile provider"
+        )
+    return provider
 
 
 def _is_carto_raster_url(url: str) -> bool:
@@ -48,6 +109,39 @@ def _append_carto_api_key(url: str, api_key: str) -> str:
     return f"{url}{sep}key={api_key}"
 
 
+def get_basemap_max_zoom(name: str, *, api_key: str | None = None) -> int | None:
+    """Return the native maximum tile zoom level for a named basemap, if known.
+
+    Args:
+        name: Basemap provider name or shortcut.
+        api_key: Optional CARTO API key (also reads ``CARTO_API_KEY``).
+
+    Returns:
+        Native maximum zoom level, or ``None`` if not specified or unknown.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return None
+    resolved_name = BASEMAP_SHORTCUTS.get(name, name)
+    if resolved_name in CUSTOM_BASEMAP_MAX_ZOOMS:
+        return CUSTOM_BASEMAP_MAX_ZOOMS[resolved_name]
+    if resolved_name in _CARTO_RASTER_FALLBACKS or resolved_name.startswith("CartoDB."):
+        carto_key = (
+            api_key if api_key is not None else os.environ.get("CARTO_API_KEY", "")
+        ).strip()
+        if not carto_key:
+            try:
+                _lookup_xyz_provider(resolved_name)
+            except ValueError:
+                return None
+            return get_basemap_max_zoom(_carto_fallback_name(resolved_name))
+    try:
+        provider = _lookup_xyz_provider(resolved_name)
+    except ValueError:
+        return None
+    max_zoom = provider.get("max_zoom")
+    return int(max_zoom) if isinstance(max_zoom, (int, float)) else None
+
+
 def get_basemap_url(name: str, *, api_key: str | None = None) -> tuple[str, str]:
     """Get tile URL and attribution for a named basemap.
 
@@ -56,6 +150,13 @@ def get_basemap_url(name: str, *, api_key: str | None = None) -> tuple[str, str]
             "Esri.WorldDarkGrayBase", "CartoDB.Positron").
         api_key: Optional provider API key (for CARTO raster basemaps, also
             reads ``CARTO_API_KEY`` from the environment).
+
+    Security note:
+        When ``CARTO_API_KEY`` (or ``api_key``) is supplied, the key is appended
+        to the returned tile URL and passed to frontend widget calls, which are
+        stored in synced ipywidgets state during live sessions. HTML and dict
+        exports redact ``key=`` query parameters automatically, but clear
+        notebook widget state/outputs before committing ``.ipynb`` files.
 
     Returns:
         Tuple of (tile_url, attribution)
@@ -71,21 +172,7 @@ def get_basemap_url(name: str, *, api_key: str | None = None) -> tuple[str, str]
     if resolved_name in CUSTOM_BASEMAPS:
         return CUSTOM_BASEMAPS[resolved_name]
 
-    # Handle dot notation for nested providers
-    parts = resolved_name.split(".")
-    provider = xyz
-    for part in parts:
-        if not part or part.startswith("_"):
-            raise ValueError(f"Unknown basemap: {resolved_name}")
-        provider = getattr(provider, part, None)
-        if provider is None:
-            raise ValueError(f"Unknown basemap: {resolved_name}")
-
-    build_url = getattr(provider, "build_url", None)
-    if not callable(build_url):
-        raise ValueError(
-            f"Unknown basemap: {resolved_name!r} is a provider group, not a tile provider"
-        )
+    provider = _lookup_xyz_provider(resolved_name)
 
     carto_key = (
         api_key if api_key is not None else os.environ.get("CARTO_API_KEY", "")
@@ -95,49 +182,19 @@ def get_basemap_url(name: str, *, api_key: str | None = None) -> tuple[str, str]
     # since newer xyzservices releases emit their own warning inside build_url().
     if resolved_name in _CARTO_RASTER_FALLBACKS or resolved_name.startswith("CartoDB."):
         if not carto_key:
-            fallback_name = _CARTO_RASTER_FALLBACKS.get(
-                resolved_name,
-                (
-                    "Esri.WorldDarkGrayBase"
-                    if "dark" in resolved_name.lower()
-                    else "Esri.WorldGrayCanvas"
-                ),
-            )
-            warnings.warn(
-                f"CARTO raster basemap {resolved_name!r} now requires a CARTO API key "
-                f"(https://carto.com/basemaps/apikey). Set the CARTO_API_KEY environment "
-                f"variable to use CARTO raster tiles; falling back to {fallback_name!r}.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return get_basemap_url(fallback_name)
+            return _warn_and_resolve_carto_fallback(resolved_name)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            url = build_url()
+            url = provider.build_url()
     else:
-        url = build_url()
+        url = provider.build_url()
     attribution = provider.get("attribution", "")
 
     if _is_carto_raster_url(url):
         if carto_key:
             url = _append_carto_api_key(url, carto_key)
         else:
-            fallback_name = _CARTO_RASTER_FALLBACKS.get(
-                resolved_name,
-                (
-                    "Esri.WorldDarkGrayBase"
-                    if "dark" in resolved_name.lower()
-                    else "Esri.WorldGrayCanvas"
-                ),
-            )
-            warnings.warn(
-                f"CARTO raster basemap {resolved_name!r} now requires a CARTO API key "
-                f"(https://carto.com/basemaps/apikey). Set the CARTO_API_KEY environment "
-                f"variable to use CARTO raster tiles; falling back to {fallback_name!r}.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return get_basemap_url(fallback_name)
+            return _warn_and_resolve_carto_fallback(resolved_name)
 
     return url, attribution
 
@@ -174,6 +231,7 @@ BASEMAP_SHORTCUTS: dict[str, str] = {
     "Esri.WorldGrayCanvas": "Esri.WorldGrayCanvas",
     "Esri.WorldDarkGrayBase": "Esri.WorldDarkGrayBase",
     "Esri.WorldDarkGrayReference": "Esri.WorldDarkGrayReference",
+    "Esri.WorldLightGrayReference": "Esri.WorldLightGrayReference",
     "Satellite": "Esri.WorldImagery",
     "Topo": "Esri.WorldTopoMap",
     "Streets": "Esri.WorldStreetMap",

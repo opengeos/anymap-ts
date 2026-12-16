@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import traitlets
 
 from .base import MapWidget, _redact_calls, _redact_sensitive_mapping
-from .basemaps import get_basemap_url
+from .basemaps import get_basemap_max_zoom, get_basemap_url
 from .handles import LayerHandle
 from .mixins import DataPipelineMixin, GLDeckOverlayMixin
 from .namespaces import DeckGLControlsNamespace, DeckGLNamespace
@@ -381,11 +381,20 @@ class DeckGLMap(DataPipelineMixin, GLDeckOverlayMixin, OGCMixin, MapWidget):
         self._validate_opacity(opacity)
         try:
             url, default_attribution = get_basemap_url(basemap)
+            native_max_zoom = get_basemap_max_zoom(basemap)
         except (ValueError, KeyError, AttributeError) as exc:
             if "{z}" not in basemap and "://" not in basemap:
                 raise ValueError(f"Unknown basemap {basemap!r}") from exc
             url = basemap
             default_attribution = ""
+            native_max_zoom = None
+
+        if (
+            native_max_zoom is not None
+            and "maxZoom" not in kwargs
+            and "max_zoom" not in kwargs
+        ):
+            kwargs["maxZoom"] = native_max_zoom
 
         label = name or basemap
         layer_id = f"basemap-{label}"

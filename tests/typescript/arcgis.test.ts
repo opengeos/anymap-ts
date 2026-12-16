@@ -313,7 +313,8 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
       expect(dojoRequire).toHaveBeenCalledTimes(1);
       expect(loaded).toBeDefined();
 
-      // Bridged `define` routes non-Jupyter inline calls to Dojo and `@jupyter-widgets/*` to Colab
+      // Bridged `define` routes Esri/Dojo deps to Dojo and arbitrary third-party
+      // inline AMD calls (e.g. Colab widgets, Plotly) to the host `define`.
       const bridgedDefine = g.define as (...args: unknown[]) => unknown;
       expect(typeof bridgedDefine).toBe('function');
       bridgedDefine(['./Basemap'], () => ({}));
@@ -323,6 +324,10 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
       bridgedDefine(['@jupyter-widgets/base'], () => ({}));
       expect(colabDefine).toHaveBeenCalledTimes(1);
 
+      bridgedDefine(['plotly'], () => ({}));
+      expect(colabDefine).toHaveBeenCalledTimes(2);
+      expect(dojoDefine).toHaveBeenCalledTimes(1);
+
       script?.remove();
     } finally {
       delete g.define;
@@ -330,7 +335,62 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
     }
   });
 
-  it('restores foreign window.define if the ArcGIS script fails to load', async () => {
+  it('preserves host RequireJS properties (config, toUrl) on bridged window.require', async () => {
+    const configFn = vi.fn();
+    const toUrlFn = vi.fn((p: string) => `/static/${p}`);
+    const hostRequire = Object.assign(vi.fn(), { config: configFn, toUrl: toUrlFn });
+    const hostDefine = Object.assign(vi.fn(), { amd: { jQuery: true } });
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.require = hostRequire;
+    g.define = hostDefine;
+    try {
+      const promise = loadArcGIS({ version: '4.32', theme: 'light' });
+      const script = document.head.querySelector<HTMLScriptElement>('script[data-anymap-arcgis-sdk="1"]');
+      const dojoDefine = Object.assign(vi.fn(), { amd: { vendor: 'dojotoolkit.org' } });
+      const dojoRequire = vi.fn((_deps: string[], cb: (...mods: unknown[]) => void) => {
+        cb(...Array(20).fill({}));
+      });
+      g.define = dojoDefine;
+      g.require = dojoRequire;
+      script?.dispatchEvent(new Event('load'));
+      await promise;
+
+      const bridgedReq = g.require as Record<string, unknown>;
+      expect(bridgedReq.config).toBe(configFn);
+      expect(bridgedReq.toUrl).toBe(toUrlFn);
+      script?.remove();
+    } finally {
+      delete g.define;
+      delete g.require;
+    }
+  });
+
+  it('waits on an existing host-inserted ArcGIS script without inserting a duplicate', async () => {
+    const hostScript = document.createElement('script');
+    hostScript.src = 'https://js.arcgis.com/4.32/';
+    document.head.appendChild(hostScript);
+    const g = globalThis as unknown as Record<string, unknown>;
+    try {
+      const promise = loadArcGIS({ version: '4.32', theme: 'light' });
+      const scripts = document.querySelectorAll('script[src^="https://js.arcgis.com/"]');
+      expect(scripts.length).toBe(1);
+
+      const dojoRequire = vi.fn((_deps: string[], cb: (...mods: unknown[]) => void) => {
+        cb(...Array(20).fill({}));
+      });
+      g.require = dojoRequire;
+      hostScript.dispatchEvent(new Event('load'));
+
+      const loaded = await promise;
+      expect(loaded).toBeDefined();
+      expect(dojoRequire).toHaveBeenCalledTimes(1);
+    } finally {
+      hostScript.remove();
+      delete g.require;
+    }
+  });
+
+  it('restores foreign window.define if the ArcGIS script fails to load or append throws', async () => {
     const colabDefine = vi.fn();
     const g = globalThis as unknown as Record<string, unknown>;
     g.define = colabDefine;
@@ -342,6 +402,14 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
       script?.dispatchEvent(new Event('error'));
       await expect(promise).rejects.toThrow(/Could not load ArcGIS Maps SDK/);
       expect(g.define).toBe(colabDefine);
+
+      // Verify appendChild throwing also restores globals and does not poison cache
+      const appendSpy = vi.spyOn(document.head, 'appendChild').mockImplementationOnce(() => {
+        throw new Error('CSP blocked append');
+      });
+      await expect(loadArcGIS({ version: '4.32', theme: 'light' })).rejects.toThrow(/CSP blocked append/);
+      expect(g.define).toBe(colabDefine);
+      appendSpy.mockRestore();
     } finally {
       delete g.define;
       delete g.require;

@@ -179,6 +179,18 @@ describe('DeckGLLayerFactory helpers', () => {
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     );
     expect(basemap.id).toBe('basemap-osm');
+    expect((basemap.props as any).loadOptions).toEqual({
+      core: { fetch: { referrerPolicy: 'strict-origin-when-cross-origin' } },
+    });
+
+    const customPolicyBasemap = createBasemapTileLayer(
+      'basemap-private',
+      'https://tiles.example.com/{z}/{x}/{y}.png',
+      { referrerPolicy: 'no-referrer' },
+    );
+    expect((customPolicyBasemap.props as any).loadOptions).toEqual({
+      core: { fetch: { referrerPolicy: 'no-referrer' } },
+    });
 
     const scatter = createDeckLayer('ScatterplotLayer', {
       id: 'pts',

@@ -393,11 +393,17 @@ export class OpenLayersRenderer extends BaseMapRenderer<OLMap> {
     const referrerPolicy =
       (kwargs.referrerPolicy as ReferrerPolicy | undefined) ||
       'strict-origin-when-cross-origin';
+    const rawMaxZoom = kwargs.maxZoom ?? kwargs.max_zoom;
+    const maxZoom =
+      typeof rawMaxZoom === 'number' && Number.isFinite(rawMaxZoom)
+        ? rawMaxZoom
+        : undefined;
 
     const layer = new TileLayer({
       source: new XYZ({
         url: url,
         attributions: attribution ? [attribution] : undefined,
+        ...(maxZoom !== undefined ? { maxZoom } : {}),
         referrerPolicy,
       }),
       zIndex: 0,

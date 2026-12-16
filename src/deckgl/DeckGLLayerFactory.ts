@@ -340,9 +340,12 @@ export function createBasemapTileLayer(
     maxZoom?: number;
     tileSize?: number;
     maxRequests?: number;
+    referrerPolicy?: ReferrerPolicy;
   } = {},
 ): Layer {
   const expanded = expandTileUrls(url);
+  const referrerPolicy: ReferrerPolicy =
+    options.referrerPolicy ?? 'strict-origin-when-cross-origin';
   return new TileLayer({
     id,
     data: expanded,
@@ -353,9 +356,13 @@ export function createBasemapTileLayer(
     opacity: options.opacity ?? 1,
     visible: options.visible !== false,
     pickable: false,
+    // Place fetch options under `core.fetch` so deck.gl merges the tile AbortSignal
+    // instead of top-level `fetch` shadowing `core.fetch`.
     loadOptions: {
-      fetch: {
-        referrerPolicy: 'strict-origin-when-cross-origin',
+      core: {
+        fetch: {
+          referrerPolicy,
+        },
       },
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

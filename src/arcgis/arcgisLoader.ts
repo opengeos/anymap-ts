@@ -14,6 +14,9 @@ const LOAD_KEY = Symbol.for('anymap-ts.arcgis.loader');
 const PRELOADED_KEY = Symbol.for('anymap-ts.arcgis.modules');
 const DOJO_REQUIRE_KEY = Symbol.for('anymap-ts.arcgis.dojoRequire');
 const DOJO_DEFINE_KEY = Symbol.for('anymap-ts.arcgis.dojoDefine');
+const DOJO_ACTIVE_DEPTH_KEY = Symbol.for('anymap-ts.arcgis.dojoActiveDepth');
+
+const SCRIPT_LOAD_TIMEOUT_MS = 30_000;
 
 type AmdRequireFn = ((
   deps: string[],
@@ -31,6 +34,7 @@ interface LoaderGlobals {
   [PRELOADED_KEY]?: ArcGISModules;
   [DOJO_REQUIRE_KEY]?: AmdRequireFn;
   [DOJO_DEFINE_KEY]?: AmdDefineFn;
+  [DOJO_ACTIVE_DEPTH_KEY]?: number;
   require?: AmdRequireFn;
   define?: AmdDefineFn;
 }
@@ -69,16 +73,24 @@ function setGlobalProperty(
   }
 }
 
-function containsJupyterWidgetDep(args: unknown[]): boolean {
-  const checkList = (candidate: unknown): boolean =>
-    Array.isArray(candidate) &&
-    candidate.some(
-      (item) => typeof item === 'string' && item.startsWith('@jupyter-widgets/'),
-    );
-  return checkList(args[0]) || checkList(args[1]);
+const ESRI_OR_DOJO_MID_RE = /^(?:esri|dojo|dojox|dijit|@arcgis|\.\.?)\//;
+
+function isDojoModuleId(id: unknown): boolean {
+  return typeof id === 'string' && ESRI_OR_DOJO_MID_RE.test(id);
 }
 
-function shouldRouteDefineToDojo(args: unknown[]): boolean {
+function isDojoCachedDepString(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  if (ESRI_OR_DOJO_MID_RE.test(value)) return true;
+  // Esri's built init.js uses space-separated dependency lists like
+  // `"require ./config ./kernel"` or `"exports ../config ./arrayUtils"`.
+  if (value.includes(' ')) {
+    return value.split(/\s+/).some((tok) => ESRI_OR_DOJO_MID_RE.test(tok));
+  }
+  return false;
+}
+
+function shouldRouteDefineToDojo(args: unknown[], page: LoaderGlobals): boolean {
   const currentScript =
     typeof document !== 'undefined'
       ? (document.currentScript as HTMLScriptElement | null)
@@ -87,10 +99,25 @@ function shouldRouteDefineToDojo(args: unknown[]): boolean {
   if (src) {
     return src.startsWith('https://js.arcgis.com/');
   }
-  if (containsJupyterWidgetDep(args)) {
-    return false;
+  // When `document.currentScript` has no `src` (inline evaluation or cached module
+  // factory inside `init.js`), route to Dojo only while Dojo `require()` is on the
+  // call stack or when the module/dependency IDs explicitly reference Esri/Dojo paths.
+  // Third-party notebook AMD modules (e.g. Colab widgets, Plotly, Vega) fall through
+  // to the host page's `prevDefine`.
+  if ((page[DOJO_ACTIVE_DEPTH_KEY] ?? 0) > 0) {
+    return true;
   }
-  return true;
+  const first = args[0];
+  if (isDojoCachedDepString(first)) {
+    return true;
+  }
+  if (Array.isArray(first) && first.some(isDojoModuleId)) {
+    return true;
+  }
+  if (typeof first === 'string' && Array.isArray(args[1]) && args[1].some(isDojoModuleId)) {
+    return true;
+  }
+  return false;
 }
 
 function shouldRouteRequireToDojo(args: unknown[]): boolean {
@@ -106,16 +133,43 @@ function shouldRouteRequireToDojo(args: unknown[]): boolean {
   return isEsriId(first);
 }
 
+function copyFunctionProperties(target: unknown, sources: unknown[]): void {
+  for (const src of sources) {
+    if (!src || (typeof src !== 'function' && typeof src !== 'object')) continue;
+    for (const key of Object.getOwnPropertyNames(src)) {
+      if (key === 'length' || key === 'name' || key === 'prototype') continue;
+      const desc = Object.getOwnPropertyDescriptor(src, key);
+      if (!desc) continue;
+      try {
+        Object.defineProperty(target, key, desc);
+      } catch {
+        // Ignore non-configurable properties
+      }
+    }
+  }
+}
+
+function invokeDojoRequire<T>(page: LoaderGlobals, fn: () => T): T {
+  page[DOJO_ACTIVE_DEPTH_KEY] = (page[DOJO_ACTIVE_DEPTH_KEY] ?? 0) + 1;
+  try {
+    return fn();
+  } finally {
+    page[DOJO_ACTIVE_DEPTH_KEY] = Math.max(0, (page[DOJO_ACTIVE_DEPTH_KEY] ?? 1) - 1);
+  }
+}
+
 function createBridgedDefine(
   dojoDefine: AmdDefineFn,
   prevDefine: AmdDefineFn,
+  page: LoaderGlobals,
 ): AmdDefineFn {
   const bridged: AmdDefineFn = function (this: unknown, ...args: unknown[]): unknown {
-    if (shouldRouteDefineToDojo(args)) {
+    if (shouldRouteDefineToDojo(args, page)) {
       return dojoDefine.apply(this, args);
     }
     return prevDefine.apply(this, args);
   };
+  copyFunctionProperties(bridged, [dojoDefine, prevDefine]);
   bridged.amd = dojoDefine.amd ?? prevDefine.amd ?? { vendor: 'dojotoolkit.org' };
   return bridged;
 }
@@ -123,13 +177,17 @@ function createBridgedDefine(
 function createBridgedRequire(
   dojoRequire: AmdRequireFn,
   prevRequire: AmdRequireFn,
+  page: LoaderGlobals,
 ): AmdRequireFn {
   const bridged = function (this: unknown, ...args: unknown[]): unknown {
     if (shouldRouteRequireToDojo(args)) {
-      return dojoRequire.apply(this, args);
+      return invokeDojoRequire(page, () => dojoRequire.apply(this, args));
     }
     return prevRequire.apply(this, args);
   };
+  // Copy Dojo properties first, then host RequireJS properties (config, toUrl,
+  // specified, etc.) so classic Jupyter/RequireJS callers keep working.
+  copyFunctionProperties(bridged, [dojoRequire, prevRequire]);
   return bridged as AmdRequireFn;
 }
 
@@ -190,60 +248,65 @@ function ensureCss(cssUrl: string): void {
   document.head.appendChild(link);
 }
 
-function requireArcGISModules(amdRequire: NonNullable<LoaderGlobals['require']>): Promise<ArcGISModules> {
+function requireArcGISModules(
+  amdRequire: NonNullable<LoaderGlobals['require']>,
+  page: LoaderGlobals,
+): Promise<ArcGISModules> {
   return new Promise<ArcGISModules>((resolve, reject) => {
     try {
-      amdRequire(
-        REQUIRED_AMD_MODULES,
-        (
-          esriConfig,
-          Map,
-          WebMap,
-          WebScene,
-          MapView,
-          SceneView,
-          GeoJSONLayer,
-          FeatureLayer,
-          MapImageLayer,
-          TileLayer,
-          WebTileLayer,
-          WMSLayer,
-          VectorTileLayer,
-          GraphicsLayer,
-          Graphic,
-          Legend,
-          LayerList,
-          BasemapGallery,
-          Search,
-          Expand,
-        ) => {
-          resolve({
-            esriConfig: esriConfig as ArcGISModules['esriConfig'],
-            Map: Map as ArcGISModules['Map'],
-            WebMap: WebMap as ArcGISModules['WebMap'],
-            WebScene: WebScene as ArcGISModules['WebScene'],
-            MapView: MapView as ArcGISModules['MapView'],
-            SceneView: SceneView as ArcGISModules['SceneView'],
-            GeoJSONLayer: GeoJSONLayer as ArcGISModules['GeoJSONLayer'],
-            FeatureLayer: FeatureLayer as ArcGISModules['FeatureLayer'],
-            MapImageLayer: MapImageLayer as ArcGISModules['MapImageLayer'],
-            TileLayer: TileLayer as ArcGISModules['TileLayer'],
-            WebTileLayer: WebTileLayer as ArcGISModules['WebTileLayer'],
-            WMSLayer: WMSLayer as ArcGISModules['WMSLayer'],
-            VectorTileLayer: VectorTileLayer as ArcGISModules['VectorTileLayer'],
-            GraphicsLayer: GraphicsLayer as ArcGISModules['GraphicsLayer'],
-            Graphic: Graphic as ArcGISModules['Graphic'],
-            Legend: Legend as ArcGISModules['Legend'],
-            LayerList: LayerList as ArcGISModules['LayerList'],
-            BasemapGallery: BasemapGallery as ArcGISModules['BasemapGallery'],
-            Search: Search as ArcGISModules['Search'],
-            Expand: Expand as ArcGISModules['Expand'],
-          });
-        },
-        (err: unknown) => {
-          reject(err instanceof Error ? err : new Error(String(err)));
-        },
-      );
+      invokeDojoRequire(page, () => {
+        amdRequire(
+          REQUIRED_AMD_MODULES,
+          (
+            esriConfig,
+            Map,
+            WebMap,
+            WebScene,
+            MapView,
+            SceneView,
+            GeoJSONLayer,
+            FeatureLayer,
+            MapImageLayer,
+            TileLayer,
+            WebTileLayer,
+            WMSLayer,
+            VectorTileLayer,
+            GraphicsLayer,
+            Graphic,
+            Legend,
+            LayerList,
+            BasemapGallery,
+            Search,
+            Expand,
+          ) => {
+            resolve({
+              esriConfig: esriConfig as ArcGISModules['esriConfig'],
+              Map: Map as ArcGISModules['Map'],
+              WebMap: WebMap as ArcGISModules['WebMap'],
+              WebScene: WebScene as ArcGISModules['WebScene'],
+              MapView: MapView as ArcGISModules['MapView'],
+              SceneView: SceneView as ArcGISModules['SceneView'],
+              GeoJSONLayer: GeoJSONLayer as ArcGISModules['GeoJSONLayer'],
+              FeatureLayer: FeatureLayer as ArcGISModules['FeatureLayer'],
+              MapImageLayer: MapImageLayer as ArcGISModules['MapImageLayer'],
+              TileLayer: TileLayer as ArcGISModules['TileLayer'],
+              WebTileLayer: WebTileLayer as ArcGISModules['WebTileLayer'],
+              WMSLayer: WMSLayer as ArcGISModules['WMSLayer'],
+              VectorTileLayer: VectorTileLayer as ArcGISModules['VectorTileLayer'],
+              GraphicsLayer: GraphicsLayer as ArcGISModules['GraphicsLayer'],
+              Graphic: Graphic as ArcGISModules['Graphic'],
+              Legend: Legend as ArcGISModules['Legend'],
+              LayerList: LayerList as ArcGISModules['LayerList'],
+              BasemapGallery: BasemapGallery as ArcGISModules['BasemapGallery'],
+              Search: Search as ArcGISModules['Search'],
+              Expand: Expand as ArcGISModules['Expand'],
+            });
+          },
+          (err: unknown) => {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          },
+        );
+      });
     } catch (err) {
       reject(err instanceof Error ? err : new Error(String(err)));
     }
@@ -322,7 +385,7 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
           setGlobalProperty(
             rawGlobal,
             'define',
-            createBridgedDefine(activeDefine, prevDefine),
+            createBridgedDefine(activeDefine, prevDefine, page),
           );
         } else if (prevDefine !== undefined && typeof activeDefine !== 'function') {
           setGlobalProperty(rawGlobal, 'define', prevDefine);
@@ -332,13 +395,13 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
           setGlobalProperty(
             rawGlobal,
             'require',
-            createBridgedRequire(activeRequire, prevRequire),
+            createBridgedRequire(activeRequire, prevRequire, page),
           );
         }
         stashed = false;
       }
 
-      requireArcGISModules(activeRequire)
+      requireArcGISModules(activeRequire, page)
         .then(resolve)
         .catch((err) => {
           delete page[LOAD_KEY];
@@ -346,45 +409,79 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
         });
     };
 
+    const attachScriptListeners = (
+      targetScript: HTMLScriptElement,
+      removeOnError: boolean,
+    ): (() => void) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        delete targetScript.dataset.loading;
+        if (removeOnError) {
+          targetScript.remove();
+        }
+        restoreForeignAmd();
+        delete page[LOAD_KEY];
+        reject(new Error(`Timed out loading ArcGIS Maps SDK from ${scriptUrl}.`));
+      }, SCRIPT_LOAD_TIMEOUT_MS);
+
+      const onLoad = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        delete targetScript.dataset.loading;
+        targetScript.dataset.loaded = '1';
+        finish();
+      };
+
+      const onError = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        delete targetScript.dataset.loading;
+        if (removeOnError) {
+          targetScript.remove();
+        }
+        restoreForeignAmd();
+        delete page[LOAD_KEY];
+        reject(new Error(`Could not load ArcGIS Maps SDK from ${scriptUrl}.`));
+      };
+
+      targetScript.addEventListener('load', onLoad, { once: true });
+      targetScript.addEventListener('error', onError, { once: true });
+
+      return () => {
+        settled = true;
+        clearTimeout(timer);
+        targetScript.removeEventListener('load', onLoad);
+        targetScript.removeEventListener('error', onError);
+      };
+    };
+
     // Only reuse `page.require` when an Esri ArcGIS script tag is already present and not still loading.
     const existingScript = document.querySelector<HTMLScriptElement>(
       'script[data-anymap-arcgis-sdk], script[src^="https://js.arcgis.com/"]',
     );
-    if (existingScript && existingScript.dataset.loading !== '1') {
+    if (existingScript) {
       if (
-        typeof page[DOJO_REQUIRE_KEY] === 'function' ||
-        (typeof page.require === 'function' &&
-          (isDojoDefine(page.define) || existingScript.dataset.loaded === '1'))
+        existingScript.dataset.loading !== '1' &&
+        (typeof page[DOJO_REQUIRE_KEY] === 'function' ||
+          (typeof page.require === 'function' &&
+            (isDojoDefine(page.define) || existingScript.dataset.loaded === '1')))
       ) {
         finish();
         return;
       }
-      if (existingScript.dataset.loaded === '1') {
-        // Stale script loaded when a foreign `window.define` blocked Dojo init;
-        // remove it so we can reload cleanly with foreign AMD stashed.
-        existingScript.remove();
+      if (existingScript.dataset.loaded !== '1') {
+        // Wait for an in-flight ArcGIS script (whether inserted by this loader or by the host page)
+        // instead of injecting a competing copy.
+        attachScriptListeners(existingScript, false);
+        return;
       }
-    } else if (existingScript) {
-      existingScript.addEventListener(
-        'load',
-        () => {
-          delete existingScript.dataset.loading;
-          existingScript.dataset.loaded = '1';
-          finish();
-        },
-        { once: true },
-      );
-      existingScript.addEventListener(
-        'error',
-        () => {
-          delete existingScript.dataset.loading;
-          restoreForeignAmd();
-          delete page[LOAD_KEY];
-          reject(new Error(`Could not load ArcGIS Maps SDK from ${scriptUrl}.`));
-        },
-        { once: true },
-      );
-      return;
+      // Stale script loaded when a foreign `window.define` blocked Dojo init;
+      // remove it so we can reload cleanly with foreign AMD stashed.
+      existingScript.remove();
     }
 
     stashForeignAmd();
@@ -394,30 +491,24 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
     script.async = true;
     script.setAttribute('data-anymap-arcgis-sdk', '1');
     script.dataset.loading = '1';
-    script.addEventListener(
-      'load',
-      () => {
-        delete script.dataset.loading;
-        script.dataset.loaded = '1';
-        finish();
-      },
-      { once: true },
-    );
-    script.addEventListener(
-      'error',
-      () => {
-        delete script.dataset.loading;
-        script.remove();
-        restoreForeignAmd();
-        delete page[LOAD_KEY];
-        reject(new Error(`Could not load ArcGIS Maps SDK from ${scriptUrl}.`));
-      },
-      { once: true },
-    );
-    document.head.appendChild(script);
+    const cancelListeners = attachScriptListeners(script, true);
+    try {
+      document.head.appendChild(script);
+    } catch (err) {
+      cancelListeners();
+      delete script.dataset.loading;
+      restoreForeignAmd();
+      delete page[LOAD_KEY];
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
   });
 
   page[LOAD_KEY] = loadPromise;
+  loadPromise.catch(() => {
+    if (page[LOAD_KEY] === loadPromise) {
+      delete page[LOAD_KEY];
+    }
+  });
   return loadPromise;
 }
 
@@ -430,4 +521,5 @@ export function resetArcGISLoaderCache(): void {
   delete page[PRELOADED_KEY];
   delete page[DOJO_REQUIRE_KEY];
   delete page[DOJO_DEFINE_KEY];
+  delete page[DOJO_ACTIVE_DEPTH_KEY];
 }

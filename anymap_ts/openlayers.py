@@ -13,7 +13,7 @@ from .base import (
     _redact_calls,
     _redact_sensitive_mapping,
 )
-from .basemaps import get_basemap_url
+from .basemaps import get_basemap_max_zoom, get_basemap_url
 from .handles import LayerHandle
 from .mixins import RasterOverlayMixin
 from .namespaces import OpenLayersControlsNamespace, OpenLayersDrawNamespace
@@ -157,9 +157,18 @@ class OpenLayersMap(OGCMixin, RasterOverlayMixin, MapWidget):
         """
         try:
             url, default_attribution = get_basemap_url(basemap)
+            native_max_zoom = get_basemap_max_zoom(basemap)
         except (ValueError, KeyError):
             url = basemap
             default_attribution = ""
+            native_max_zoom = None
+
+        if (
+            native_max_zoom is not None
+            and "maxZoom" not in kwargs
+            and "max_zoom" not in kwargs
+        ):
+            kwargs["maxZoom"] = native_max_zoom
 
         layer_id = f"basemap-{basemap}"
         self.call_js_method(

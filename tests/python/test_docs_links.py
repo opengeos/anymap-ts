@@ -101,6 +101,11 @@ def test_all_docs_notebooks_are_discovered_and_in_nav() -> None:
     assert not not_in_nav, f"Notebooks missing from zensical.toml nav: {not_in_nav}"
 
 
+COLAB_BADGE_LINK_RE = re.compile(
+    r"\[!\[[^\]]*\]\(https://colab\.research\.google\.com/assets/colab-badge\.svg\)\]\(([^)\s]+)\)"
+)
+
+
 def test_all_docs_notebooks_have_colab_badges() -> None:
     """Every docs example notebook must include a Colab badge pointing to itself."""
     missing: list[str] = []
@@ -110,10 +115,17 @@ def test_all_docs_notebooks_have_colab_badges() -> None:
         rel = nb_path.relative_to(REPO_ROOT).as_posix()
         expected_url = f"https://colab.research.google.com/github/opengeos/anymap-ts/blob/main/{rel}"
         data = json.loads(nb_path.read_text(encoding="utf-8"))
-        all_src = "\n".join(
-            "".join(cell.get("source", [])) for cell in data.get("cells", [])
-        )
-        if "colab-badge.svg" not in all_src or expected_url not in all_src:
+        matched = False
+        for cell in data.get("cells", []):
+            if cell.get("cell_type") != "markdown":
+                continue
+            src = "".join(cell.get("source", []))
+            if any(
+                m.group(1) == expected_url for m in COLAB_BADGE_LINK_RE.finditer(src)
+            ):
+                matched = True
+                break
+        if not matched:
             missing.append(rel)
 
     assert not missing, f"Notebooks missing matching Colab badge: {missing}"

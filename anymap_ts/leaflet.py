@@ -9,7 +9,7 @@ from typing import Any
 import traitlets
 
 from .base import MapWidget, _normalize_bounds, _redact_calls, _redact_sensitive_mapping
-from .basemaps import get_basemap_url
+from .basemaps import get_basemap_max_zoom, get_basemap_url
 from .handles import LayerHandle, VideoLayerHandle
 from .mixins import RasterOverlayMixin
 from .namespaces import LeafletControlsNamespace, LeafletDrawNamespace
@@ -209,9 +209,18 @@ class LeafletMap(OGCMixin, RasterOverlayMixin, MapWidget):
         """
         try:
             url, default_attribution = get_basemap_url(basemap)
+            native_max_zoom = get_basemap_max_zoom(basemap)
         except (ValueError, KeyError):
             url = basemap
             default_attribution = ""
+            native_max_zoom = None
+
+        if (
+            native_max_zoom is not None
+            and "maxNativeZoom" not in kwargs
+            and "max_native_zoom" not in kwargs
+        ):
+            kwargs["maxNativeZoom"] = native_max_zoom
 
         layer_id = f"basemap-{basemap}"
         self.call_js_method(

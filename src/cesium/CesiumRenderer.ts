@@ -188,6 +188,8 @@ export class CesiumRenderer extends BaseMapRenderer<Cesium.Viewer> {
     const defaultImageryProvider = new Cesium.UrlTemplateImageryProvider({
       url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       maximumLevel: 19,
+      credit:
+        'Tiles © Esri, Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community',
     });
     this.viewer.imageryLayers.addImageryProvider(defaultImageryProvider);
 

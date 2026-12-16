@@ -26,6 +26,14 @@ import type { MapWidgetModel } from '../types/anywidget';
 import type { ControlPosition } from '../types/leaflet';
 import type { Feature, FeatureCollection } from 'geojson';
 
+const DEFAULT_REFERRER_POLICY: L.ReferrerPolicy = 'strict-origin-when-cross-origin';
+
+function resolveReferrerPolicy(value: unknown): L.ReferrerPolicy {
+  return typeof value === 'string' && value.trim()
+    ? (value.trim() as L.ReferrerPolicy)
+    : DEFAULT_REFERRER_POLICY;
+}
+
 /**
  * Leaflet map renderer.
  */
@@ -275,15 +283,14 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
     const minZoom = (kwargs.minZoom as number) || 0;
     const maxZoom = (kwargs.maxZoom as number) || 22;
     const opacity = (kwargs.opacity as number) ?? 1;
-    const referrerPolicy =
-      (kwargs.referrerPolicy as string | undefined) || 'strict-origin-when-cross-origin';
+    const referrerPolicy = resolveReferrerPolicy(kwargs.referrerPolicy);
 
     const tileLayer = L.tileLayer(url, {
       attribution,
       minZoom,
       maxZoom,
       opacity,
-      referrerPolicy: referrerPolicy as L.ReferrerPolicy,
+      referrerPolicy,
     });
     tileLayer.addTo(this.map);
     this.layersMap.set(name, tileLayer);
@@ -321,8 +328,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       styles,
       version,
       uppercase,
-      referrerPolicy:
-        (kwargs.referrerPolicy as string | undefined) || 'strict-origin-when-cross-origin',
+      referrerPolicy: resolveReferrerPolicy(kwargs.referrerPolicy),
     };
 
     if (crs) {
@@ -364,12 +370,17 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
       }
     });
 
-    const referrerPolicy =
-      (kwargs.referrerPolicy as string | undefined) || 'strict-origin-when-cross-origin';
+    const referrerPolicy = resolveReferrerPolicy(kwargs.referrerPolicy);
+    const rawMaxNativeZoom = kwargs.maxNativeZoom ?? kwargs.max_native_zoom;
+    const maxNativeZoom =
+      typeof rawMaxNativeZoom === 'number' && Number.isFinite(rawMaxNativeZoom)
+        ? rawMaxNativeZoom
+        : undefined;
     const tileLayer = L.tileLayer(url, {
       attribution,
       maxZoom: 22,
-      referrerPolicy: referrerPolicy as L.ReferrerPolicy,
+      ...(maxNativeZoom !== undefined ? { maxNativeZoom } : {}),
+      referrerPolicy,
     });
     tileLayer.addTo(this.map);
     tileLayer.bringToBack();
@@ -1754,7 +1765,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
             scrollWheelZoom: false,
           });
           L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            referrerPolicy: 'strict-origin-when-cross-origin',
+            referrerPolicy: DEFAULT_REFERRER_POLICY,
           }).addTo(mini);
           const syncMini = () => {
             mini.setView(mainMap.getCenter(), Math.max(0, mainMap.getZoom() + zoomOffset), { animate: false });
