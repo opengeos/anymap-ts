@@ -12,7 +12,11 @@ type Marker = L.Marker;
 type Popup = L.Popup;
 type GeoJSON = L.GeoJSON;
 type Control = L.Control;
-import { BaseMapRenderer } from '../core/BaseMapRenderer';
+import {
+  BaseMapRenderer,
+  DEFAULT_TILE_REFERRER_POLICY,
+  resolveTileReferrerPolicy,
+} from '../core/BaseMapRenderer';
 import {
   AnymapLayerControl,
   type LayerControlEntry,
@@ -26,12 +30,8 @@ import type { MapWidgetModel } from '../types/anywidget';
 import type { ControlPosition } from '../types/leaflet';
 import type { Feature, FeatureCollection } from 'geojson';
 
-const DEFAULT_REFERRER_POLICY: L.ReferrerPolicy = 'strict-origin-when-cross-origin';
-
 function resolveReferrerPolicy(value: unknown): L.ReferrerPolicy {
-  return typeof value === 'string' && value.trim()
-    ? (value.trim() as L.ReferrerPolicy)
-    : DEFAULT_REFERRER_POLICY;
+  return resolveTileReferrerPolicy(value) as L.ReferrerPolicy;
 }
 
 /**
@@ -1765,7 +1765,7 @@ export class LeafletRenderer extends BaseMapRenderer<LeafletMap> {
             scrollWheelZoom: false,
           });
           L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            referrerPolicy: DEFAULT_REFERRER_POLICY,
+            referrerPolicy: DEFAULT_TILE_REFERRER_POLICY as L.ReferrerPolicy,
           }).addTo(mini);
           const syncMini = () => {
             mini.setView(mainMap.getCenter(), Math.max(0, mainMap.getZoom() + zoomOffset), { animate: false });

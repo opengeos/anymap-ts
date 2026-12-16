@@ -313,20 +313,33 @@ describe('ArcGISLoader & ArcGISRenderer', () => {
       expect(dojoRequire).toHaveBeenCalledTimes(1);
       expect(loaded).toBeDefined();
 
-      // Bridged `define` routes Esri/Dojo deps to Dojo and arbitrary third-party
-      // inline AMD calls (e.g. Colab widgets, Plotly) to the host `define`.
+      // Bridged `define` routes explicit Esri/Dojo deps and init.js space-separated
+      // dep strings to Dojo, while third-party inline AMD calls (including relative
+      // dependencies like `./helper`) route to the host `define`.
       const bridgedDefine = g.define as (...args: unknown[]) => unknown;
       expect(typeof bridgedDefine).toBe('function');
-      bridgedDefine(['./Basemap'], () => ({}));
+      bridgedDefine(['esri/Map'], () => ({}));
       expect(dojoDefine).toHaveBeenCalledTimes(1);
       expect(colabDefine).not.toHaveBeenCalled();
 
-      bridgedDefine(['@jupyter-widgets/base'], () => ({}));
+      bridgedDefine('require ./config ./kernel', () => ({}));
+      expect(dojoDefine).toHaveBeenCalledTimes(2);
+      expect(colabDefine).not.toHaveBeenCalled();
+
+      bridgedDefine(['./helper'], () => ({}));
       expect(colabDefine).toHaveBeenCalledTimes(1);
+      expect(dojoDefine).toHaveBeenCalledTimes(2);
+
+      bridgedDefine('app/mod', ['./helper'], () => ({}));
+      expect(colabDefine).toHaveBeenCalledTimes(2);
+      expect(dojoDefine).toHaveBeenCalledTimes(2);
+
+      bridgedDefine(['@jupyter-widgets/base'], () => ({}));
+      expect(colabDefine).toHaveBeenCalledTimes(3);
 
       bridgedDefine(['plotly'], () => ({}));
-      expect(colabDefine).toHaveBeenCalledTimes(2);
-      expect(dojoDefine).toHaveBeenCalledTimes(1);
+      expect(colabDefine).toHaveBeenCalledTimes(4);
+      expect(dojoDefine).toHaveBeenCalledTimes(2);
 
       script?.remove();
     } finally {

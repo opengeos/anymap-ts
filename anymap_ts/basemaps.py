@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import warnings
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import xyzservices.providers as xyz
 
@@ -103,10 +103,11 @@ def _is_carto_raster_url(url: str) -> bool:
 
 def _append_carto_api_key(url: str, api_key: str) -> str:
     """Append ``key=<api_key>`` to a CARTO raster tile URL if not already present."""
-    if "key=" in url:
+    query_params = parse_qs(urlparse(url).query, keep_blank_values=True)
+    if any(k.lower() == "key" for k in query_params):
         return url
     sep = "&" if "?" in url else "?"
-    return f"{url}{sep}key={api_key}"
+    return f"{url}{sep}key={quote(api_key, safe='')}"
 
 
 def get_basemap_max_zoom(name: str, *, api_key: str | None = None) -> int | None:

@@ -41,10 +41,10 @@ class TestGetBasemapUrl:
         assert "World_Dark_Gray_Base" in fallback_url
         assert "Esri" in fallback_attr
 
-        monkeypatch.setenv("CARTO_API_KEY", "test-carto-key")
+        monkeypatch.setenv("CARTO_API_KEY", "test&key#1")
         carto_url, _ = get_basemap_url("CartoDB.DarkMatter")
         assert "basemaps.cartocdn.com/dark_all" in carto_url
-        assert "key=test-carto-key" in carto_url
+        assert "key=test%26key%231" in carto_url
 
     def test_esri_dark_gray_base(self):
         """Built-in Esri.WorldDarkGrayBase and DarkGray shortcut resolve without API key."""

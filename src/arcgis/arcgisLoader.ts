@@ -73,19 +73,21 @@ function setGlobalProperty(
   }
 }
 
-const ESRI_OR_DOJO_MID_RE = /^(?:esri|dojo|dojox|dijit|@arcgis|\.\.?)\//;
+const EXPLICIT_ESRI_MID_RE = /^(?:esri|dojo|dojox|dijit|@arcgis)\//;
+const DOJO_CACHED_TOKEN_RE = /^(?:esri|dojo|dojox|dijit|@arcgis|\.\.?)\//;
 
-function isDojoModuleId(id: unknown): boolean {
-  return typeof id === 'string' && ESRI_OR_DOJO_MID_RE.test(id);
+function isExplicitEsriModuleId(id: unknown): boolean {
+  return typeof id === 'string' && EXPLICIT_ESRI_MID_RE.test(id);
 }
 
 function isDojoCachedDepString(value: unknown): boolean {
   if (typeof value !== 'string') return false;
-  if (ESRI_OR_DOJO_MID_RE.test(value)) return true;
+  if (EXPLICIT_ESRI_MID_RE.test(value)) return true;
   // Esri's built init.js uses space-separated dependency lists like
-  // `"require ./config ./kernel"` or `"exports ../config ./arrayUtils"`.
+  // `"require ./config ./kernel"` or `"exports ../config ./arrayUtils"`
+  // (a non-standard shorthand not used by standard AMD modules).
   if (value.includes(' ')) {
-    return value.split(/\s+/).some((tok) => ESRI_OR_DOJO_MID_RE.test(tok));
+    return value.split(/\s+/).some((tok) => DOJO_CACHED_TOKEN_RE.test(tok));
   }
   return false;
 }
@@ -101,9 +103,9 @@ function shouldRouteDefineToDojo(args: unknown[], page: LoaderGlobals): boolean 
   }
   // When `document.currentScript` has no `src` (inline evaluation or cached module
   // factory inside `init.js`), route to Dojo only while Dojo `require()` is on the
-  // call stack or when the module/dependency IDs explicitly reference Esri/Dojo paths.
-  // Third-party notebook AMD modules (e.g. Colab widgets, Plotly, Vega) fall through
-  // to the host page's `prevDefine`.
+  // call stack or when the module/dependency IDs explicitly reference Esri/Dojo
+  // packages (never bare relative paths like `['./helper']`, which belong to
+  // third-party AMD modules on the host loader).
   if ((page[DOJO_ACTIVE_DEPTH_KEY] ?? 0) > 0) {
     return true;
   }
@@ -111,10 +113,14 @@ function shouldRouteDefineToDojo(args: unknown[], page: LoaderGlobals): boolean 
   if (isDojoCachedDepString(first)) {
     return true;
   }
-  if (Array.isArray(first) && first.some(isDojoModuleId)) {
+  if (Array.isArray(first) && first.some(isExplicitEsriModuleId)) {
     return true;
   }
-  if (typeof first === 'string' && Array.isArray(args[1]) && args[1].some(isDojoModuleId)) {
+  if (
+    typeof first === 'string' &&
+    Array.isArray(args[1]) &&
+    args[1].some(isExplicitEsriModuleId)
+  ) {
     return true;
   }
   return false;
@@ -125,12 +131,10 @@ function shouldRouteRequireToDojo(args: unknown[]): boolean {
   if (first && typeof first === 'object' && !Array.isArray(first) && 'cache' in first) {
     return true;
   }
-  const isEsriId = (id: unknown): boolean =>
-    typeof id === 'string' && /^(?:esri|dojo|dojox|dijit|@arcgis)\//.test(id);
   if (Array.isArray(first)) {
-    return first.some(isEsriId);
+    return first.some(isExplicitEsriModuleId);
   }
-  return isEsriId(first);
+  return isExplicitEsriModuleId(first);
 }
 
 function copyFunctionProperties(target: unknown, sources: unknown[]): void {
@@ -418,9 +422,9 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
         if (settled) return;
         settled = true;
         delete targetScript.dataset.loading;
-        if (removeOnError) {
-          targetScript.remove();
-        }
+        // Restore host AMD globals immediately so a stalled CDN fetch never leaves
+        // Colab/RequireJS broken. Keeping `prevDefine` restored also ensures Dojo's
+        // `if (!w.define)` guard will not overwrite host globals if the script later arrives.
         restoreForeignAmd();
         delete page[LOAD_KEY];
         reject(new Error(`Timed out loading ArcGIS Maps SDK from ${scriptUrl}.`));
@@ -479,9 +483,11 @@ export function loadArcGIS(options: LoadArcGISOptions = {}): Promise<ArcGISModul
         attachScriptListeners(existingScript, false);
         return;
       }
-      // Stale script loaded when a foreign `window.define` blocked Dojo init;
-      // remove it so we can reload cleanly with foreign AMD stashed.
-      existingScript.remove();
+      // Only remove a stale script that this loader inserted (never remove a
+      // host-inserted ArcGIS script tag).
+      if (existingScript.hasAttribute('data-anymap-arcgis-sdk')) {
+        existingScript.remove();
+      }
     }
 
     stashForeignAmd();

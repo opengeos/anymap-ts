@@ -6,6 +6,7 @@
  */
 
 import { COORDINATE_SYSTEM, type CoordinateSystem, type Layer } from '@deck.gl/core';
+import { resolveTileReferrerPolicy } from '../core/BaseMapRenderer';
 import {
   ArcLayer,
   BitmapLayer,
@@ -344,8 +345,7 @@ export function createBasemapTileLayer(
   } = {},
 ): Layer {
   const expanded = expandTileUrls(url);
-  const referrerPolicy: ReferrerPolicy =
-    options.referrerPolicy ?? 'strict-origin-when-cross-origin';
+  const referrerPolicy = resolveTileReferrerPolicy(options.referrerPolicy);
   return new TileLayer({
     id,
     data: expanded,

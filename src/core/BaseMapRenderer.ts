@@ -5,6 +5,24 @@
 
 import type { FeatureCollection } from 'geojson';
 import type { MapWidgetModel, JsCall, JsEvent } from '../types/anywidget';
+
+/**
+ * Default HTTP Referrer-Policy for raster tile requests so tile providers such
+ * as OpenStreetMap receive the host origin even inside iframes served with
+ * `Referrer-Policy: no-referrer` (for example Google Colab output frames).
+ */
+export const DEFAULT_TILE_REFERRER_POLICY: ReferrerPolicy =
+  'strict-origin-when-cross-origin';
+
+/**
+ * Resolve a caller-provided referrer policy string with fallback to
+ * {@link DEFAULT_TILE_REFERRER_POLICY}.
+ */
+export function resolveTileReferrerPolicy(value: unknown): ReferrerPolicy {
+  return typeof value === 'string' && value.trim()
+    ? (value.trim() as ReferrerPolicy)
+    : DEFAULT_TILE_REFERRER_POLICY;
+}
 import { createIndoorControl, type IndoorControlHandle } from './indoorControl';
 import { createSunControl, type SunControlHandle } from './sunControl';
 import {
