@@ -430,7 +430,8 @@ class BaseControlsNamespace:
         return True
 
     def __iter__(self) -> Iterator[str]:
-        return iter(self._map._controls)
+        controls: dict[str, Any] = self._map._controls
+        return iter(controls)
 
     def add_layer_control(self, *args: Any, **kwargs: Any) -> None:
         """Add a layer visibility/opacity control panel."""
