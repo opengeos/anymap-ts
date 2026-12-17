@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 
 class _LayerControlWidget(Protocol):
-    _controls: Any
+    _controls: dict[str, Any]
 
     def add_layer_control(self, *args: Any, **kwargs: Any) -> Any: ...
 
@@ -430,8 +430,7 @@ class BaseControlsNamespace:
         return True
 
     def __iter__(self) -> Iterator[str]:
-        controls: dict[str, Any] = self._map._controls
-        return iter(controls)
+        return iter(self._map._controls)
 
     def add_layer_control(self, *args: Any, **kwargs: Any) -> None:
         """Add a layer visibility/opacity control panel."""
