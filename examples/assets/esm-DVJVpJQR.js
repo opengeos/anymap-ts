@@ -1,0 +1,1 @@
+import{t as e}from"./esm-8p-a3XTT.js";import{n as t}from"./esm-BLh1-pdv.js";function n(n,r={}){return t(n,(t,n)=>{let i=n.geometry.coordinates;return t+e(i[0],i[1],r)},0)}var r=n;export{r as default,n as length};

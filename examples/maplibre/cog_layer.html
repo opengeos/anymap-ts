@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>COG Layer - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <script type="module" crossorigin src="../assets/maplibre-cog-CIYR196c.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-BonPLR5H.js">
+  <link rel="modulepreload" crossorigin href="../assets/rolldown-runtime-9C0vUP4u.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-with-worker-DNc3NEQ3.js">
+  <link rel="modulepreload" crossorigin href="../assets/shader-type-decoder-C0qp0W06.js">
+  <link rel="modulepreload" crossorigin href="../assets/fp32-D2-f2a9b.js">
+  <link rel="modulepreload" crossorigin href="../assets/assert-CKvkvtak.js">
+  <link rel="modulepreload" crossorigin href="../assets/texture-Cx3f8Ljf.js">
+  <link rel="modulepreload" crossorigin href="../assets/debug-hooks-BfdUOuoX.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-viewport-BRQDTKzX.js">
+  <link rel="modulepreload" crossorigin href="../assets/preload-helper-R788qrqa.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-view-Dg4mYUsU.js">
+  <link rel="modulepreload" crossorigin href="../assets/overlay-B-p0kNdU.js">
+  <link rel="modulepreload" crossorigin href="../assets/lib-ByqBd979.js">
+  <link rel="modulepreload" crossorigin href="../assets/array-utils-flat-DLQOj9HA.js">
+  <link rel="modulepreload" crossorigin href="../assets/get-attribute-from-layouts-QNu2Uf5V.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgl-device-7viAuaUD.js">
+  <link rel="modulepreload" crossorigin href="../assets/expression-B4Fc7vCA.js">
+  <link rel="modulepreload" crossorigin href="../assets/buffer-transform-BSgkgN2j.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgpu-DG9biRZz.js">
+  <link rel="modulepreload" crossorigin href="../assets/layer-CfXdejkT.js">
+  <link rel="modulepreload" crossorigin href="../assets/composite-layer-Dh4AoQbL.js">
+  <link rel="modulepreload" crossorigin href="../assets/lighting-g4D8Pwys.js">
+  <link rel="modulepreload" crossorigin href="../assets/phong-material-CGA17rtb.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-B_esINTa.js">
+  <link rel="modulepreload" crossorigin href="../assets/matrix3-BqnU5TTg.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-DSh6V8l1.js">
+  <link rel="modulepreload" crossorigin href="../assets/tile-layer-CxmWTXJH.js">
+  <link rel="modulepreload" crossorigin href="../assets/matrix-qaWB0Di_.js">
+  <link rel="modulepreload" crossorigin href="../assets/simple-mesh-layer-new1mBlM.js">
+  <link rel="modulepreload" crossorigin href="../assets/gpu-modules-BH7MRSlx.js">
+  <link rel="modulepreload" crossorigin href="../assets/decode-lePVUkq5.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-Zvqso7lK.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-Bu2seSGT.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-layer-control-BBmNJkDy.js">
+  <link rel="stylesheet" crossorigin href="../assets/maplibre-gl-layer-control-BT2BGxfj.css">
+  <link rel="stylesheet" crossorigin href="../assets/cog-styles-Bz_kA2Kw.css">
+</head>
+<body>
+  <div class="header">
+    <h1>Cloud Optimized GeoTIFF (COG) Layer</h1>
+    <a href="../">← Back to Examples</a>
+  </div>
+  <div id="map"></div>
+
+  <div class="controls">
+    <h3>COG Layer Controls</h3>
+    <button id="btn-load">Load NLCD 2024 Land Cover</button>
+    <div class="control-group">
+      <label>Opacity: <span id="opacityValue">80%</span></label>
+      <input type="range" id="opacity" min="0" max="100" value="80">
+    </div>
+    <button id="btn-fit">Fit to COG Bounds</button>
+    <button id="btn-toggle">Toggle Layer Visibility</button>
+    <div class="status-message" id="status" style="display: none;"></div>
+  </div>
+
+  <div class="info-panel">
+    <h3>Dataset Information</h3>
+    <div class="info-row">
+      <span class="info-label">Dataset</span>
+      <span class="info-value">NLCD 2024 Land Cover</span>
+    </div>
+    <div class="info-row">
+      <span class="info-label">Coverage</span>
+      <span class="info-value">Continental US</span>
+    </div>
+    <div class="info-row">
+      <span class="info-label">Resolution</span>
+      <span class="info-value">30 meters</span>
+    </div>
+    <div class="info-row">
+      <span class="info-label">Source</span>
+      <span class="info-value">USGS NLCD</span>
+    </div>
+    <div class="legend">
+      <div class="legend-title">Land Cover Classes</div>
+      <div class="legend-item"><div class="legend-color" style="background: #466b9f;"></div>Open Water</div>
+      <div class="legend-item"><div class="legend-color" style="background: #d1def8;"></div>Ice/Snow</div>
+      <div class="legend-item"><div class="legend-color" style="background: #dec5c5;"></div>Developed, Open</div>
+      <div class="legend-item"><div class="legend-color" style="background: #eb0000;"></div>Developed, Med</div>
+      <div class="legend-item"><div class="legend-color" style="background: #68ab5f;"></div>Deciduous Forest</div>
+      <div class="legend-item"><div class="legend-color" style="background: #1c5f2c;"></div>Evergreen Forest</div>
+      <div class="legend-item"><div class="legend-color" style="background: #dcd939;"></div>Pasture/Hay</div>
+      <div class="legend-item"><div class="legend-color" style="background: #ab6c28;"></div>Cultivated Crops</div>
+    </div>
+  </div>
+
+</body>
+</html>

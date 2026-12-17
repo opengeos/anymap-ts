@@ -1,0 +1,1 @@
+function e(e,t,n=!1){let r=e/20037508.342789244*180,i=(2*Math.atan(Math.exp(t/6378137))-Math.PI/2)*(180/Math.PI);return n&&(r=Math.max(-180,Math.min(180,r)),i=Math.max(-85.05112878,Math.min(85.05112878,i))),[r,i]}export{e as t};

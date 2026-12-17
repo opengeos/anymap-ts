@@ -1,0 +1,1 @@
+import{t as e}from"./esm-r2IF-NwS.js";import{D as t,o as n}from"./esm-DII7pHwx.js";function r(r,i,a={}){var o=e(r),s=e(i),c=n(s[1]-o[1]),l=n(s[0]-o[0]),u=n(o[1]),d=n(s[1]),f=Math.sin(c/2)**2+Math.sin(l/2)**2*Math.cos(u)*Math.cos(d);return t(2*Math.atan2(Math.sqrt(f),Math.sqrt(1-f)),a.units)}export{r as t};
