@@ -272,3 +272,43 @@ describe('GeoEditorPlugin options', () => {
     expect(mapContainer.querySelector('.embedded')!.className).not.toContain('--columns-');
   });
 });
+
+describe('GeoEditorPlugin added twice', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = '';
+  });
+
+  it.each([true, false])('reuses Geoman and replaces the toolbar (Geoman loaded: %s)', (loaded) => {
+    const { map } = setupMocks();
+    const geoman = { loaded: false };
+    vi.mocked(Geoman).mockReset();
+    vi.mocked(Geoman).mockImplementation(function MockGeoman() {
+      return geoman as any;
+    });
+    const plugin = new GeoEditorPlugin(map);
+    plugin.initialize({}, vi.fn());
+    vi.advanceTimersByTime(1100);
+    const first = plugin.getGeoEditor();
+    geoman.loaded = loaded;
+
+    setupMocks(); // Queue a mock for the second GeoEditor
+    plugin.initialize({ position: 'top-left' }, vi.fn());
+    if (!loaded) vi.advanceTimersByTime(1100);
+
+    const second = plugin.getGeoEditor() as any;
+    expect(Geoman).toHaveBeenCalledTimes(1);
+    expect(map.removeControl).toHaveBeenCalledExactlyOnceWith(first);
+    expect(second).not.toBe(first);
+    expect(second.setGeoman).toHaveBeenCalledWith(geoman);
+    expect(map.addControl).toHaveBeenLastCalledWith(second, 'top-left');
+
+    plugin.destroy();
+    vi.mocked(Geoman).mockReset();
+  });
+});

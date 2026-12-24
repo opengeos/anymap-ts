@@ -52,15 +52,15 @@ export class GeoEditorPlugin {
   }
 
   /**
-   * Initialize the geo editor control.
+   * Initialize the geo editor control. Calling it again replaces the toolbar but
+   * keeps the Geoman instance and its drawings: a map supports only one Geoman,
+   * and tearing one down is asynchronous.
    */
   initialize(
     options: GeoEditorOptions,
     onDataChange: (data: FeatureCollection) => void
   ): void {
-    if (this.geoEditor || this.geoman) {
-      this.destroy();
-    }
+    this.removeEditor();
 
     this.onDataChange = onDataChange;
 
@@ -134,8 +134,13 @@ export class GeoEditorPlugin {
       }
     };
 
+    if (this.geoman?.loaded) {
+      createGeoEditor();
+      return;
+    }
+
     // Initialize Geoman first
-    this.geoman = new Geoman(this.map, {});
+    this.geoman ??= new Geoman(this.map, {});
 
     // Listen for gm:loaded event
     // 'gm:loaded' is Geoman's own event, absent from MapLibre's typed event map.
@@ -337,9 +342,9 @@ export class GeoEditorPlugin {
   }
 
   /**
-   * Destroy the geo editor.
+   * Remove the geo editor toolbar and its listeners, leaving Geoman in place.
    */
-  destroy(): void {
+  private removeEditor(): void {
     if (this.fallbackTimer !== null) {
       clearTimeout(this.fallbackTimer);
       this.fallbackTimer = null;
@@ -361,6 +366,13 @@ export class GeoEditorPlugin {
       this.map.removeControl(this.geoEditor);
       this.geoEditor = null;
     }
+  }
+
+  /**
+   * Destroy the geo editor.
+   */
+  destroy(): void {
+    this.removeEditor();
     this.pendingFeatures = null;
     this.geoman = null;
     this.onDataChange = null;
