@@ -4,19 +4,27 @@
 
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import { Geoman } from '@geoman-io/maplibre-geoman-free';
-import { GeoEditor } from 'maplibre-gl-geo-editor';
+import { GeoEditor, type GeoEditorOptions as UpstreamGeoEditorOptions } from 'maplibre-gl-geo-editor';
 import type { FeatureCollection, Feature } from 'geojson';
 import type { ControlPosition } from '../../types/maplibre';
 
-export interface GeoEditorOptions {
+/**
+ * Options for the geo editor. Anything not listed here is passed to
+ * maplibre-gl-geo-editor unchanged.
+ */
+export interface GeoEditorOptions
+  extends Omit<UpstreamGeoEditorOptions, 'position' | 'drawModes' | 'editModes' | 'fileModes'> {
   position?: ControlPosition;
   drawModes?: string[];
   editModes?: string[];
-  collapsed?: boolean;
   fileModes?: string[];
-  showFeatureProperties?: boolean;
-  fitBoundsOnLoad?: boolean;
 }
+
+/** Column count maplibre-gl-geo-editor uses when none is given. */
+const DEFAULT_TOOLBAR_COLUMNS = 2;
+/** Largest column count maplibre-gl-geo-editor has a toolbar layout for. */
+const MAX_TOOLBAR_COLUMNS = 4;
+const TOOLBAR_COLUMNS_CLASS = 'geo-editor-toolbar--columns-';
 
 /**
  * Plugin for integrating maplibre-gl-geo-editor.
@@ -30,6 +38,7 @@ export class GeoEditorPlugin {
   private pendingFeatures: FeatureCollection | null = null;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private gmLoadedListener: (() => void) | null = null;
+  private toolbarObserver: ResizeObserver | null = null;
 
   constructor(map: MapLibreMap) {
     this.map = map;
@@ -43,15 +52,15 @@ export class GeoEditorPlugin {
   }
 
   /**
-   * Initialize the geo editor control.
+   * Initialize the geo editor control. Calling it again replaces the toolbar but
+   * keeps the Geoman instance and its drawings: a map supports only one Geoman,
+   * and tearing one down is asynchronous.
    */
   initialize(
     options: GeoEditorOptions,
     onDataChange: (data: FeatureCollection) => void
   ): void {
-    if (this.geoEditor || this.geoman) {
-      this.destroy();
-    }
+    this.releaseEditor(options.snappingEnabled ?? true);
 
     this.onDataChange = onDataChange;
 
@@ -63,6 +72,7 @@ export class GeoEditorPlugin {
       fileModes = ['open', 'save'],
       showFeatureProperties = false,
       fitBoundsOnLoad = true,
+      ...extraOptions
     } = options;
 
     // Helper to create GeoEditor once Geoman is ready
@@ -84,6 +94,7 @@ export class GeoEditorPlugin {
       try {
         // Create GeoEditor with valid options
         this.geoEditor = new GeoEditor({
+          ...extraOptions,
           position,
           drawModes: drawModes as any[],
           editModes: editModes as any[],
@@ -109,6 +120,8 @@ export class GeoEditorPlugin {
         // (e.g. in Marimo/Jupyter cell editors). See issue #175.
         this.scopeKeyboardShortcutsToMap();
 
+        this.keepToolbarInsideMap(extraOptions.columns);
+
         // Flush any features queued via loadFeatures() before gm:loaded fired
         if (this.pendingFeatures) {
           const queued = this.pendingFeatures;
@@ -121,8 +134,13 @@ export class GeoEditorPlugin {
       }
     };
 
+    if (this.geoman?.loaded) {
+      createGeoEditor();
+      return;
+    }
+
     // Initialize Geoman first
-    this.geoman = new Geoman(this.map, {});
+    this.geoman ??= new Geoman(this.map, {});
 
     // Listen for gm:loaded event
     // 'gm:loaded' is Geoman's own event, absent from MapLibre's typed event map.
@@ -175,6 +193,58 @@ export class GeoEditorPlugin {
     // listener even when callers bypass `GeoEditorPlugin.destroy()`.
     editor.boundKeyHandler = wrappedHandler;
     this.wrappedKeyHandler = wrappedHandler;
+  }
+
+  /**
+   * Keep every toolbar button reachable on short maps. The toolbar gets more
+   * columns until it fits the map height, and scrolls if even the widest layout
+   * is too tall. The layout follows map resizes, collapsing, and other controls being
+   * added to the same corner.
+   *
+   * @param fixedColumns Column count set by the caller, which is left as is.
+   */
+  private keepToolbarInsideMap(fixedColumns?: number | null): void {
+    const mapContainer = this.map.getContainer();
+    // toolbar is a private field on GeoEditor; access defensively. Querying the
+    // map for it could find the toolbar that the control grid embeds instead.
+    const { toolbar } = this.geoEditor as unknown as { toolbar?: HTMLElement | null };
+    const corner = toolbar?.closest('.geo-editor-control')?.parentElement;
+    if (!toolbar?.classList.contains('geo-editor-toolbar--vertical') || !corner) return;
+    if (typeof ResizeObserver === 'undefined') return;
+
+    const fit = () => {
+      const setColumns = (count: number) => {
+        for (let n = 2; n <= MAX_TOOLBAR_COLUMNS; n++) {
+          toolbar.classList.toggle(`${TOOLBAR_COLUMNS_CLASS}${n}`, n === count);
+        }
+      };
+      const overflow = () => corner.offsetHeight - mapContainer.clientHeight;
+
+      toolbar.style.maxHeight = '';
+      toolbar.style.overflowY = '';
+      toolbar.style.boxSizing = '';
+      if (mapContainer.clientHeight === 0) return; // Hidden, e.g. an inactive tab
+
+      if (fixedColumns == null) {
+        let columns = DEFAULT_TOOLBAR_COLUMNS;
+        setColumns(columns);
+        while (overflow() > 0 && columns < MAX_TOOLBAR_COLUMNS) {
+          setColumns(++columns);
+        }
+      }
+
+      const excess = overflow();
+      if (excess > 0) {
+        toolbar.style.boxSizing = 'border-box';
+        toolbar.style.maxHeight = `${Math.max(toolbar.offsetHeight - excess, 0)}px`;
+        toolbar.style.overflowY = 'auto';
+      }
+    };
+
+    fit();
+    this.toolbarObserver = new ResizeObserver(fit);
+    this.toolbarObserver.observe(mapContainer);
+    this.toolbarObserver.observe(corner);
   }
 
   /**
@@ -273,9 +343,30 @@ export class GeoEditorPlugin {
   }
 
   /**
-   * Destroy the geo editor.
+   * Remove the current editor so another can take over the same Geoman. After
+   * its asynchronous teardown, an editor re-applies its own snapping state to
+   * Geoman, which would override the state of its replacement.
+   *
+   * @param snappingEnabled Snapping state the replacement starts with.
    */
-  destroy(): void {
+  private releaseEditor(snappingEnabled: boolean): void {
+    // Both are private fields on GeoEditor. The public setSnapping() would
+    // switch Geoman right away instead of after the teardown.
+    const outgoing = this.geoEditor as unknown as {
+      snappingEnabled: boolean;
+      geoman: Geoman | null;
+    } | null;
+    const hasActiveModes = Object.keys(this.geoman?.actionInstances ?? {}).length > 0;
+    if (outgoing) outgoing.snappingEnabled = snappingEnabled;
+    this.removeEditor();
+    // With nothing to tear down, both editors would enable snapping at once
+    if (outgoing && !hasActiveModes) outgoing.geoman = null;
+  }
+
+  /**
+   * Remove the geo editor toolbar and its listeners, leaving Geoman in place.
+   */
+  private removeEditor(): void {
     if (this.fallbackTimer !== null) {
       clearTimeout(this.fallbackTimer);
       this.fallbackTimer = null;
@@ -287,6 +378,8 @@ export class GeoEditorPlugin {
       );
       this.gmLoadedListener = null;
     }
+    this.toolbarObserver?.disconnect();
+    this.toolbarObserver = null;
     if (this.wrappedKeyHandler) {
       document.removeEventListener('keydown', this.wrappedKeyHandler);
       this.wrappedKeyHandler = null;
@@ -295,6 +388,13 @@ export class GeoEditorPlugin {
       this.map.removeControl(this.geoEditor);
       this.geoEditor = null;
     }
+  }
+
+  /**
+   * Destroy the geo editor.
+   */
+  destroy(): void {
+    this.removeEditor();
     this.pendingFeatures = null;
     this.geoman = null;
     this.onDataChange = null;

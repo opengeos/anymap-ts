@@ -1422,6 +1422,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     this.geoEditorPlugin.initialize(
       {
+        ...kwargs,
         position,
         drawModes,
         editModes,
@@ -1434,13 +1435,15 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
       }
     );
 
-    // Restore any previously drawn/loaded features stored in _draw_data
+    // Restore any previously drawn/loaded features stored in _draw_data, unless
+    // the control was already on the map and still holds them
     const existingDrawData = this.model.get('_draw_data') as FeatureCollection | null | undefined;
     if (
       existingDrawData &&
       existingDrawData.type === 'FeatureCollection' &&
       Array.isArray(existingDrawData.features) &&
-      existingDrawData.features.length > 0
+      existingDrawData.features.length > 0 &&
+      this.geoEditorPlugin.getFeatures().features.length === 0
     ) {
       this.geoEditorPlugin.loadFeatures(existingDrawData);
     }

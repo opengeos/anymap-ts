@@ -3400,7 +3400,13 @@ class MapLibreMap(
             draw_modes: Drawing modes to enable (e.g., ['polygon', 'line', 'marker'])
             edit_modes: Edit modes to enable (e.g., ['select', 'drag', 'delete'])
             collapsed: Whether control starts collapsed
-            **kwargs: Additional geo-editor options
+            **kwargs: Additional maplibre-gl-geo-editor options, using their
+                JavaScript names (e.g., ``enableToolShortcuts=False``,
+                ``showHelpButton=False``, ``showObjectHistoryButton=False``,
+                ``fileModes=[]``). The toolbar has two columns, or more
+                when the map is too short for that; set ``columns`` to fix
+                the number. Unknown names, including snake_case ones, are
+                ignored.
         """
         if draw_modes is None:
             draw_modes = ["polygon", "line", "rectangle", "circle", "marker"]
@@ -3436,6 +3442,7 @@ class MapLibreMap(
                 "drawModes": draw_modes,
                 "editModes": edit_modes,
                 "collapsed": collapsed,
+                **kwargs,
             },
         }
 
