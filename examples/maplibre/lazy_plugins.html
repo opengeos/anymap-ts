@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lazy Plugin Loader - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <script type="module" crossorigin src="../assets/maplibre-lazy-plugins-B3sdpCWR.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-BonPLR5H.js">
+  <link rel="modulepreload" crossorigin href="../assets/rolldown-runtime-9C0vUP4u.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-with-worker-D9ofWTP6.js">
+  <link rel="modulepreload" crossorigin href="../assets/preload-helper-R788qrqa.js">
+  <link rel="stylesheet" crossorigin href="../assets/styles-BxxmDJ0j.css">
+</head>
+<body>
+  <div class="header">
+    <h1>Dynamic Lazy Plugin Loading Example</h1>
+    <a href="../">← Back to Examples</a>
+  </div>
+  <div id="map"></div>
+  <div class="controls">
+    <h3>On-Demand Plugin Chunks</h3>
+    <p>Optional libraries (Turf, PMTiles, Deck.gl, Zarr, LiDAR) load lazily only when invoked.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;">
+      <button id="btn-turf" type="button">Load Turf Route</button>
+      <button id="btn-pmtiles" type="button">Load PMTiles</button>
+      <button id="btn-deck" type="button">Load Deck.gl Layers</button>
+    </div>
+    <div id="plugin-status" style="font-size:12px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.08);">
+      Loaded plugins: none
+    </div>
+  </div>
+</body>
+</html>

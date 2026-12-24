@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>H3 Cluster Layer - anymap-ts Example</title>
+  <link href="https://unpkg.com/maplibre-gl@5.18.0/dist/maplibre-gl.css" rel="stylesheet">
+  <script type="module" crossorigin src="../assets/maplibre-h3cluster-CDaEe7ey.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-BonPLR5H.js">
+  <link rel="modulepreload" crossorigin href="../assets/rolldown-runtime-9C0vUP4u.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-with-worker-D9ofWTP6.js">
+  <link rel="modulepreload" crossorigin href="../assets/shader-type-decoder-C0qp0W06.js">
+  <link rel="modulepreload" crossorigin href="../assets/fp32-D2-f2a9b.js">
+  <link rel="modulepreload" crossorigin href="../assets/assert-CKvkvtak.js">
+  <link rel="modulepreload" crossorigin href="../assets/texture-Cx3f8Ljf.js">
+  <link rel="modulepreload" crossorigin href="../assets/debug-hooks-BfdUOuoX.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-viewport-BRQDTKzX.js">
+  <link rel="modulepreload" crossorigin href="../assets/preload-helper-R788qrqa.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-view-Dg4mYUsU.js">
+  <link rel="modulepreload" crossorigin href="../assets/overlay-B-p0kNdU.js">
+  <link rel="modulepreload" crossorigin href="../assets/h3-js.es-hWMroDGw.js">
+  <link rel="modulepreload" crossorigin href="../assets/array-utils-flat-DLQOj9HA.js">
+  <link rel="modulepreload" crossorigin href="../assets/get-attribute-from-layouts-QNu2Uf5V.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgl-device-7viAuaUD.js">
+  <link rel="modulepreload" crossorigin href="../assets/expression-B4Fc7vCA.js">
+  <link rel="modulepreload" crossorigin href="../assets/buffer-transform-BSgkgN2j.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgpu-DG9biRZz.js">
+  <link rel="modulepreload" crossorigin href="../assets/layer-CfXdejkT.js">
+  <link rel="modulepreload" crossorigin href="../assets/composite-layer-Dh4AoQbL.js">
+  <link rel="modulepreload" crossorigin href="../assets/lighting-g4D8Pwys.js">
+  <link rel="modulepreload" crossorigin href="../assets/phong-material-CGA17rtb.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-B_esINTa.js">
+  <link rel="modulepreload" crossorigin href="../assets/h3-hexagon-layer-BJj7glRW.js">
+  <link rel="modulepreload" crossorigin href="../assets/GeoCellLayer-DzRz0_Pn.js">
+  <link rel="modulepreload" crossorigin href="../assets/maplibre-gl-layer-control-BBmNJkDy.js">
+  <link rel="modulepreload" crossorigin href="../assets/DeckLayerAdapter-CHJmKHde.js">
+  <link rel="stylesheet" crossorigin href="../assets/maplibre-gl-layer-control-BT2BGxfj.css">
+  <link rel="stylesheet" crossorigin href="../assets/styles-BxxmDJ0j.css">
+</head>
+
+<body>
+  <div class="header">
+    <h1>H3 Cluster Layer Example</h1>
+    <a href="../">← Back to Examples</a>
+  </div>
+  <div id="map"></div>
+  <div class="controls">
+    <h3>H3 Cluster Layer</h3>
+    <p>H3 hexagon clustering with deck.gl H3ClusterLayer.</p>
+    <div class="control-group">
+      <label>Elevation Scale: <span id="elevationValue">20</span></label>
+      <input type="range" id="elevation" min="5" max="100" value="20">
+    </div>
+  </div>
+</body>
+
+</html>

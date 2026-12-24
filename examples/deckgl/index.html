@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DeckGL - anymap-ts Example</title>
+  <script type="module" crossorigin src="../assets/deckgl-rd0Y7eff.js"></script>
+  <link rel="modulepreload" crossorigin href="../assets/modulepreload-polyfill-BonPLR5H.js">
+  <link rel="modulepreload" crossorigin href="../assets/shader-type-decoder-C0qp0W06.js">
+  <link rel="modulepreload" crossorigin href="../assets/fp32-D2-f2a9b.js">
+  <link rel="modulepreload" crossorigin href="../assets/assert-CKvkvtak.js">
+  <link rel="modulepreload" crossorigin href="../assets/texture-Cx3f8Ljf.js">
+  <link rel="modulepreload" crossorigin href="../assets/debug-hooks-BfdUOuoX.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-viewport-BRQDTKzX.js">
+  <link rel="modulepreload" crossorigin href="../assets/preload-helper-R788qrqa.js">
+  <link rel="modulepreload" crossorigin href="../assets/globe-view-Dg4mYUsU.js">
+  <link rel="modulepreload" crossorigin href="../assets/rolldown-runtime-9C0vUP4u.js">
+  <link rel="modulepreload" crossorigin href="../assets/array-utils-flat-DLQOj9HA.js">
+  <link rel="modulepreload" crossorigin href="../assets/get-attribute-from-layouts-QNu2Uf5V.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgl-device-7viAuaUD.js">
+  <link rel="modulepreload" crossorigin href="../assets/expression-B4Fc7vCA.js">
+  <link rel="modulepreload" crossorigin href="../assets/buffer-transform-BSgkgN2j.js">
+  <link rel="modulepreload" crossorigin href="../assets/webgpu-DG9biRZz.js">
+  <link rel="modulepreload" crossorigin href="../assets/layer-CfXdejkT.js">
+  <link rel="modulepreload" crossorigin href="../assets/lighting-g4D8Pwys.js">
+  <link rel="modulepreload" crossorigin href="../assets/phong-material-CGA17rtb.js">
+  <link rel="modulepreload" crossorigin href="../assets/composite-layer-Dh4AoQbL.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-B_esINTa.js">
+  <link rel="modulepreload" crossorigin href="../assets/color-utils-CyIHsvrK.js">
+  <link rel="modulepreload" crossorigin href="../assets/heatmap-layer-C3VD3ytx.js">
+  <link rel="modulepreload" crossorigin href="../assets/bounds-utils-Cuf0_qYn.js">
+  <link rel="modulepreload" crossorigin href="../assets/hexagon-layer-OXqwA5eb.js">
+  <link rel="modulepreload" crossorigin href="../assets/matrix3-BqnU5TTg.js">
+  <link rel="modulepreload" crossorigin href="../assets/dist-DSh6V8l1.js">
+  <link rel="modulepreload" crossorigin href="../assets/tile-layer-CxmWTXJH.js">
+  <link rel="modulepreload" crossorigin href="../assets/trips-layer-DB8w9n2K.js">
+  <link rel="stylesheet" crossorigin href="../assets/deckgl-CRg80iKy.css">
+</head>
+<body>
+  <div class="header">
+    <h1>Standalone DeckGL GPU-Accelerated Visualization</h1>
+    <a href="../">&larr; Back to Examples</a>
+  </div>
+  <div id="map"></div>
+  <div id="attribution" class="attribution" aria-live="polite"></div>
+  <div class="controls">
+    <h3>Layer Types</h3>
+    <button id="btn-scatter" class="active">Scatterplot</button>
+    <button id="btn-hexagon">3D Hexagon</button>
+    <button id="btn-heatmap">Heatmap</button>
+    <button id="btn-arcs">Arcs</button>
+    <button id="btn-trips">Animated Trips</button>
+    <button id="btn-geojson">3D GeoJSON</button>
+    <hr>
+    <h3>View &amp; Basemap</h3>
+    <button id="btn-globe">Toggle Globe View</button>
+    <button id="btn-basemap">Switch Basemap</button>
+    <button id="btn-regenerate">Regenerate Data</button>
+  </div>
+</body>
+</html>
