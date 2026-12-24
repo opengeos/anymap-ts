@@ -268,3 +268,12 @@ class TestLayerLifecycle:
         assert "getDrawData" not in methods_in_replay
         assert "loadDrawData" not in methods_in_replay
         assert any(s.get("call", {}).get("method") == "getDrawData" for s in sent)
+
+    def test_add_draw_control_forwards_extra_geo_editor_options(self):
+        m = MapLibreMap(controls={})
+        m.add_draw_control(enableToolShortcuts=False, showHelpButton=False)
+
+        call = next(c for c in m._js_calls if c["method"] == "addDrawControl")
+        for config in (call["kwargs"], m._controls["draw-control"]):
+            assert config["enableToolShortcuts"] is False
+            assert config["showHelpButton"] is False

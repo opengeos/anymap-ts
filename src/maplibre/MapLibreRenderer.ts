@@ -1422,6 +1422,7 @@ export class MapLibreRenderer extends BaseGLRenderer<MapLibreMap> {
 
     this.geoEditorPlugin.initialize(
       {
+        ...kwargs,
         position,
         drawModes,
         editModes,

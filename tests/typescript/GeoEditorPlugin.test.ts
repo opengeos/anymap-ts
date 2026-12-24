@@ -5,6 +5,7 @@ import { GeoEditorPlugin } from '../../src/maplibre/plugins/GeoEditorPlugin';
 
 interface MockEditorState {
   boundKeyHandler: ((e: KeyboardEvent) => void) | null;
+  toolbar?: HTMLElement;
 }
 
 function setupMocks(): {
@@ -66,6 +67,7 @@ function setupMocks(): {
         editorState.boundKeyHandler = value;
       },
     });
+    Object.defineProperty(instance, 'toolbar', { get: () => editorState.toolbar });
     return instance;
   });
 
@@ -193,5 +195,80 @@ describe('GeoEditorPlugin keyboard scoping (issue #175)', () => {
     const editor = plugin.getGeoEditor() as any;
     expect(editor.loadGeoJson).toHaveBeenCalledWith(fc);
     expect(onDataChange).toHaveBeenCalled();
+  });
+});
+
+describe('GeoEditorPlugin options', () => {
+  let plugin: GeoEditorPlugin | null = null;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    plugin?.destroy();
+    plugin = null;
+    vi.useRealTimers();
+    document.body.innerHTML = '';
+  });
+
+  it('passes extra options to GeoEditor without replacing the sync callbacks', () => {
+    const { map } = setupMocks();
+    plugin = new GeoEditorPlugin(map);
+    const extra = {
+      enableToolShortcuts: false,
+      showHelpButton: false,
+      onFeatureCreate: 'not a function',
+    } as any;
+    plugin.initialize(extra, vi.fn());
+    vi.advanceTimersByTime(1100);
+
+    const options = vi.mocked(GeoEditor).mock.calls[0][0] as any;
+    expect(options.enableToolShortcuts).toBe(false);
+    expect(options.showHelpButton).toBe(false);
+    expect(options.drawModes).toContain('polygon');
+    expect(options.onFeatureCreate).toBeTypeOf('function');
+  });
+
+  /**
+   * Add a toolbar whose height depends on its column count, since jsdom has no
+   * layout: 1200px of buttons, inside a corner with 100px of other controls.
+   * Another control's embedded toolbar comes first and must be left alone.
+   */
+  function addToolbar(mapContainer: HTMLElement, mapHeight: number): HTMLElement {
+    mapContainer.innerHTML =
+      '<div class="geo-editor-toolbar geo-editor-toolbar--vertical embedded"></div>' +
+      '<div class="corner"><div class="geo-editor-control">' +
+      '<div class="geo-editor-toolbar geo-editor-toolbar--vertical"></div></div></div>';
+    const toolbar = mapContainer.querySelector<HTMLElement>('.corner .geo-editor-toolbar')!;
+    const corner = mapContainer.querySelector<HTMLElement>('.corner')!;
+    const height = () => {
+      const columns = Number(/--columns-(\d)/.exec(toolbar.className)?.[1] ?? 1);
+      return Math.min(1200 / columns, parseFloat(toolbar.style.maxHeight) || Infinity);
+    };
+    Object.defineProperty(mapContainer, 'clientHeight', { get: () => mapHeight });
+    Object.defineProperty(toolbar, 'offsetHeight', { get: height });
+    Object.defineProperty(corner, 'offsetHeight', { get: () => height() + 100 });
+    return toolbar;
+  }
+
+  it.each([
+    [1300, undefined, '2', ''],
+    [700, undefined, '2', ''],
+    [500, undefined, '3', ''],
+    [300, undefined, '4', '200px'],
+    [700, 1, '', '600px'],
+  ])('fits the toolbar to a %ipx map (columns: %s)', (mapHeight, columns, expected, maxHeight) => {
+    const { map, mapContainer, editorState } = setupMocks();
+    const toolbar = addToolbar(mapContainer, mapHeight);
+    editorState.toolbar = toolbar;
+    plugin = new GeoEditorPlugin(map);
+    plugin.initialize(columns === undefined ? {} : { columns }, vi.fn());
+    vi.advanceTimersByTime(1100);
+
+    expect(/--columns-(\d)/.exec(toolbar.className)?.[1] ?? '').toBe(expected);
+    expect(toolbar.style.maxHeight).toBe(maxHeight);
+    expect(mapContainer.querySelector('.embedded')!.className).not.toContain('--columns-');
   });
 });
