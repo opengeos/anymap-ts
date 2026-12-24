@@ -258,13 +258,14 @@ describe('GeoEditorPlugin options', () => {
     [700, undefined, '2', ''],
     [500, undefined, '3', ''],
     [300, undefined, '4', '200px'],
+    [700, null, '2', ''],
     [700, 1, '', '600px'],
   ])('fits the toolbar to a %ipx map (columns: %s)', (mapHeight, columns, expected, maxHeight) => {
     const { map, mapContainer, editorState } = setupMocks();
     const toolbar = addToolbar(mapContainer, mapHeight);
     editorState.toolbar = toolbar;
     plugin = new GeoEditorPlugin(map);
-    plugin.initialize(columns === undefined ? {} : { columns }, vi.fn());
+    plugin.initialize({ columns } as any, vi.fn());
     vi.advanceTimersByTime(1100);
 
     expect(/--columns-(\d)/.exec(toolbar.className)?.[1] ?? '').toBe(expected);
@@ -274,12 +275,17 @@ describe('GeoEditorPlugin options', () => {
 });
 
 describe('GeoEditorPlugin added twice', () => {
+  let plugin: GeoEditorPlugin | null = null;
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
   });
 
   afterEach(() => {
+    plugin?.destroy();
+    plugin = null;
+    vi.mocked(Geoman).mockReset();
     vi.useRealTimers();
     document.body.innerHTML = '';
   });
@@ -291,14 +297,14 @@ describe('GeoEditorPlugin added twice', () => {
     vi.mocked(Geoman).mockImplementation(function MockGeoman() {
       return geoman as any;
     });
-    const plugin = new GeoEditorPlugin(map);
+    plugin = new GeoEditorPlugin(map);
     plugin.initialize({}, vi.fn());
     vi.advanceTimersByTime(1100);
-    const first = plugin.getGeoEditor();
+    const first = plugin.getGeoEditor() as any;
     geoman.loaded = loaded;
 
     setupMocks(); // Queue a mock for the second GeoEditor
-    plugin.initialize({ position: 'top-left' }, vi.fn());
+    plugin.initialize({ position: 'top-left', snappingEnabled: false }, vi.fn());
     if (!loaded) vi.advanceTimersByTime(1100);
 
     const second = plugin.getGeoEditor() as any;
@@ -307,8 +313,6 @@ describe('GeoEditorPlugin added twice', () => {
     expect(second).not.toBe(first);
     expect(second.setGeoman).toHaveBeenCalledWith(geoman);
     expect(map.addControl).toHaveBeenLastCalledWith(second, 'top-left');
-
-    plugin.destroy();
-    vi.mocked(Geoman).mockReset();
+    expect(first.snappingEnabled).toBe(false);
   });
 });

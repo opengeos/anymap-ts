@@ -60,7 +60,7 @@ export class GeoEditorPlugin {
     options: GeoEditorOptions,
     onDataChange: (data: FeatureCollection) => void
   ): void {
-    this.removeEditor();
+    this.releaseEditor(options.snappingEnabled ?? true);
 
     this.onDataChange = onDataChange;
 
@@ -203,7 +203,7 @@ export class GeoEditorPlugin {
    *
    * @param fixedColumns Column count set by the caller, which is left as is.
    */
-  private keepToolbarInsideMap(fixedColumns?: number): void {
+  private keepToolbarInsideMap(fixedColumns?: number | null): void {
     const mapContainer = this.map.getContainer();
     // toolbar is a private field on GeoEditor; access defensively. Querying the
     // map for it could find the toolbar that the control grid embeds instead.
@@ -222,9 +222,10 @@ export class GeoEditorPlugin {
 
       toolbar.style.maxHeight = '';
       toolbar.style.overflowY = '';
+      toolbar.style.boxSizing = '';
       if (mapContainer.clientHeight === 0) return; // Hidden, e.g. an inactive tab
 
-      if (fixedColumns === undefined) {
+      if (fixedColumns == null) {
         let columns = DEFAULT_TOOLBAR_COLUMNS;
         setColumns(columns);
         while (overflow() > 0 && columns < MAX_TOOLBAR_COLUMNS) {
@@ -339,6 +340,27 @@ export class GeoEditorPlugin {
    */
   getGeoEditor(): GeoEditor | null {
     return this.geoEditor;
+  }
+
+  /**
+   * Remove the current editor so another can take over the same Geoman. After
+   * its asynchronous teardown, an editor re-applies its own snapping state to
+   * Geoman, which would override the state of its replacement.
+   *
+   * @param snappingEnabled Snapping state the replacement starts with.
+   */
+  private releaseEditor(snappingEnabled: boolean): void {
+    // Both are private fields on GeoEditor. The public setSnapping() would
+    // switch Geoman right away instead of after the teardown.
+    const outgoing = this.geoEditor as unknown as {
+      snappingEnabled: boolean;
+      geoman: Geoman | null;
+    } | null;
+    const hasActiveModes = Object.keys(this.geoman?.actionInstances ?? {}).length > 0;
+    if (outgoing) outgoing.snappingEnabled = snappingEnabled;
+    this.removeEditor();
+    // With nothing to tear down, both editors would enable snapping at once
+    if (outgoing && !hasActiveModes) outgoing.geoman = null;
   }
 
   /**

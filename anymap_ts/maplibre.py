@@ -3405,7 +3405,8 @@ class MapLibreMap(
                 ``showHelpButton=False``, ``showObjectHistoryButton=False``,
                 ``fileModes=[]``). The toolbar has two columns, or more
                 when the map is too short for that; set ``columns`` to fix
-                the number.
+                the number. Unknown names, including snake_case ones, are
+                ignored.
         """
         if draw_modes is None:
             draw_modes = ["polygon", "line", "rectangle", "circle", "marker"]
