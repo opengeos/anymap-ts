@@ -107,7 +107,9 @@ anymap-ts/
   `@luma.gl/*` entry at once, and check `npm ls @deck.gl/core @luma.gl/core` shows one version.
 - **Deliberately held back**: TypeScript on 6.0.x (typescript-eslint supports `<6.1`),
   three on 0.178 (`@dvt3d/maplibre-three-plugin` pins it; `three-render-objects` is pinned to `1.40.5` in `overrides` for `globe.gl` compatibility), loaders.gl on 4.x (deck.gl 9.4),
-  leaflet on 1.9 (2.0 is beta). Check these constraints before bumping.
+  leaflet on 1.9 (2.0 is beta). Check these constraints before bumping. The TypeScript and
+  loaders.gl holds are also `ignore` rules in `.github/dependabot.yml`; remove the rule when
+  lifting a hold.
 - **`xmlhttprequest-ssl` override**: pinned to 2.1.2 in `overrides` because the npm registry
   lists 2.1.3 (pulled in by `@google/earthengine`) but serves 404 for its tarball, which breaks
   every `npm install`. Drop the override once 2.1.3 downloads again or earthengine moves on.
