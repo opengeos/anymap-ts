@@ -9,6 +9,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Held back on purpose; see "Updating JavaScript Dependencies" in AGENTS.md.
+    ignore:
+      # deck.gl 9.4 depends on loaders.gl 4.x.
+      - dependency-name: "@loaders.gl/*"
+        versions: [">=5.0.0"]
+      # typescript-eslint supports TypeScript <6.1.
+      - dependency-name: "typescript"
+        versions: [">=6.1.0"]
   - package-ecosystem: "npm"
     directory: "/tests/e2e"
     schedule:
