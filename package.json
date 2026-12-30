@@ -76,7 +76,7 @@
     "maplibre-gl-geoagent": "^0.6.1",
     "maplibre-gl-geophoto": "^0.2.0",
     "maplibre-gl-layer-control": "^0.20.0",
-    "maplibre-gl-lidar": "^0.22.0",
+    "maplibre-gl-lidar": "^0.24.0",
     "ol": "^10.8.0",
     "pmtiles": "^4.4.0",
     "potree-core": "^2.0.17",
